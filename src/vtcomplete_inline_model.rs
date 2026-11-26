@@ -14,6 +14,8 @@
 use super::subwords::{Cache, Subwords};
 
 const MAGIC: &[u8] = b"VTNT6\0";
+/// The same, with sparse experts for feed-forward layers.
+const MAGIC_EXPERTS: &[u8] = b"VTNT7\0";
 const LANGUAGES: usize = 24;
 /// Positions computed together, so that each weight matrix is read once per
 /// group.
@@ -57,18 +59,40 @@ const TRACED_NEURON_LAYERS: usize = 3;
 /// Most positions remembered after they slid out of the window.
 const MEMORY: usize = 4096;
 
-/// Settings of the nearest-neighbour cache: share mixed in, sharpness, and
-/// neighbours used; `VT_RECALL=mix,sharpness,nearest` overrides them for
-/// measuring, and `VT_RECALL=0` turns the cache off.
-fn recall_knobs() -> (f32, f32, usize) {
-    static KNOBS: std::sync::OnceLock<(f32, f32, usize)> = std::sync::OnceLock::new();
+/// Settings of the nearest-neighbour cache, as
+/// `VT_RECALL=mix,sharpness,nearest,center,slope,yield` for measuring
+/// (`VT_RECALL=0` turns the cache off): the most it mixes in, sharpness,
+/// neighbours used; then how its share follows the nearest neighbour's
+/// similarity (`mix * sigmoid(slope * (similarity - center))`, no change
+/// with slope 0); and how far it yields to a model sure of another token
+/// (the share shrinks by `yield` times the model's own probability of its
+/// choice when the cache prefers a different one). Recalling what came
+/// after a similar place helps when the text repeats; when something new
+/// comes, a fixed share pulls the prediction back to the old.
+#[derive(Clone, Copy)]
+struct RecallKnobs {
+    mix: f32,
+    sharpness: f32,
+    nearest: usize,
+    center: f32,
+    slope: f32,
+    yielding: f32,
+}
+
+fn recall_knobs() -> RecallKnobs {
+    static KNOBS: std::sync::OnceLock<RecallKnobs> = std::sync::OnceLock::new();
     *KNOBS.get_or_init(|| {
         let text = std::env::var("VT_RECALL").unwrap_or_default();
         let mut parts = text.split(',').map(|part| part.trim().parse::<f32>().ok());
-        let mix = parts.next().flatten().unwrap_or(0.2);
-        let sharpness = parts.next().flatten().unwrap_or(20.);
-        let nearest = parts.next().flatten().unwrap_or(16.) as usize;
-        (mix, sharpness, nearest.max(1))
+        let mut next = |default: f32| parts.next().flatten().unwrap_or(default);
+        RecallKnobs {
+            mix: next(0.2),
+            sharpness: next(20.),
+            nearest: (next(16.) as usize).max(1),
+            center: next(0.8),
+            slope: next(0.),
+            yielding: next(0.),
+        }
     })
 }
 
@@ -727,10 +751,64 @@ struct Block<'a> {
     project: Matrix<'a>,
     gain2: Vec<f32>,
     bias2: Vec<f32>,
-    expand: Matrix<'a>,
-    expand_bias: Vec<f32>,
-    reduce: Matrix<'a>,
+    feed: Feed<'a>,
     reduce_bias: Vec<f32>,
+}
+
+/// A block's feed-forward layer: one wide layer, or experts of which a
+/// router picks a few for each position. Experts let the model hold more
+/// than a position computes: only the chosen ones are read and run.
+enum Feed<'a> {
+    Dense {
+        expand: Matrix<'a>,
+        expand_bias: Vec<f32>,
+        reduce: Matrix<'a>,
+    },
+    Experts {
+        /// One row of `width` per expert, kept in full precision.
+        router: Vec<f32>,
+        /// Experts each position uses.
+        top: usize,
+        /// Inner width of each expert.
+        inner: usize,
+        expand: Vec<Matrix<'a>>,
+        /// `inner` per expert.
+        expand_bias: Vec<f32>,
+        reduce: Vec<Matrix<'a>>,
+    },
+}
+
+/// The experts a position goes to and the weight of each, from the
+/// router's scores: the `top` likeliest, renormalized among themselves when
+/// there are several (as training does).
+fn route(router: &[f32], top: usize, cells: &[f32], chosen: &mut Vec<(usize, f32)>) {
+    let width = cells.len();
+    let mut scores: Vec<f32> = router
+        .chunks_exact(width)
+        .map(|row| row.iter().zip(cells).map(|(a, b)| a * b).sum())
+        .collect();
+    let most = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut total = 0f32;
+    for score in &mut scores {
+        *score = (*score - most).exp();
+        total += *score;
+    }
+    chosen.clear();
+    for _ in 0..top.min(scores.len()) {
+        let (best, &value) = scores
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap();
+        chosen.push((best, value / total));
+        scores[best] = f32::NEG_INFINITY;
+    }
+    if top > 1 {
+        let sum: f32 = chosen.iter().map(|&(_, weight)| weight).sum();
+        for choice in chosen.iter_mut() {
+            choice.1 /= sum.max(1e-30);
+        }
+    }
 }
 
 pub(crate) struct Network<'a> {
@@ -896,11 +974,26 @@ fn agrees(spelling: &[u8], typed: &[u8], loose: bool) -> bool {
 impl<'weights> Network<'weights> {
     pub(crate) fn decode(mut bytes: &'weights [u8]) -> Option<Self> {
         let bytes = &mut bytes;
-        if take(bytes, MAGIC.len())? != MAGIC {
+        let magic = take(bytes, MAGIC.len())?;
+        let sparse = magic == MAGIC_EXPERTS;
+        if magic != MAGIC && !sparse {
             return None;
         }
         let subwords = Subwords::decode_merges(bytes)?;
         let [width, layers, heads, length, elsewhere, below] = sizes(bytes)?;
+        let [experts, top, inner] = if sparse {
+            sizes(bytes)?
+        } else {
+            [1, 1, 4 * width]
+        };
+        if sparse
+            && (!(2..=64).contains(&experts)
+                || !(1..=experts).contains(&top)
+                || inner == 0
+                || inner > 8192)
+        {
+            return None;
+        }
         if width == 0
             || width > 768
             || layers == 0
@@ -925,18 +1018,48 @@ impl<'weights> Network<'weights> {
             .collect();
         let mut blocks = Vec::with_capacity(layers);
         for _ in 0..layers {
+            let gain1 = floats(bytes, width)?;
+            let bias1 = floats(bytes, width)?;
+            let query = matrix(bytes, width * width)?;
+            let key = matrix(bytes, width * width)?;
+            let value = matrix(bytes, width * width)?;
+            let project = matrix(bytes, width * width)?;
+            let gain2 = floats(bytes, width)?;
+            let bias2 = floats(bytes, width)?;
+            let feed = if sparse {
+                let router = floats(bytes, experts * width)?;
+                let expand = (0..experts)
+                    .map(|_| matrix(bytes, inner * width))
+                    .collect::<Option<Vec<_>>>()?;
+                let expand_bias = floats(bytes, experts * inner)?;
+                let reduce = (0..experts)
+                    .map(|_| matrix(bytes, width * inner))
+                    .collect::<Option<Vec<_>>>()?;
+                Feed::Experts {
+                    router,
+                    top,
+                    inner,
+                    expand,
+                    expand_bias,
+                    reduce,
+                }
+            } else {
+                Feed::Dense {
+                    expand: matrix(bytes, 4 * width * width)?,
+                    expand_bias: floats(bytes, 4 * width)?,
+                    reduce: matrix(bytes, 4 * width * width)?,
+                }
+            };
             blocks.push(Block {
-                gain1: floats(bytes, width)?,
-                bias1: floats(bytes, width)?,
-                query: matrix(bytes, width * width)?,
-                key: matrix(bytes, width * width)?,
-                value: matrix(bytes, width * width)?,
-                project: matrix(bytes, width * width)?,
-                gain2: floats(bytes, width)?,
-                bias2: floats(bytes, width)?,
-                expand: matrix(bytes, 4 * width * width)?,
-                expand_bias: floats(bytes, 4 * width)?,
-                reduce: matrix(bytes, 4 * width * width)?,
+                gain1,
+                bias1,
+                query,
+                key,
+                value,
+                project,
+                gain2,
+                bias2,
+                feed,
                 reduce_bias: floats(bytes, width)?,
             });
         }
@@ -981,12 +1104,25 @@ impl<'weights> Network<'weights> {
     /// output cell).
     #[allow(dead_code)] // Used by the replay benchmark.
     pub(crate) fn neuron_weights(&self, layer: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-        let block = &self.blocks[layer];
-        (
-            block.expand.floats(),
-            block.expand_bias.clone(),
-            block.reduce.floats(),
-        )
+        match &self.blocks[layer].feed {
+            Feed::Dense {
+                expand,
+                expand_bias,
+                reduce,
+            } => (expand.floats(), expand_bias.clone(), reduce.floats()),
+            // The first expert stands for the layer.
+            Feed::Experts {
+                inner,
+                expand,
+                expand_bias,
+                reduce,
+                ..
+            } => (
+                expand[0].floats(),
+                expand_bias[..*inner].to_vec(),
+                reduce[0].floats(),
+            ),
+        }
     }
 
     #[allow(dead_code)] // Used by the replay benchmark.
@@ -1335,21 +1471,96 @@ impl<'weights> Network<'weights> {
                 normalize(cells, &block.gain2, &block.bias2, &mut line);
                 normal.extend(&line);
             }
-            matmul(&block.expand, width, &normal, count, &mut expanded);
-            for cells in expanded.chunks_exact_mut(4 * width) {
-                for (cell, bias) in cells.iter_mut().zip(&block.expand_bias) {
-                    *cell = (*cell + bias).max(0.);
+            match &block.feed {
+                Feed::Dense {
+                    expand,
+                    expand_bias,
+                    reduce,
+                } => {
+                    matmul(expand, width, &normal, count, &mut expanded);
+                    for cells in expanded.chunks_exact_mut(4 * width) {
+                        for (cell, bias) in cells.iter_mut().zip(expand_bias) {
+                            *cell = (*cell + bias).max(0.);
+                        }
+                    }
+                    matmul(reduce, 4 * width, &expanded, count, &mut projected);
+                    for (cells, extra) in hidden
+                        .chunks_exact_mut(width)
+                        .zip(projected.chunks_exact(width))
+                    {
+                        for (cell, (value, bias)) in
+                            cells.iter_mut().zip(extra.iter().zip(&block.reduce_bias))
+                        {
+                            *cell += value + bias;
+                        }
+                    }
                 }
-            }
-            matmul(&block.reduce, 4 * width, &expanded, count, &mut projected);
-            for (cells, extra) in hidden
-                .chunks_exact_mut(width)
-                .zip(projected.chunks_exact(width))
-            {
-                for (cell, (value, bias)) in
-                    cells.iter_mut().zip(extra.iter().zip(&block.reduce_bias))
-                {
-                    *cell += value + bias;
+                Feed::Experts {
+                    router,
+                    top,
+                    inner,
+                    expand,
+                    expand_bias,
+                    reduce,
+                } => {
+                    // Route every position, then run each expert once over
+                    // the positions sent to it, so that its weights are
+                    // read once per block.
+                    let experts = expand.len();
+                    let mut sent: Vec<Vec<(usize, f32)>> = vec![Vec::new(); experts];
+                    let mut chosen = Vec::new();
+                    for (offset, cells) in normal.chunks_exact(width).enumerate() {
+                        route(router, *top, cells, &mut chosen);
+                        for &(expert, weight) in &chosen {
+                            sent[expert].push((offset, weight));
+                        }
+                    }
+                    let mut gathered = Vec::new();
+                    for (expert, positions) in sent.iter().enumerate() {
+                        if positions.is_empty() {
+                            continue;
+                        }
+                        gathered.clear();
+                        for &(offset, _) in positions {
+                            gathered.extend_from_slice(&normal[offset * width..][..width]);
+                        }
+                        matmul(
+                            &expand[expert],
+                            width,
+                            &gathered,
+                            positions.len(),
+                            &mut expanded,
+                        );
+                        let bias = &expand_bias[expert * inner..][..*inner];
+                        for cells in expanded.chunks_exact_mut(*inner) {
+                            for (cell, bias) in cells.iter_mut().zip(bias) {
+                                *cell = (*cell + bias).max(0.);
+                            }
+                        }
+                        matmul(
+                            &reduce[expert],
+                            *inner,
+                            &expanded,
+                            positions.len(),
+                            &mut projected,
+                        );
+                        for (&(offset, weight), extra) in
+                            positions.iter().zip(projected.chunks_exact(width))
+                        {
+                            for (cell, value) in
+                                hidden[offset * width..][..width].iter_mut().zip(extra)
+                            {
+                                *cell += weight * value;
+                            }
+                        }
+                    }
+                    for cells in hidden.chunks_exact_mut(width) {
+                        for (cell, bias) in cells.iter_mut().zip(&block.reduce_bias) {
+                            *cell += bias;
+                        }
+                    }
+                    // Neurons are traced for dense layers only.
+                    expanded.clear();
                 }
             }
             if recording() {
@@ -1362,7 +1573,9 @@ impl<'weights> Network<'weights> {
                     .trace
                     .extend_from_slice(&hidden[(count - 1) * width..]);
                 session.trace_at = first + count;
-                if layer + TRACED_NEURON_LAYERS >= self.blocks.len() {
+                if layer + TRACED_NEURON_LAYERS >= self.blocks.len()
+                    && expanded.len() == count * 4 * width
+                {
                     session.neurons_trace(layer, &expanded[(count - 1) * 4 * width..]);
                 }
             }
@@ -1920,10 +2133,10 @@ impl<'weights> Network<'weights> {
     /// slid out of the window).
     fn recall(&self, session: &Session, row: usize, probabilities: &mut [f32]) {
         let knobs = recall_knobs();
-        if knobs.0 <= 0. || row < 2 {
+        if knobs.mix <= 0. || row < 2 {
             return;
         }
-        let (mix, sharpness, nearest) = knobs;
+        let (mut mix, sharpness, nearest) = (knobs.mix, knobs.sharpness, knobs.nearest);
         let width = self.width;
         let query = &session.finals[(row - 1) * width..row * width];
         let length = dot_portable(query, query).sqrt().max(1e-6);
@@ -1962,6 +2175,34 @@ impl<'weights> Network<'weights> {
             .map(|&(similarity, _)| (sharpness * (similarity - best)).exp())
             .collect();
         let total: f32 = weights.iter().sum();
+        if knobs.slope > 0. {
+            mix /= 1. + (-knobs.slope * (best - knobs.center)).exp();
+        }
+        if knobs.yielding > 0. {
+            // The model's own choice, and whether the cache leans elsewhere.
+            let (choice, own) =
+                probabilities
+                    .iter()
+                    .enumerate()
+                    .fold(
+                        (0, 0f32),
+                        |top, (index, &value)| if value > top.1 { (index, value) } else { top },
+                    );
+            let mut votes: Vec<(u16, f32)> = Vec::new();
+            for (&(_, next), &weight) in found.iter().zip(&weights) {
+                match votes.iter_mut().find(|vote| vote.0 == next) {
+                    Some(vote) => vote.1 += weight,
+                    None => votes.push((next, weight)),
+                }
+            }
+            let favourite = votes
+                .iter()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|vote| vote.0);
+            if favourite.is_some_and(|token| token as usize != choice) {
+                mix *= (1. - knobs.yielding * own).max(0.);
+            }
+        }
         for probability in probabilities.iter_mut() {
             *probability *= 1. - mix;
         }

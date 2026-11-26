@@ -30,6 +30,51 @@ const INLINE_WARM_READING: std::time::Duration = std::time::Duration::from_secs(
 /// Edits within this long make browsing likely part of writing.
 const INLINE_RECENT_EDIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Where the opt-in research log of predictions goes: the file named by
+/// `VTCODE_GPTCOMPLETE_LOG`, or `gptcomplete_log.jsonl` in the data folder
+/// when it is `1`. Unset (the default), nothing is recorded. The log stays
+/// on this computer; it records what was shown and what became of it.
+fn log_path() -> Option<&'static std::path::Path> {
+    static PATH: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        if cfg!(test) {
+            return None;
+        }
+        let value = std::env::var_os("VTCODE_GPTCOMPLETE_LOG")?;
+        if value.is_empty() || value == "0" {
+            None
+        } else if value == "1" {
+            Some(crate::portable::data_dir().join("gptcomplete_log.jsonl"))
+        } else {
+            Some(std::path::PathBuf::from(value))
+        }
+    })
+    .as_deref()
+}
+
+/// Append one event to the research log, when it is on.
+fn log_event(event: &str, text: &str, before: &str, kind: &str) {
+    let Some(path) = log_path() else { return };
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs());
+    let line = serde_json::json!({
+        "t": seconds,
+        "event": event,
+        "text": text,
+        "before": before,
+        "kind": kind,
+    });
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
 /// The rest required after a navigation key before reading ahead.
 fn warm_delay(key: crossterm::event::KeyEvent) -> std::time::Duration {
     use crossterm::event::{KeyCode, KeyModifiers};
@@ -566,10 +611,20 @@ impl App {
             self.schedule_inline_warm(target, delay);
             return;
         }
-        let remainder = self.vtcomplete_inline.ghost.take().and_then(|ghost| {
+        let previous = self.vtcomplete_inline.ghost.take();
+        let remainder = previous.as_ref().and_then(|ghost| {
             let editor = self.editor()?;
-            Some((typed_along(&ghost, &target, &editor.rope)?, ghost.retype))
+            Some((
+                typed_along(ghost, &target, &editor.rope)?,
+                ghost.retype.clone(),
+            ))
         });
+        if let Some(ghost) = &previous
+            && remainder.is_none()
+        {
+            // Typed something other than the prediction: `before` holds it.
+            self.log_inline("diverged", &ghost.text);
+        }
         if !trigger {
             self.vtcomplete_inline.cancel();
             return;
@@ -610,7 +665,9 @@ impl App {
     }
 
     fn clear_inline(&mut self) {
-        self.vtcomplete_inline.ghost = None;
+        if let Some(ghost) = self.vtcomplete_inline.ghost.take() {
+            self.log_inline("cleared", &ghost.text);
+        }
         self.vtcomplete_inline.cancel();
     }
 
@@ -798,6 +855,9 @@ impl App {
                     Some((target.cursor.1.checked_sub(retype.chars().count())?, retype))
                 })
         };
+        if changed {
+            self.log_inline("shown", &text);
+        }
         self.vtcomplete_inline.ghost = Some(Ghost {
             target,
             rope,
@@ -829,10 +889,46 @@ impl App {
             .then(|| self.vtcomplete_inline.ghost.as_ref().unwrap().text.as_str())
     }
 
+    /// The caret line up to the caret (at most its last 300 characters) and
+    /// the file's extension, for the research log.
+    fn inline_log_context(&self) -> (String, String) {
+        if log_path().is_none() {
+            return Default::default();
+        }
+        let Some(editor) = self.editor() else {
+            return Default::default();
+        };
+        let before = if editor.cursor_line < editor.rope.len_lines() {
+            let line = editor.rope.line(editor.cursor_line);
+            let column = editor.cursor_col.min(line.len_chars());
+            let from = column.saturating_sub(300);
+            line.slice(from..column).to_string()
+        } else {
+            String::new()
+        };
+        let kind = editor
+            .file_path
+            .as_ref()
+            .and_then(|path| path.extension())
+            .map(|extension| extension.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        (before, kind)
+    }
+
+    fn log_inline(&self, event: &str, text: &str) {
+        if log_path().is_some() {
+            let (before, kind) = self.inline_log_context();
+            log_event(event, text, &before, &kind);
+        }
+    }
+
     /// Hide the visible prediction until the text changes again.
     pub(crate) fn dismiss_inline(&mut self) -> bool {
         if !self.inline_ghost_visible() {
             return false;
+        }
+        if let Some(ghost) = self.vtcomplete_inline.ghost.take() {
+            self.log_inline("dismiss", &ghost.text);
         }
         self.vtcomplete_inline.suppressed = self.inline_target();
         self.clear_inline();
@@ -855,6 +951,7 @@ impl App {
         } else {
             text.len()
         };
+        self.log_inline(if word { "accept_word" } else { "accept" }, &text[..end]);
         self.vtcomplete_inline.cancel();
         self.dismiss_vtcomplete();
         let previous = self.file_search_edit_snapshot();

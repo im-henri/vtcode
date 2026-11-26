@@ -57,6 +57,23 @@ fn analog_passages() -> bool {
     *ON.get_or_init(|| std::env::var("VT_ANALOG").map_or(true, |value| value != "0"))
 }
 
+/// How much a copy from the text loses when the neural model doubts it:
+/// `VT_DOUBT=level,factor` scales the estimate of a witness's token by
+/// `factor` when the model gives it neural level `level` or less (under 5%
+/// is 1, under 10% is 2, under 20% is 3, ...). The text repeats itself
+/// often, but where something new comes, the model knows better than the
+/// pattern what that is; trusting the pattern there offers old words.
+fn doubt_knobs() -> (u8, f32) {
+    static KNOBS: std::sync::OnceLock<(u8, f32)> = std::sync::OnceLock::new();
+    *KNOBS.get_or_init(|| {
+        let text = std::env::var("VT_DOUBT").unwrap_or_default();
+        let mut parts = text.split(',').map(|part| part.trim().parse::<f32>().ok());
+        let level = parts.next().flatten().unwrap_or(0.) as u8;
+        let factor = parts.next().flatten().unwrap_or(1.);
+        (level, factor)
+    })
+}
+
 fn kind(id: u32) -> u32 {
     id >> KIND_SHIFT
 }
@@ -1969,6 +1986,10 @@ impl<'a> Engine<'a> {
                     estimate: 0.,
                 };
                 step.estimate = calibrated(&step, network.is_none());
+                let (doubted, factor) = doubt_knobs();
+                if neural > 0 && neural <= doubted {
+                    step.estimate *= factor;
+                }
                 step
             };
             // How likely the model finds a witness's choice: read off what

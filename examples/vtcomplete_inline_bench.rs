@@ -31,6 +31,64 @@ struct Tally {
     truth_chars: usize,
     multi_shown: usize,
     multi_correct: usize,
+    /// Cases whose rest of the line appears nowhere in the visible text.
+    novel_cases: usize,
+    novel_shown: usize,
+    novel_correct: usize,
+    /// Wrong suggestions copied from the visible text where the truth was new.
+    stale_copies: usize,
+    /// Suggestions that repeat visible text.
+    copy_shown: usize,
+    copy_correct: usize,
+    /// Cases whose word at the caret is used nowhere above it.
+    new_word_cases: usize,
+    new_word_shown: usize,
+    new_word_correct: usize,
+    /// Of those shown and wrong: a word from above was offered instead.
+    new_word_old: usize,
+    /// First token proposed by the neural model alone (no witness).
+    model_shown: usize,
+    model_correct: usize,
+    /// Characters of correct suggestions.
+    correct_chars: usize,
+}
+
+fn word_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
+}
+
+/// The first byte offset each word of `text` occurs at.
+fn first_words(text: &str) -> rustc_hash::FxHashMap<&str, usize> {
+    let bytes = text.as_bytes();
+    let mut first = rustc_hash::FxHashMap::default();
+    let mut at = 0;
+    while at < bytes.len() {
+        if word_char(bytes[at]) {
+            let start = at;
+            while at < bytes.len() && word_char(bytes[at]) {
+                at += 1;
+            }
+            if !bytes[start].is_ascii_digit() && at - start >= 2 {
+                first.entry(&text[start..at]).or_insert(start);
+            }
+        } else {
+            at += 1;
+        }
+    }
+    first
+}
+
+/// The word that the typing before the caret and `tail` after it make
+/// together at the caret, with the offset it starts at.
+fn word_at(text: &str, caret: usize, tail: &str) -> Option<(usize, String)> {
+    let bytes = text.as_bytes();
+    let mut start = caret;
+    while start > 0 && word_char(bytes[start - 1]) {
+        start -= 1;
+    }
+    let rest_len = tail.bytes().take_while(|&b| word_char(b)).count();
+    let word = format!("{}{}", &text[start..caret], &tail[..rest_len]);
+    (word.len() >= 2 && !word.as_bytes()[0].is_ascii_digit()).then_some((start, word))
 }
 
 /// First token, typed prefix, unused, unused, later line, estimate decile.
@@ -881,6 +939,7 @@ fn main() {
             }
         }
         let mut current: Vec<usize> = Vec::new();
+        let first_seen = first_words(text);
         let lines: Vec<&str> = text.split('\n').collect();
         let mut offsets = Vec::with_capacity(lines.len());
         let mut offset = 0;
@@ -1066,10 +1125,43 @@ fn main() {
                         )
                         .unwrap();
                     }
+                    // Copy against novelty: the visible text is what lies
+                    // before the caret and the text below it.
+                    let at = caret.before.len();
+                    let visible = |piece: &str| {
+                        let piece = piece.trim();
+                        piece.len() >= 4 && (text[..at].contains(piece) || below.contains(piece))
+                    };
+                    let truth_piece = if placement == 3 {
+                        lines.get(line + 1).map_or("", |next| next.trim())
+                    } else {
+                        truth_line
+                    };
+                    let novel = truth_piece.trim().len() >= 4 && !visible(truth_piece);
+                    tally.novel_cases += usize::from(novel);
+                    let old = |word: &(usize, String)| {
+                        first_seen
+                            .get(word.1.as_str())
+                            .is_some_and(|&first| first < word.0)
+                    };
+                    let truth_word = word_at(text, at, &text[at..]);
+                    let new_word = truth_word.as_ref().is_some_and(|word| !old(word));
+                    tally.new_word_cases += usize::from(new_word);
                     let Some(prediction) = prediction else {
                         continue;
                     };
                     tally.shown += 1;
+                    let first_line = prediction.text.split('\n').next().unwrap_or("");
+                    let copied = visible(first_line);
+                    tally.copy_shown += usize::from(copied);
+                    tally.novel_shown += usize::from(novel);
+                    tally.new_word_shown += usize::from(new_word);
+                    let by_model = prediction.trace.first().is_some_and(|step| step.model);
+                    tally.model_shown += usize::from(by_model);
+                    let guessed_word = word_at(text, at, &prediction.text);
+                    let offered_old = guessed_word.as_ref().is_some_and(|word| {
+                        old(word) && truth_word.as_ref().map(|t| &t.1) != Some(&word.1)
+                    });
                     let multi = prediction.text.contains('\n');
                     tally.multi_shown += usize::from(multi);
                     let normalized = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1145,7 +1237,14 @@ fn main() {
                             }
                         }
                     }
+                    tally.novel_correct += usize::from(novel && correct);
+                    tally.copy_correct += usize::from(copied && correct);
+                    tally.stale_copies += usize::from(copied && novel && !correct);
+                    tally.new_word_correct += usize::from(new_word && correct);
+                    tally.new_word_old += usize::from(new_word && offered_old && !correct);
+                    tally.model_correct += usize::from(by_model && correct);
                     if correct {
+                        tally.correct_chars += prediction.text.len();
                         tally.correct += 1;
                         tally.multi_correct += usize::from(multi);
                         tally.saved += prediction.text.len().min(truth_all.len());
@@ -1236,6 +1335,30 @@ fn main() {
         100. * sum(|t| t.full) / cases.max(1.),
         100. * sum(|t| t.saved) / sum(|t| t.truth_chars).max(1.),
     );
+    let pct = |a: f64, b: f64| 100. * a / b.max(1.);
+    let everything: Vec<&Tally> = tallies.iter().collect();
+    for (label, group) in [("code", &code), ("all", &everything)] {
+        let sum = |field: fn(&Tally) -> usize| group.iter().map(|t| field(t)).sum::<usize>() as f64;
+        println!(
+            "{label} novelty: novel cases {:.1}% (shown {:.1}%, right {:.1}%)  copied shown {:.1}% (right {:.1}%)  stale copies {:.1}% of shown",
+            pct(sum(|t| t.novel_cases), sum(|t| t.cases)),
+            pct(sum(|t| t.novel_shown), sum(|t| t.novel_cases)),
+            pct(sum(|t| t.novel_correct), sum(|t| t.novel_shown)),
+            pct(sum(|t| t.copy_shown), sum(|t| t.shown)),
+            pct(sum(|t| t.copy_correct), sum(|t| t.copy_shown)),
+            pct(sum(|t| t.stale_copies), sum(|t| t.shown)),
+        );
+        println!(
+            "{label} new words: cases {:.1}% (shown {:.1}%, right {:.1}%, old word offered {:.1}% of shown)  model-first shown {:.1}% (right {:.1}%)  chars per right {:.1}",
+            pct(sum(|t| t.new_word_cases), sum(|t| t.cases)),
+            pct(sum(|t| t.new_word_shown), sum(|t| t.new_word_cases)),
+            pct(sum(|t| t.new_word_correct), sum(|t| t.new_word_shown)),
+            pct(sum(|t| t.new_word_old), sum(|t| t.new_word_shown)),
+            pct(sum(|t| t.model_shown), sum(|t| t.shown)),
+            pct(sum(|t| t.model_correct), sum(|t| t.model_shown)),
+            sum(|t| t.correct_chars) / sum(|t| t.correct).max(1.),
+        );
+    }
     if ranks.0 > 0 {
         println!(
             "weighed against the text below: {} lines, {} switched (greedy right {}, chosen right {}), kept right {}",

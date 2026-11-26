@@ -48,6 +48,8 @@ import torch.utils.checkpoint
 LANGUAGES = 24
 TOKEN = np.dtype([("token", "<u2"), ("language", "u1"), ("invented", "u1")])
 MAGIC = b"VTNT6\0"
+# A model whose feed-forward layers are sparse experts.
+MAGIC_EXPERTS = b"VTNT7\0"
 MASKED = -1e9
 # Passages read before the window: `ELSEWHERE` tokens from another place, then
 # `BELOW` tokens of the text under the caret. A batch shares one layout.
@@ -86,6 +88,30 @@ def prefix_keys(spellings, count):
     return keys
 
 
+def copy_kinds(tokens, following, reference):
+    """How copying would fare at every window position: 0 when the three
+    tokens ending there were seen before in view and the token that followed
+    them then follows again (a copy is right), 1 when a copy would be wrong,
+    2 when the three tokens were not seen before. Weighing positions of kind
+    1 more teaches the model when the text in view misleads: when something
+    new comes rather than a repeat of something old."""
+    t = tokens.long()
+    count, length = t.shape
+    base = 16411  # More than the vocabulary, so the three tokens make one number.
+    h = torch.full_like(t, -1)
+    h[:, 2:] = (t[:, :-2] * base + t[:, 1:-1]) * base + t[:, 2:]
+    index = torch.arange(length, device=t.device).expand(count, -1)
+    order = (h * length + index).argsort(1)
+    sorted_h = h.gather(1, order)
+    earlier = torch.full_like(order, -1)
+    same = (sorted_h[:, 1:] == sorted_h[:, :-1]) & (sorted_h[:, 1:] >= 0)
+    earlier[:, 1:] = torch.where(same, order[:, :-1], torch.full_like(order[:, :-1], -1))
+    previous = torch.full_like(order, -1).scatter(1, order, earlier)[:, reference:]
+    guess = t.gather(1, (previous + 1).clamp(min=0, max=length - 1))
+    kinds = torch.where(guess == following.long(), 0, 1)
+    return torch.where(previous < 0, 2, kinds)
+
+
 def rotate(x, cos, sin):
     """Rotary positions: turn each pair of cells by the position's angle."""
     pairs = x.unflatten(-1, (-1, 2))
@@ -94,9 +120,15 @@ def rotate(x, cos, sin):
 
 
 class Model(torch.nn.Module):
-    def __init__(self, vocabulary, width, layers, heads, length):
+    def __init__(self, vocabulary, width, layers, heads, length, experts=1, top=1, expert_width=None):
         super().__init__()
         self.vocabulary, self.width, self.layers, self.heads, self.length = vocabulary, width, layers, heads, length
+        # Sparse feed-forward layers: each position is sent to the `top` of
+        # `experts` small layers a router picks for it. More is stored than
+        # one position computes, so the model knows more at the same speed.
+        self.experts, self.top = experts, top
+        self.expert_width = expert_width or 4 * width
+        self.aux = None
         parameter = lambda *shape, scale: torch.nn.Parameter(torch.randn(*shape) * scale)
         inner = 1 / math.sqrt(width)
         # Also the output layer: a token is scored by its own description.
@@ -118,9 +150,18 @@ class Model(torch.nn.Module):
             block.project = parameter(width, width, scale=inner / math.sqrt(2 * layers))
             block.gain2 = torch.nn.Parameter(torch.ones(width))
             block.bias2 = torch.nn.Parameter(torch.zeros(width))
-            block.expand = parameter(4 * width, width, scale=math.sqrt(2 / width))
-            block.expand_bias = torch.nn.Parameter(torch.zeros(4 * width))
-            block.reduce = parameter(width, 4 * width, scale=inner / math.sqrt(8 * layers))
+            if experts > 1:
+                hidden_width = self.expert_width
+                block.router = parameter(experts, width, scale=0.01)
+                block.expand = parameter(experts, hidden_width, width, scale=math.sqrt(2 / width))
+                block.expand_bias = torch.nn.Parameter(torch.zeros(experts, hidden_width))
+                block.reduce = parameter(
+                    experts, width, hidden_width, scale=inner / math.sqrt(2 * layers * hidden_width / width)
+                )
+            else:
+                block.expand = parameter(4 * width, width, scale=math.sqrt(2 / width))
+                block.expand_bias = torch.nn.Parameter(torch.zeros(4 * width))
+                block.reduce = parameter(width, 4 * width, scale=inner / math.sqrt(8 * layers))
             block.reduce_bias = torch.nn.Parameter(torch.zeros(width))
             self.blocks.append(block)
         self.final_gain = torch.nn.Parameter(torch.ones(width))
@@ -171,16 +212,43 @@ class Model(torch.nn.Module):
             mixed = mixed.transpose(1, 2).reshape(count, length, width)
             hidden = hidden + mixed @ name("project").T
             normal = self.normalize(hidden, name("gain2"), name("bias2"))
-            expanded = torch.relu(normal @ name("expand").T + name("expand_bias"))
-            return hidden + expanded @ name("reduce").T + name("reduce_bias")
+            if self.experts == 1:
+                expanded = torch.relu(normal @ name("expand").T + name("expand_bias"))
+                return hidden + expanded @ name("reduce").T + name("reduce_bias"), hidden.new_zeros(())
+            flat = normal.reshape(-1, width)
+            # The router decides in full precision, as the editor does.
+            logits = flat.float() @ name("router").float().T
+            chances = logits.softmax(-1)
+            gate, chosen = chances.topk(self.top, -1)
+            if self.top > 1:
+                gate = gate / gate.sum(-1, keepdim=True)
+            out = torch.zeros(flat.shape, dtype=torch.float32, device=flat.device)
+            expand, expand_bias, reduce = name("expand"), name("expand_bias"), name("reduce")
+            for expert in range(self.experts):
+                rows, slot = (chosen == expert).nonzero(as_tuple=True)
+                if rows.numel() == 0:
+                    continue
+                inner_cells = torch.relu(flat[rows] @ expand[expert].T + expand_bias[expert])
+                result = (inner_cells @ reduce[expert].T).float() * gate[rows, slot, None]
+                out = out.index_add(0, rows, result)
+            # Keep the experts evenly used (Switch Transformer), and the
+            # router's scores small (z-loss).
+            used = F.one_hot(chosen[:, 0], self.experts).float().mean(0)
+            balance = self.experts * (used * chances.mean(0)).sum()
+            size = torch.logsumexp(logits, -1).pow(2).mean()
+            aux = 0.01 * balance + 0.001 * size
+            return hidden + out.view_as(hidden).to(hidden.dtype) + name("reduce_bias"), aux
 
+        aux = hidden.new_zeros((), dtype=torch.float32)
         for layer in range(self.layers):
             if torch.is_grad_enabled():
                 # Recomputed on the way back instead of kept: long windows
                 # would not fit in the device's memory otherwise.
-                hidden = torch.utils.checkpoint.checkpoint(block, hidden, layer, use_reentrant=False)
+                hidden, extra = torch.utils.checkpoint.checkpoint(block, hidden, layer, use_reentrant=False)
             else:
-                hidden = block(hidden, layer)
+                hidden, extra = block(hidden, layer)
+            aux = aux + extra.float()
+        self.aux = aux
         final = self.normalize(hidden[:, reference:], w["final_gain"], w["final_bias"])
         return final @ w["token"].T + w["output_bias"]
 
@@ -195,6 +263,22 @@ class Model(torch.nn.Module):
         losses = F.cross_entropy(scores.transpose(1, 2), following, reduction="none")
         correct = scores.argmax(-1) == following
         result = {"loss": losses, "correct": correct}
+        if "kd_ids" in batch:
+            # The teacher's likeliest next tokens where its tokens and ours
+            # agree: cross-entropy against its distribution, renormalized
+            # over the candidates that are tokens of ours.
+            ids, chances = batch["kd_ids"], batch["kd_probs"]
+            present = ids != 65535
+            chances = chances * present
+            mass = chances.sum(-1, keepdim=True)
+            target = chances / mass.clamp(min=1e-6)
+            picked = scores.gather(-1, ids.masked_fill(~present, 0))
+            log_chances = picked - torch.logsumexp(scores, -1, keepdim=True)
+            usable = mass[..., 0] > 0.05
+            result.update(
+                kd_loss=-(target * log_chances).sum(-1).masked_fill(~usable, 0.0),
+                kd_usable=usable,
+            )
         if typed is not None:
             positions, lengths, keys = typed
             rows = scores.gather(1, positions[..., None].expand(-1, -1, scores.shape[-1]))
@@ -213,12 +297,13 @@ class Model(torch.nn.Module):
 
     def order(self):
         names = ["token", "language", "segment", "origin"]
+        router = ("router",) if self.experts > 1 else ()
         for layer in range(self.layers):
             names += [
                 f"blocks.{layer}.{part}"
                 for part in (
                     "gain1", "bias1", "query", "key", "value", "project",
-                    "gain2", "bias2", "expand", "expand_bias", "reduce", "reduce_bias",
+                    "gain2", "bias2", *router, "expand", "expand_bias", "reduce", "reduce_bias",
                 )
             ]
         return names + ["final_gain", "final_bias", "output_bias"]
@@ -228,8 +313,13 @@ class Model(torch.nn.Module):
         through: each matrix rounded to 255 levels of its largest value."""
         weights = {}
         for name, value in self.named_parameters():
-            if value.ndim == 1:
+            if value.ndim == 1 or name.endswith("router") or name.endswith("expand_bias"):
                 weights[name] = value
+            elif value.ndim == 3:
+                # One scale per expert.
+                scale = value.detach().abs().amax(dim=(1, 2), keepdim=True).clamp(min=1e-12) / 127
+                rounded = torch.clamp(torch.round(value.detach() / scale), -127, 127) * scale
+                weights[name] = value + (rounded - value).detach()
             else:
                 scale = value.detach().abs().max() / 127
                 rounded = torch.clamp(torch.round(value.detach() / scale), -127, 127) * scale
@@ -241,9 +331,19 @@ class Model(torch.nn.Module):
         stored, restored = {}, {}
         for name, value in self.named_parameters():
             value = value.detach().float()
-            if value.ndim == 1:
+            if value.ndim == 1 or name.endswith("router") or name.endswith("expand_bias"):
                 stored[name] = (None, value.cpu().numpy().astype("<f4"))
                 restored[name] = value
+            elif value.ndim == 3:
+                # Each expert's matrix as its own scale and bytes.
+                parts, rows = [], []
+                for matrix in value:
+                    scale = float(matrix.abs().max()) / 127 or 1.0
+                    compact = torch.clamp(torch.round(matrix / scale), -127, 127)
+                    parts.append((scale, compact.cpu().numpy().astype(np.int8)))
+                    rows.append(compact * np.float32(scale))
+                stored[name] = ("experts", parts)
+                restored[name] = torch.stack(rows)
             else:
                 scale = float(value.abs().max()) / 127 or 1.0
                 compact = torch.clamp(torch.round(value / scale), -127, 127)
@@ -272,6 +372,51 @@ class Data:
         # Share of passages from elsewhere that are the analogous place, as
         # the editor's pattern predictor finds it, rather than words shared.
         self.analog_share = 0.0
+        # A teacher's labels (`teacher_vtcomplete_inline.py`), when attached.
+        self.kd = None
+        self.kd_share = 0.0
+
+    def attach_kd(self, path, share):
+        """Read a teacher's labels; `share` of the windows are cut where
+        there are labels."""
+        with open(path, "rb") as source:
+            magic = source.read(6)
+            assert magic == b"VTKD1\0", f"{path} is not a teacher label file"
+            chunk, candidates, chunks = struct.unpack("<III", source.read(12))
+            starts = np.frombuffer(source.read(8 * chunks), dtype="<u8").astype(np.int64)
+        record = np.dtype([("ids", "<u2", (chunk, candidates)), ("probs", "<f2", (chunk, candidates))])
+        header = 6 + 12 + 8 * chunks
+        done = (os.path.getsize(path) - header) // record.itemsize
+        # Chunks are labelled in a spread order: look them up sorted.
+        order = np.argsort(starts[:done], kind="stable")
+        self.kd = {
+            "chunk": chunk,
+            "candidates": candidates,
+            "starts": starts[:done][order],
+            "order": order,
+            "records": np.memmap(path, dtype=record, mode="r", offset=header, shape=(done,)),
+        }
+        self.kd_share = share
+        return done
+
+    def kd_rows(self, starts, length):
+        """The teacher's labels for the windows at `starts`: for each window
+        position, the candidates for the token after it (none where the
+        window lies outside the labelled chunks)."""
+        kd = self.kd
+        ids = np.full((len(starts), length, kd["candidates"]), 65535, dtype=np.uint16)
+        probs = np.zeros((len(starts), length, kd["candidates"]), dtype=np.float16)
+        if len(kd["starts"]):
+            found = np.searchsorted(kd["starts"], starts, side="right") - 1
+            for row, (start, chunk) in enumerate(zip(starts, found)):
+                if chunk < 0:
+                    continue
+                first = start - kd["starts"][chunk] + 1
+                if first + length <= kd["chunk"]:
+                    record = kd["records"][kd["order"][chunk]]
+                    ids[row] = record["ids"][first : first + length]
+                    probs[row] = record["probs"][first : first + length]
+        return ids, probs
 
     def token_ids(self, index):
         return self.tokens[index].astype(np.int64)
@@ -367,12 +512,15 @@ class Data:
                 origin[row, elsewhere + below :] = 1
                 origin[row, elsewhere + below + length - typed :] = 2
         index = np.concatenate([reference, starts[:, None] + np.arange(length + 1)[None, :]], 1)
-        return {
+        rows = {
             "layout": (elsewhere, below),
             "origin": origin,
             "tokens": self.token_ids(index),
             "language": self.language[starts + length].astype(np.int64),
         }
+        if self.kd is not None:
+            rows["kd_ids"], rows["kd_probs"] = self.kd_rows(starts, length)
+        return rows
 
     def batch(self, rows, random=None, language_dropout=0.0):
         """Move windows to the device and finish them."""
@@ -382,13 +530,17 @@ class Data:
         if language_dropout:
             language = language.masked_fill(torch.rand(len(language), device=device) < language_dropout, 0)
         reference = sum(rows["layout"])
-        return {
+        batch = {
             "layout": rows["layout"],
             "tokens": tokens[:, :-1],
             "origin": origin,
             "language": language,
             "next": tokens[:, reference + 1 :],
         }
+        if "kd_ids" in rows:
+            batch["kd_ids"] = tensor("kd_ids").long()
+            batch["kd_probs"] = tensor("kd_probs").float()
+        return batch
 
 
 class Feed:
@@ -402,6 +554,11 @@ class Feed:
             random = np.random.default_rng(seed)
             while not self.stopped:
                 starts = random.integers(MARGIN, data.count - length - MARGIN - 2, size)
+                kd = data.kd
+                if kd is not None and len(kd["starts"]) and random.random() < data.kd_share:
+                    # Windows inside labelled chunks.
+                    chunks = random.integers(0, len(kd["starts"]), size)
+                    starts = kd["starts"][chunks] + random.integers(0, kd["chunk"] - length - 1, size)
                 rows = data.rows(starts, length, random)
                 while not self.stopped:
                     try:
@@ -512,6 +669,9 @@ def main():
     parser.add_argument("--layers", type=int, default=10)
     parser.add_argument("--heads", type=int, default=8)
     parser.add_argument("--length", type=int, default=1024)
+    parser.add_argument("--experts", type=int, default=1, help="sparse experts per feed-forward layer (1: dense)")
+    parser.add_argument("--top", type=int, default=2, help="experts each position uses")
+    parser.add_argument("--expert-width", type=int, default=768, help="inner width of each expert")
     parser.add_argument("--checkpoint", help="file to save progress to, and to resume from when it exists")
     parser.add_argument(
         "--again", action="store_true",
@@ -522,6 +682,13 @@ def main():
         help="file holding the highest temperature of the graphics card in degrees (65 without it); rests do not count as training time",
     )
     parser.add_argument("--vectors", help="write test vectors for the editor's implementation")
+    parser.add_argument("--kd", help="teacher labels (kd.bin from teacher_vtcomplete_inline.py)")
+    parser.add_argument("--kd-share", type=float, default=0.5, help="share of batches cut where the teacher labelled")
+    parser.add_argument("--kd-weight", type=float, default=1.0, help="weight of the teacher's targets beside the text's")
+    parser.add_argument(
+        "--novelty", type=float, default=0.0,
+        help="extra weight of positions where copying the text in view would be wrong (half of it where nothing could be copied)",
+    )
     parser.add_argument(
         "--analog", type=float, default=0.0,
         help="share of passages from elsewhere taken from the analogous place (as the editor's pattern predictor finds it)",
@@ -547,13 +714,19 @@ def main():
     for part in data.values():
         part.analog_share = arguments.analog
     train = data["train"]
+    if arguments.kd:
+        labelled = train.attach_kd(arguments.kd, arguments.kd_share)
+        print(f"teacher labels: {labelled} chunks", flush=True)
     print(
         f"{device}: {vocabulary} tokens, {train.count} training, {data['valid'].count} validation "
         f"and {data['unseen'].count} unseen-language tokens",
         flush=True,
     )
 
-    model = Model(vocabulary, arguments.width, arguments.layers, arguments.heads, arguments.length).to(device)
+    model = Model(
+        vocabulary, arguments.width, arguments.layers, arguments.heads, arguments.length,
+        experts=arguments.experts, top=min(arguments.top, arguments.experts), expert_width=arguments.expert_width,
+    ).to(device)
     print(f"{sum(p.numel() for p in model.parameters())} weights", flush=True)
     optimizer = torch.optim.AdamW(model.parameters(), lr=arguments.rate, betas=(0.9, 0.98), weight_decay=0.01)
     length = arguments.length
@@ -609,16 +782,31 @@ def main():
                 result = model.loss(batch, model.as_stored(), typed=(positions, lengths, keys))
             else:
                 result = model.loss(batch)
+        novelty = None
+        if arguments.novelty > 0:
+            elsewhere, below = batch["layout"]
+            kinds = copy_kinds(batch["tokens"], batch["next"], elsewhere + below)
+            novelty = torch.tensor([1.0, 1.0 + arguments.novelty, 1.0 + arguments.novelty / 2], device=device)[kinds]
         if tune:
             weight = saving[batch["next"]]
             weight[:, : length // 4] *= 0.25
+            if novelty is not None:
+                weight = weight * novelty
             loss = (result["loss"] * weight).sum() / weight.sum()
             usable = result["typed_usable"]
             typed_loss = (result["typed_loss"] * usable).sum() / usable.sum().clamp(min=1)
             running_typed += float(typed_loss.detach())
             loss = loss + 0.5 * typed_loss
+        elif novelty is not None:
+            loss = (result["loss"] * novelty).sum() / novelty.sum()
         else:
             loss = result["loss"].mean()
+        if "kd_loss" in result:
+            usable = result["kd_usable"]
+            if usable.any():
+                loss = loss + arguments.kd_weight * result["kd_loss"].sum() / usable.sum()
+        if model.aux is not None:
+            loss = loss + model.aux
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -660,11 +848,18 @@ def main():
             print(f"  {label}: {report(evaluate(model, data[name], 1000, keys, sizes, restored, layout=layout))}")
 
     with open(arguments.out, "wb") as out:
-        out.write(MAGIC)
+        out.write(MAGIC_EXPERTS if model.experts > 1 else MAGIC)
         out.write(merges_blob)
         out.write(struct.pack("<IIIIII", arguments.width, arguments.layers, arguments.heads, arguments.length, ELSEWHERE, BELOW))
+        if model.experts > 1:
+            out.write(struct.pack("<III", model.experts, model.top, model.expert_width))
         for name in model.order():
             scale, values = stored[name]
+            if scale == "experts":
+                for part_scale, part in values:
+                    out.write(struct.pack("<f", part_scale))
+                    out.write(part.tobytes())
+                continue
             if scale is not None:
                 out.write(struct.pack("<f", scale))
             out.write(values.tobytes())
