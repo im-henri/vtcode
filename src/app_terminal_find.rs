@@ -52,12 +52,14 @@ enum Action {
 pub(crate) struct Controller {
     pub focused: Option<u64>,
     controls: Vec<(Rect, u64, Action)>,
-    areas: Vec<Rect>,
+    areas: Vec<(Rect, u64)>,
     captured: bool,
 }
 impl Controller {
     pub(crate) fn contains(&self, point: (u16, u16)) -> bool {
-        self.areas.iter().any(|area| area.contains(point.into()))
+        self.areas
+            .iter()
+            .any(|(area, _)| area.contains(point.into()))
             || self
                 .controls
                 .iter()
@@ -278,7 +280,7 @@ pub(crate) fn mouse(app: &mut App, mouse: MouseEvent) -> bool {
         .terminal_find
         .areas
         .iter()
-        .any(|area| area.contains(point));
+        .any(|(area, _)| area.contains(point));
     if let Some((_, id, action)) = control {
         if mouse.kind == MouseEventKind::Moved {
             app.mouse_hover_changed = true;
@@ -333,7 +335,7 @@ pub(crate) fn draw_tooltip(f: &mut Frame, app: &App) {
     {
         return;
     }
-    let Some(&(area, _, action)) = app
+    let Some(&(area, id, action)) = app
         .terminal_find
         .controls
         .iter()
@@ -349,11 +351,21 @@ pub(crate) fn draw_tooltip(f: &mut Frame, app: &App) {
         Action::Case => "Match Case",
         Action::Close => "Close Find (Esc)",
     };
-    crate::ui_widgets::Tooltip::hover(vec![ratatui::text::Line::raw(hint)], &app.colors).render(
-        f,
-        area.x,
-        area.bottom(),
-    );
+    let widget = app
+        .terminal_find
+        .areas
+        .iter()
+        .find_map(|&(rect, owner)| (owner == id).then_some(rect));
+    let tooltip =
+        crate::ui_widgets::Tooltip::hover(vec![ratatui::text::Line::raw(hint)], &app.colors);
+    if let Some(widget) = widget {
+        tooltip
+            .prefer_below()
+            .avoid(Some(widget))
+            .render(f, area.x, widget.bottom() - 1);
+    } else {
+        tooltip.render(f, area.x, area.bottom());
+    }
 }
 
 /// Called after terminal cells are painted. The floating widget never resizes the PTY.
@@ -430,7 +442,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, index: usize, area: Rect) {
     let inner = block.inner(widget);
     f.render_widget(Clear, widget);
     f.render_widget(block, widget);
-    app.terminal_find.areas.push(widget);
+    app.terminal_find.areas.push((widget, id));
     if inner.is_empty() {
         return;
     }

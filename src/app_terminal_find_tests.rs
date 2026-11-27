@@ -52,6 +52,13 @@ fn draw(app: &mut App, width: u16, height: u16) -> Terminal<TestBackend> {
     terminal
 }
 
+fn text_in(terminal: &Terminal<TestBackend>, area: Rect) -> String {
+    let buffer = terminal.backend().buffer();
+    (area.y..area.bottom())
+        .flat_map(|y| (area.x..area.right()).map(move |x| buffer[(x, y)].symbol()))
+        .collect()
+}
+
 #[test]
 fn terminal_shortcuts_are_forwarded_even_with_find_open_but_unfocused() {
     for editor in [false, true] {
@@ -189,6 +196,85 @@ fn find_button_and_widget_controls_capture_mouse_without_resizing_terminal() {
     click(&mut app, close);
     assert!(!app.terminals[0].find.open);
     assert!(captured.lock().unwrap().is_empty());
+}
+
+#[test]
+fn terminal_find_tooltips_stay_below_the_query_and_buttons() {
+    for editor in [false, true] {
+        let mut app = fixture(editor);
+        draw(&mut app, 180, 36);
+        let open = app
+            .terminal_find
+            .controls
+            .iter()
+            .find(|(_, _, action)| matches!(action, Action::Open))
+            .unwrap()
+            .0;
+        click(&mut app, open);
+        crate::app_event_loop::handle_paste_input(&mut app, "match");
+        let terminal = draw(&mut app, 180, 36);
+        let (widget, _) = app.terminal_find.areas[0];
+        let widget_text = text_in(&terminal, widget);
+        assert!(widget_text.contains("match"));
+
+        for (action, hint) in [
+            (Action::Open, "Find in Terminal"),
+            (Action::Previous, "Previous Match (Shift+Enter)"),
+            (Action::Next, "Next Match (Enter)"),
+            (Action::Case, "Match Case"),
+            (Action::Close, "Close Find (Esc)"),
+        ] {
+            let target = app
+                .terminal_find
+                .controls
+                .iter()
+                .find(|(_, _, candidate)| {
+                    std::mem::discriminant(candidate) == std::mem::discriminant(&action)
+                })
+                .unwrap()
+                .0;
+            crate::mouse::handle_mouse(
+                &mut app,
+                MouseEvent {
+                    kind: MouseEventKind::Moved,
+                    column: target.x,
+                    row: target.y,
+                    modifiers: KeyModifiers::NONE,
+                },
+            );
+            let terminal = draw(&mut app, 180, 36);
+            assert_eq!(text_in(&terminal, widget), widget_text, "{hint}");
+            assert!(text_in(&terminal, Rect::new(0, widget.bottom() + 1, 180, 1)).contains(hint));
+        }
+    }
+}
+
+#[test]
+fn terminal_find_hides_a_tooltip_that_would_overlap_the_widget() {
+    let mut app = fixture(true);
+    app.begin_terminal_find(0);
+    crate::app_event_loop::handle_paste_input(&mut app, "match");
+    let mut terminal = Terminal::new(TestBackend::new(75, 6)).unwrap();
+    let output = Rect::new(0, 3, 75, 3);
+    let paint = |frame: &mut Frame, app: &mut App| {
+        app.terminal_find.begin_frame();
+        super::draw(frame, app, 0, output);
+        draw_tooltip(frame, app);
+    };
+    terminal.draw(|frame| paint(frame, &mut app)).unwrap();
+    let target = app
+        .terminal_find
+        .controls
+        .iter()
+        .find(|(_, _, action)| matches!(action, Action::Case))
+        .unwrap()
+        .0;
+    let (widget, _) = app.terminal_find.areas[0];
+    let widget_text = text_in(&terminal, widget);
+    (app.mouse_col, app.mouse_row) = (target.x, target.y);
+    terminal.draw(|frame| paint(frame, &mut app)).unwrap();
+    assert_eq!(text_in(&terminal, widget), widget_text);
+    assert!(!text_in(&terminal, Rect::new(0, 0, 75, 6)).contains("Match Case"));
 }
 
 #[test]

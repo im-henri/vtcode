@@ -1529,7 +1529,7 @@ impl<'a> Tooltip<'a> {
         self
     }
 
-    /// Language help must not cover completion controls or documentation.
+    /// Keep the tooltip clear of the given area, skipping it if neither side fits.
     pub(crate) fn avoid(mut self, area: Option<Rect>) -> Self {
         self.avoid_area = area;
         self
