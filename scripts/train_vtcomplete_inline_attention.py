@@ -224,6 +224,8 @@ class Model(torch.nn.Module):
                 gate = gate / gate.sum(-1, keepdim=True)
             out = torch.zeros(flat.shape, dtype=torch.float32, device=flat.device)
             expand, expand_bias, reduce = name("expand"), name("expand_bias"), name("reduce")
+            # One expert at a time over the positions sent to it (a padded
+            # batched product computes the same and is no faster here).
             for expert in range(self.experts):
                 rows, slot = (chosen == expert).nonzero(as_tuple=True)
                 if rows.numel() == 0:
@@ -815,6 +817,14 @@ def main():
         step += 1
         if cooler:
             started += cooler.pause()
+        if step % 50 == 0 and step % 500 != 0:
+            # A short sign of progress between the full reports.
+            left = max(general + tuning - elapsed, 0) / 60
+            print(
+                f"step {step}  {elapsed / 60:.1f} min  {'tune' if tune else 'general'}  loss {float(loss.detach()):.3f}"
+                f"{f'  {cooler.heat:.0f} C' if cooler.heat is not None else ''}  {left:.0f} compute min left",
+                flush=True,
+            )
         if step % 500 == 0:
             weights = model.as_stored() if tune else None
             valid = evaluate(model, data["valid"], 96, keys, sizes, weights)
