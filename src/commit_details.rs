@@ -492,6 +492,7 @@ impl App {
         }
         self.groups.iter().enumerate().find_map(|(group, state)| {
             (group != self.active_group
+                && state.desk == self.desks.active
                 && state
                     .tabs
                     .get(state.active_tab)

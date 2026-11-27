@@ -185,6 +185,7 @@ struct DesktopDrag {
 
 pub(crate) struct Windows {
     id: WindowId,
+    keyboard_window: Option<WindowId>,
     main_workspace: u64,
     observed_main: Option<u64>,
     main_dirty: bool,
@@ -242,6 +243,7 @@ impl Windows {
         let wake = app.background.wake_handle();
         Self {
             id: MAIN_WINDOW,
+            keyboard_window: app.terminal_has_focus.then_some(MAIN_WINDOW),
             main_workspace: app.workspaces.active,
             observed_main: None,
             main_dirty: false,
@@ -569,6 +571,19 @@ impl Windows {
                     ..
                 })
         ) || matches!(event, Event::Key(key) if key.kind != KeyEventKind::Release);
+        let wheel = matches!(
+            event,
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::ScrollUp
+                    | MouseEventKind::ScrollDown
+                    | MouseEventKind::ScrollLeft
+                    | MouseEventKind::ScrollRight,
+                ..
+            })
+        );
+        if matches!(event, Event::FocusLost) && self.keyboard_window == Some(source) {
+            self.keyboard_window = None;
+        }
         if source == MAIN_WINDOW
             && (matches!(event, Event::FocusGained) || (self.main_host.is_none() && claims_focus))
         {
@@ -582,17 +597,27 @@ impl Windows {
             }
         }
         if source == self.id {
-            if claims_focus && !app.terminal_has_focus {
-                app.terminal_has_focus = true;
-                app.forward_terminal_focus(true);
-                app.idle_quiescent = false;
+            if claims_focus {
+                self.keyboard_window = Some(source);
+                if !app.terminal_has_focus {
+                    app.terminal_has_focus = true;
+                    app.forward_terminal_focus(true);
+                    app.idle_quiescent = false;
+                }
             }
             return true;
         }
-        if !claims_focus || transfer_blocked(app) {
+        if !(claims_focus || wheel) || transfer_blocked(app) {
             return false;
         }
-        self.activate(app, source, true)
+        // A host can deliver a wheel event to the window under the pointer
+        // while another window still owns the keyboard. Switch the layout
+        // and wait for its first frame without treating the wheel as focus.
+        self.activate(
+            app,
+            source,
+            claims_focus || self.keyboard_window == Some(source),
+        )
     }
 
     fn activate(&mut self, app: &mut App, source: WindowId, focused: bool) -> bool {
@@ -624,6 +649,9 @@ impl Windows {
             self.main_workspace = app.workspaces.active;
         }
         self.sync_main_observation(app);
+        if focused {
+            self.keyboard_window = Some(source);
+        }
         app.terminal_has_focus = focused;
         app.forward_terminal_focus(focused);
         app.idle_quiescent = !focused;
@@ -665,6 +693,9 @@ impl Windows {
         let Some(window) = self.windows.remove(&id) else {
             return false;
         };
+        if self.keyboard_window == Some(id) {
+            self.keyboard_window = None;
+        }
         let workspace_id = window.workspace;
         let attached = window.surface.is_some();
         self.deferred_input.remove(&id);

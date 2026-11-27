@@ -53,6 +53,17 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, window: WindowId) {
     let chat_surfaces = std::mem::take(&mut app.chat.layout.surfaces);
     let split_dividers = std::mem::take(&mut app.split_dividers);
     let split_layout = std::mem::take(&mut app.split_layout_cache);
+    let workbench = (
+        app.workbench_body_area,
+        app.menu_bar_area,
+        app.activity_bar_area,
+        app.explorer_area,
+        app.explorer.visible_height,
+        app.sidebar_auto_hide.edge,
+        app.panel_area,
+        app.terminal_sidebar_area,
+    );
+    let commit_details_visible = app.commit_details.visible;
     let panel = std::mem::take(&mut app.panel_chrome);
     app.panel_chrome.maximized = panel.maximized;
     let dock_handle = app.terminal_sidebar.handle;
@@ -119,6 +130,18 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, window: WindowId) {
     app.chat.layout.surfaces = chat_surfaces;
     app.split_dividers = split_dividers;
     app.split_layout_cache = split_layout;
+    // Background chrome belongs to a different terminal cell grid.
+    (
+        app.workbench_body_area,
+        app.menu_bar_area,
+        app.activity_bar_area,
+        app.explorer_area,
+        app.explorer.visible_height,
+        app.sidebar_auto_hide.edge,
+        app.panel_area,
+        app.terminal_sidebar_area,
+    ) = workbench;
+    app.commit_details.visible = commit_details_visible;
     app.panel_chrome = panel;
     app.terminal_sidebar.handle = dock_handle;
     app.source_control_tab_area = source_control_tab_area;

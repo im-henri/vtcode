@@ -631,6 +631,107 @@ fn a_window_waiting_for_its_first_focused_frame_cannot_block_another_windows_inp
 }
 
 #[test]
+fn wheel_uses_the_main_window_layout_with_commit_details_detached() {
+    use crate::{app::TabKind, commit_details::CommitFile, explorer::FileEntry};
+
+    let mut app = app_with_tabs(&["source.txt", "commit"]);
+    app.tabs[0].editor = Editor::test_with_text(&"source line\n".repeat(140));
+    app.tabs[1].kind = TabKind::CommitDetails;
+    app.commit_details.active = true;
+    app.commit_details.data.hash = "1234567890".into();
+    app.commit_details.data.files = (0..80)
+        .map(|index| CommitFile::new('M', format!("file-{index:03}.rs")))
+        .collect();
+    app.commit_details.review.collapsed = (0..80).collect();
+    app.show_explorer = true;
+    app.sidebar_view = SidebarView::Explorer;
+    app.show_open_editors = false;
+    app.show_panel = false;
+    app.scroll_speed = 3;
+    app.explorer.entries = (0..100)
+        .map(|index| {
+            let name = format!("source-{index:03}.rs");
+            FileEntry {
+                path: app.explorer.root.join(&name),
+                name,
+                is_dir: false,
+                depth: 0,
+                expanded: false,
+                git_status: crate::explorer::GitStatus::Unmodified,
+                git_status_summary: Default::default(),
+            }
+        })
+        .collect();
+    let view = app.tabs[1].editor.navigation_id;
+    assert!(app.open_detached_window(1, view));
+    let mut main = Terminal::new(TestBackend::new(120, 48)).unwrap();
+    let mut detached = Terminal::new(TestBackend::new(80, 22)).unwrap();
+    main.draw(|frame| crate::ui::draw(frame, &mut app)).unwrap();
+    let sidebar = app.explorer_area.unwrap();
+    let tree = crate::ui_chrome::explorer_tree_content_area(&app, sidebar);
+    let code = app.code_area.unwrap();
+    let wheel = |column, row| MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+
+    let mut windows = Windows::new(&app);
+    assert!(app.activate_window(1));
+    windows.select_window(1);
+    detached
+        .draw(|frame| crate::ui::draw(frame, &mut app))
+        .unwrap();
+    windows.focused_frame_drawn();
+    assert!(windows.accept_focus(&mut app, 1, &Event::FocusGained));
+    let inspector = app.commit_details.area;
+    let (input, queue) = mpsc::channel();
+    let mut pump = TerminalEventPump::from_receiver(queue);
+    assert!(tree.bottom() - 2 >= inspector.bottom());
+    input
+        .send(Ok(Event::Mouse(wheel(tree.x + 2, tree.bottom() - 2))))
+        .unwrap();
+    let (source, event) = windows.next_event(&mut pump).unwrap().unwrap();
+    assert_eq!(source, MAIN_WINDOW);
+    assert!(windows.accept_focus(&mut app, source, &event));
+    assert!(windows.is_main());
+    assert!(!app.terminal_has_focus);
+    assert_eq!(windows.keyboard_window, Some(1));
+    assert!(windows.input_waits_for_frame());
+    windows.defer_input_until_focused_frame(event);
+    assert!(windows.next_event(&mut pump).unwrap().is_none());
+    main.draw(|frame| crate::ui::draw(frame, &mut app)).unwrap();
+    windows.focused_frame_drawn();
+
+    let Some((MAIN_WINDOW, Event::Mouse(mouse))) = windows.next_event(&mut pump).unwrap() else {
+        panic!("wheel must be replayed after the main window has its own layout");
+    };
+    crate::app_event_loop::handle_mouse_input(&mut app, &mut pump, mouse);
+    assert_eq!(app.explorer.scroll_offset, 3);
+
+    detached
+        .draw(|frame| crate::ui::draw_background_window(frame, &mut app, 1))
+        .unwrap();
+    assert!(screen_text(&detached).contains("Commit 1234567"));
+    assert_eq!(app.explorer_area, Some(sidebar));
+    assert_eq!(app.code_area, Some(code));
+    assert!(!app.commit_details.visible);
+    assert!(app.commit_details_tab_group().is_none());
+
+    for row in [tree.y + 2, tree.bottom() - 2] {
+        crate::app_event_loop::handle_mouse_input(&mut app, &mut pump, wheel(tree.x + 2, row));
+    }
+    assert_eq!(app.explorer.scroll_offset, 9);
+    assert_eq!(app.editor().unwrap().scroll_offset, 0);
+    for row in [code.y + 2, code.bottom() - 2] {
+        crate::app_event_loop::handle_mouse_input(&mut app, &mut pump, wheel(code.x + 2, row));
+    }
+    assert_eq!(app.editor().unwrap().scroll_offset, 6);
+    assert_eq!(app.commit_details.review.scroll, 0);
+}
+
+#[test]
 fn background_main_refreshes_its_own_sidebar_while_the_detached_editor_keeps_focus() {
     for sidebar in [SidebarView::Explorer, SidebarView::SourceControl] {
         let folder = tempfile::tempdir().unwrap();
