@@ -82,6 +82,7 @@ struct ReviewAdvance {
 pub(crate) struct ReviewView {
     pub active: bool,
     pub source_rows: Vec<Option<WrappedRowInfo>>,
+    source_rows_at: usize,
     pub blame_rows: Vec<(u16, u16)>,
     pub hits: Vec<ReviewHit>,
     pub(crate) merge_hits: Vec<crate::merge_conflict_ui::Hit>,
@@ -359,6 +360,28 @@ impl ReviewView {
         } else {
             base_for_line(editor, editor.scroll_offset, false, width)
         };
+        // Source-only scroll limits may have clamped the old top while the
+        // edit ran. Project a rendered text row and keep its screen position
+        // when rebuilding the surrounding conflict controls.
+        let viewport_anchor = if content_changed
+            && self.source_rows_at == self.row
+            && self.width == width
+            && self.wrapped == wrapped
+            && !closing_visible_blame
+            && !editor.typewriter_mode
+            && let Some((previous, index)) = self.merge_index.as_ref().zip(merge_index.as_ref())
+        {
+            self.source_rows
+                .iter()
+                .enumerate()
+                .find_map(|(screen, row)| {
+                    let row = row.as_ref()?;
+                    let line = index.project_line(&previous.source, row.line_idx)?;
+                    Some((screen, line, row.start_col))
+                })
+        } else {
+            None
+        };
         if layout_changed {
             if content_changed
                 || self.generation != generation
@@ -515,7 +538,17 @@ impl ReviewView {
                 extra.position = extra.base + index;
             }
             self.total = base_total.saturating_add(self.extras.len());
-            self.row = self.before(source_scroll);
+            self.row = if let Some((screen, line, column)) = viewport_anchor {
+                let base = if wrapped {
+                    editor.wrapped_row_for_position(line, column.min(editor.line_len(line)), width)
+                } else {
+                    base_for_line(editor, line, false, width)
+                };
+                let row = base + self.extras.partition_point(|extra| extra.base <= base);
+                row.saturating_sub(screen)
+            } else {
+                self.before(source_scroll)
+            };
             self.inline_blame = inline_blame;
             self.width = width;
             self.wrapped = wrapped;
@@ -565,7 +598,7 @@ impl ReviewView {
         {
             self.select_cursor(editor);
         }
-        if self.cursor.is_some_and(|previous| previous != cursor) {
+        if viewport_anchor.is_some() || self.cursor.is_some_and(|previous| previous != cursor) {
             let base = if wrapped {
                 editor.wrapped_row_for_position(cursor.0, cursor.1, width)
             } else {
@@ -927,7 +960,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect) {
     let reject_enabled =
         !app.chat.rollback.busy() && !app.chat.rollback.active && !app.chat.any_agent_running();
     let saved_sticky = std::mem::replace(&mut app.sticky_scroll, false);
-    crate::ui_editor::draw_editor_content(f, app, body);
+    crate::ui_editor::draw_editor_content_with_virtual_rows(f, app, body, has_merge);
     let Some(mut code) = app.code_area else {
         app.sticky_scroll = saved_sticky;
         return;
@@ -992,7 +1025,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect) {
         {
             break;
         }
-        crate::ui_editor::draw_editor_content(f, app, body);
+        crate::ui_editor::draw_editor_content_with_virtual_rows(f, app, body, has_merge);
         let (Some(actual_code), Some(actual_gutter)) = (app.code_area, app.gutter_area) else {
             break;
         };
@@ -1042,6 +1075,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect) {
             .collect()
     };
     let horizontal = editor.horizontal_scroll;
+    view.source_rows_at = view.row;
     view.source_rows.clear();
     view.blame_rows.clear();
     let mut contrast = crate::ui_colors::TextContrastCache::new(&app.colors.ui);

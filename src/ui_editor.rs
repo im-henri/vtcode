@@ -1789,6 +1789,15 @@ fn render_text_row(f: &mut Frame, text: String, style: Style, area: Rect) {
 }
 
 pub(crate) fn draw_editor_content(f: &mut Frame, app: &mut App, area: Rect) {
+    draw_editor_content_with_virtual_rows(f, app, area, false);
+}
+
+pub(crate) fn draw_editor_content_with_virtual_rows(
+    f: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    virtual_rows: bool,
+) {
     // Vim Insert/Replace mode shows the terminal's own bar/underline caret.
     let bar_caret = crate::vim::ui::bar_caret(app);
     if crate::ui_animation_frame::begin_editor(f, app, area) {
@@ -2153,8 +2162,16 @@ pub(crate) fn draw_editor_content(f: &mut Frame, app: &mut App, area: Rect) {
 
     if effective_word_wrap {
         editor.horizontal_scroll = 0;
-        editor.set_wrap_scroll_offset(editor.wrap_scroll_offset);
         let wrap_width = editor.effective_wrap_width();
+        if virtual_rows {
+            // The caller inserts rows and clamps its viewport against that
+            // combined layout. Paint from the corresponding source row.
+            let last = editor.wrapped_total_rows(wrap_width).saturating_sub(1);
+            editor.wrap_scroll_offset = editor.wrap_scroll_offset.min(last);
+            editor.sync_line_scroll_from_wrap(wrap_width);
+        } else {
+            editor.set_wrap_scroll_offset(editor.wrap_scroll_offset);
+        }
         let wrapped_rows =
             editor.wrapped_rows(editor.wrap_scroll_offset, visible_lines, wrap_width);
         let exact_wrap_layout = editor.wrap_layout_ready(wrap_width);

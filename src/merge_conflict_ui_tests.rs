@@ -130,6 +130,92 @@ fn merge_conflict_inline_matches_reference_layout_and_preserves_source_rows() {
 }
 
 #[test]
+fn merge_conflict_edits_keep_colors_and_rows_in_the_first_frame() {
+    for wrap in [false, true] {
+        let mut app = app();
+        let editor = app.editor_mut().unwrap();
+        editor.rope = Rope::from_str(&TEXT.replace("current value", "current value\nsecond value"));
+        editor.saved_rope = Some(editor.rope.clone());
+        editor.word_wrap = wrap;
+        indexed(&mut app);
+        paint(&mut app, 48, 12);
+        app.scroll_speed = 2;
+        let code = app.code_area.unwrap();
+        assert!(app.handle_editor_review_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: code.x,
+            row: code.y,
+            modifiers: KeyModifiers::NONE,
+        }));
+
+        let first_frame = |app: &mut App| {
+            app.prepare_visible_merge_conflicts();
+            let buffer = paint(app, 48, 12);
+            let editor = app.editor().unwrap();
+            assert!(!editor.merge_conflicts.pending);
+            let region = editor
+                .merge_conflicts
+                .current(&editor.rope)
+                .unwrap()
+                .regions[0];
+            let rows: Vec<_> = editor
+                .ai_review
+                .source_rows
+                .iter()
+                .map(|row| row.map(|source| source.line_idx))
+                .collect();
+            let code = app.code_area.unwrap();
+            let incoming = rows
+                .iter()
+                .position(|row| *row == Some(region.divider + 1))
+                .unwrap();
+            let y = code.y + incoming as u16;
+            let rendered: String = (code.x..code.right())
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+            assert!(rendered.starts_with("incoming value"), "{rendered}");
+            assert_eq!(
+                buffer[(code.x + 3, y)].bg,
+                app.colors.ui.merge_contents[1]
+                    .over(app.colors.bg_editor)
+                    .unwrap()
+            );
+            assert!(text(&buffer).contains("Resolve in Merge Editor"));
+            (editor.ai_review.row, rows)
+        };
+        let baseline = first_frame(&mut app);
+        assert_eq!(
+            baseline.0, 2,
+            "the viewport starts partway through the action rows"
+        );
+
+        let editor = app.editor_mut().unwrap();
+        editor.set_cursor(2, 3);
+        editor.insert_char('X');
+        assert_eq!(first_frame(&mut app), baseline);
+        app.editor_mut().unwrap().backspace();
+        assert_eq!(first_frame(&mut app), baseline);
+        app.editor_mut().unwrap().move_line_down();
+        assert_eq!(first_frame(&mut app), baseline);
+
+        let editor = app.editor_mut().unwrap();
+        editor.set_cursor(0, 0);
+        editor.insert_newline();
+        app.prepare_visible_merge_conflicts();
+        let editor = app.editor().unwrap();
+        assert_eq!(
+            editor
+                .merge_conflicts
+                .current(&editor.rope)
+                .unwrap()
+                .regions[0]
+                .start,
+            2
+        );
+    }
+}
+
+#[test]
 fn merge_conflict_inline_buttons_act_on_their_own_region_and_support_undo() {
     for action in ["current", "incoming", "both"] {
         let mut app = app();
@@ -690,6 +776,26 @@ fn merge_conflict_source_panes_own_mouse_and_narrow_toolbar_can_return_to_inline
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), back);
     assert!(app.editor().unwrap().merge_conflicts.review.is_none());
     assert!(app.editor().unwrap().rope.is_instance(&rope));
+}
+
+#[test]
+fn merge_conflict_preview_keeps_its_scroll_as_the_conflict_moves() {
+    let mut app = app();
+    app.editor_mut().unwrap().rope =
+        Rope::from_str(&TEXT.replace("current value", &"current line\n".repeat(30)));
+    indexed(&mut app);
+    app.merge_action("merge_editor", Some(1));
+    paint(&mut app, 100, 30);
+    source_scroll(&mut app, true);
+    let editor = app.editor_mut().unwrap();
+    editor.set_cursor(0, 0);
+    editor.insert_newline();
+    app.prepare_visible_merge_conflicts();
+    let editor = app.editor().unwrap();
+    let review = editor.merge_conflicts.review.as_ref().unwrap();
+    assert!(review.source.is_instance(&editor.rope));
+    assert_eq!(review.region.start, 2);
+    assert_eq!(review.scroll, 3);
 }
 
 #[test]

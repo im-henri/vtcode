@@ -4662,27 +4662,13 @@ impl App {
                         .chain(self.groups.iter_mut().flat_map(|group| &mut group.tabs))
                     {
                         if tab.editor.navigation_id == view {
-                            let conflicts = &tab.editor.merge_conflicts;
-                            // Edits re-check every file; one without conflicts
-                            // before and after looks the same, so skip the frame.
-                            let unchanged = conflicts.review.is_none()
-                                && index.draws_nothing(conflicts.had_conflicts)
-                                && conflicts.index.as_ref().is_none_or(|previous| {
-                                    previous.draws_nothing(conflicts.had_conflicts)
-                                });
-                            tab.editor.merge_conflicts.pending = false;
-                            if let Some(review) = tab.editor.merge_conflicts.review.as_mut()
-                                && let Some(region) = index
-                                    .region_for_line(tab.editor.cursor_line)
-                                    .or_else(|| index.regions.first().copied())
-                            {
-                                review.source = index.source.clone();
-                                review.region = region;
-                                review.scroll = 0;
-                            }
-                            tab.editor.merge_conflicts.had_conflicts |= !index.regions.is_empty();
-                            tab.editor.merge_conflicts.index = Some(index.clone());
-                            has_visual_changes |= !unchanged;
+                            let editor = &mut tab.editor;
+                            editor.merge_conflicts.pending = false;
+                            has_visual_changes |= editor.merge_conflicts.install(
+                                index.clone(),
+                                &editor.rope,
+                                editor.cursor_line,
+                            );
                         }
                     }
                 }

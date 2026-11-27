@@ -1,7 +1,11 @@
 //! Conflict syntax and incremental indexing. Snapshots share Rope leaves;
-//! only changed lines are rescanned, and indexing runs off the UI thread.
+//! only changed lines are rescanned after the initial background index.
 use ropey::Rope;
-use std::{ops::Range, sync::Arc};
+use std::{cell::Cell, ops::Range, sync::Arc};
+
+const LIVE_CHUNK_LIMIT: usize = 16_384;
+const LIVE_EDIT_BYTE_LIMIT: usize = 64 * 1024;
+const LIVE_MARKER_LIMIT: usize = 4_096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -187,6 +191,7 @@ fn scan(rope: &Rope, lines: Range<usize>, output: &mut Vec<Marker>) {
 
 pub(crate) struct Index {
     pub source: Rope,
+    previous: Option<(Rope, Range<usize>, Range<usize>)>,
     markers: Vec<Marker>,
     section_markers: Vec<usize>,
     pub regions: Vec<Region>,
@@ -199,6 +204,33 @@ impl Index {
         let (old, new) = previous
             .and_then(|old| crate::rope_changes::changed_lines(&old.source, &source, &|| false))
             .unwrap_or((0..0, 0..source.len_lines()));
+        Self::rebuild(previous, source, old, new)
+    }
+
+    pub(crate) fn update_live(previous: &Self, source: Rope) -> Option<Self> {
+        if previous.markers.len() > LIVE_MARKER_LIMIT {
+            return None;
+        }
+        // A typical edit shares almost all Rope leaves. Bound both the walk
+        // over those leaves and the text scanned before drawing the next frame.
+        let remaining = Cell::new(LIVE_CHUNK_LIMIT);
+        let (old, new) = crate::rope_changes::changed_lines(&previous.source, &source, &|| {
+            let chunks = remaining.get();
+            remaining.set(chunks.saturating_sub(1));
+            chunks == 0
+        })?;
+        if source.line_to_byte(new.end) - source.line_to_byte(new.start) > LIVE_EDIT_BYTE_LIMIT {
+            return None;
+        }
+        Some(Self::rebuild(Some(previous), source, old, new))
+    }
+
+    fn rebuild(
+        previous: Option<&Self>,
+        source: Rope,
+        old: Range<usize>,
+        new: Range<usize>,
+    ) -> Self {
         let mut markers = Vec::new();
         if let Some(previous) = previous {
             markers.extend(
@@ -231,6 +263,9 @@ impl Index {
             .collect();
         Self {
             source,
+            previous: previous
+                .filter(|index| !index.regions.is_empty() && !regions.is_empty())
+                .map(|index| (index.source.clone(), old, new.clone())),
             markers,
             section_markers,
             regions,
@@ -238,6 +273,26 @@ impl Index {
             scanned_lines: new.len(),
         }
     }
+
+    /// Keep a line's position inside a same-size replacement. In a resized
+    /// range only the unchanged prefix and suffix have a known correspondence.
+    pub(crate) fn project_line(&self, source: &Rope, line: usize) -> Option<usize> {
+        if self.source.is_instance(source) {
+            return Some(line);
+        }
+        let (previous, old, new) = self.previous.as_ref()?;
+        if !previous.is_instance(source) {
+            return None;
+        }
+        if line >= old.end {
+            Some(new.end + (line - old.end))
+        } else if line < old.start || old.len() == new.len() {
+            Some(line)
+        } else {
+            None
+        }
+    }
+
     pub fn region_for_line(&self, line: usize) -> Option<Region> {
         let position = self
             .regions
@@ -303,6 +358,42 @@ impl Cache {
         self.index
             .as_deref()
             .filter(|index| index.source.is_instance(rope))
+    }
+
+    pub(crate) fn install(&mut self, index: Arc<Index>, rope: &Rope, cursor_line: usize) -> bool {
+        let current = index.source.is_instance(rope);
+        // A stale worker result can seed the next scan. Request another frame
+        // to catch up, and keep the merge editor's selection on its snapshot.
+        let redraw = !current
+            || self.review.is_some()
+            || !index.draws_nothing(self.had_conflicts)
+            || self
+                .index
+                .as_ref()
+                .is_some_and(|previous| !previous.draws_nothing(self.had_conflicts));
+        if current && let Some(review) = &mut self.review {
+            let retained = index
+                .project_line(&review.source, review.region.start)
+                .and_then(|line| {
+                    index
+                        .region_for_line(line)
+                        .filter(|region| region.start == line)
+                });
+            if let Some(region) = index
+                .region_for_line(cursor_line)
+                .or(retained)
+                .or_else(|| index.regions.first().copied())
+            {
+                if Some(region) != retained {
+                    review.scroll = 0;
+                }
+                review.source = index.source.clone();
+                review.region = region;
+            }
+        }
+        self.had_conflicts |= !index.regions.is_empty();
+        self.index = Some(index);
+        redraw
     }
 }
 
@@ -437,14 +528,14 @@ mod tests {
         let first = Index::update(None, rope.clone());
         assert_eq!(first.regions.len(), 1);
         rope.insert(rope.line_to_char(10), "new line\n");
-        let edited = Index::update(Some(&first), rope.clone());
+        let edited = Index::update_live(&first, rope.clone()).unwrap();
         assert!(
             edited.scanned_lines <= 2,
             "only changed lines should be scanned"
         );
         assert_eq!(edited.regions[0].start, first.regions[0].start + 1);
         assert_eq!(edited.regions, Index::update(None, rope.clone()).regions);
-        let restored = Index::update(Some(&edited), original);
+        let restored = Index::update_live(&edited, original).unwrap();
         assert_eq!(restored.regions, first.regions);
         assert!(restored.scanned_lines <= 2);
         let end = rope.line_to_char(edited.regions[0].divider);
@@ -454,6 +545,20 @@ mod tests {
         rope.insert(end, "=");
         let repaired = Index::update(Some(&partial), rope);
         assert_eq!(repaired.regions, edited.regions);
+    }
+
+    #[test]
+    fn merge_conflict_live_index_defers_large_changed_ranges() {
+        let mut rope = Rope::from_str(CONFLICT);
+        let before = Index::update(None, rope.clone());
+        let added = "new line\n".repeat(LIVE_EDIT_BYTE_LIMIT / "new line\n".len() + 1);
+        rope.insert(0, &added);
+        assert!(Index::update_live(&before, rope.clone()).is_none());
+        let after = Index::update(Some(&before), rope);
+        assert_eq!(
+            after.regions[0].start,
+            before.regions[0].start + added.lines().count()
+        );
     }
 
     #[test]

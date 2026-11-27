@@ -215,7 +215,7 @@ impl App {
         }
     }
 
-    /// Queue analysis during frame preparation, never from paint. Visible
+    /// Refresh analysis during frame preparation, never from paint. Visible
     /// inactive panes are included; hidden tabs and desks do no conflict work.
     pub(crate) fn prepare_visible_merge_conflicts(&mut self) {
         self.prepare_merge_conflicts();
@@ -246,6 +246,15 @@ impl App {
         }
         let source = editor.rope.clone();
         let previous = editor.merge_conflicts.index.clone();
+        if let Some(previous) = previous.as_deref()
+            && (editor.merge_conflicts.had_conflicts || !previous.regions.is_empty())
+            && let Some(index) = Index::update_live(previous, source.clone())
+        {
+            editor
+                .merge_conflicts
+                .install(Arc::new(index), &source, editor.cursor_line);
+            return;
+        }
         let view = editor.navigation_id;
         let path = editor
             .file_path
