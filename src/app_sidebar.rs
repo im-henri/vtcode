@@ -220,6 +220,7 @@ impl App {
             || self.resizing_explorer
             || self.search_bar_layout.resizing
             || self.explorer_scrollbar_drag.is_some()
+            || self.global_search_scroll_drag.is_some()
             || self.resizing_split
             || self.resizing_diff_split
             || self.resizing_panel

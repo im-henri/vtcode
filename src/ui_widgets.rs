@@ -1809,6 +1809,10 @@ impl VerticalScrollbar {
         self
     }
 
+    pub(crate) fn area(&self) -> Rect {
+        Rect::new(self.x, self.top_y, self.width, self.height)
+    }
+
     pub(crate) fn thumb(&self) -> (u16, u16) {
         let thumb_size =
             ((self.height as f64 / self.total_rows as f64) * self.height as f64).max(1.0) as u16;

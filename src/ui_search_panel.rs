@@ -3,9 +3,10 @@ use crate::text_input::TextInputId;
 use crate::theme_workbench::ColorLayer;
 use crate::ui_search_controls::{SearchControl, SearchScope, draw_button};
 use crate::ui_widgets::{InputField, VerticalScrollbar};
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, List, ListItem, Paragraph},
@@ -16,6 +17,14 @@ const SEARCH_TOGGLE_COUNT: u16 = 3;
 const SEARCH_DIVIDER_GAP: u16 = 1;
 const SEARCH_RESULTS_OFFSET: u16 = 8;
 const SEARCH_FORM_INSET: u16 = 3;
+const SEARCH_MIN_WIDTH: u16 = 12;
+
+#[derive(Clone, Copy)]
+pub(crate) struct ScrollDrag {
+    start_row: u16,
+    start_offset: usize,
+    grab: u16,
+}
 
 pub(crate) fn search_form_left(panel_area: Rect) -> u16 {
     panel_area.x.saturating_add(SEARCH_FORM_INSET)
@@ -25,6 +34,119 @@ pub(crate) fn search_results_start_y(app: &App, panel_area: Rect) -> u16 {
     panel_area
         .y
         .saturating_add(SEARCH_RESULTS_OFFSET - u16::from(!app.global_search_replace_visible))
+}
+
+fn results_area(app: &App, panel: Rect) -> Rect {
+    let y = search_results_start_y(app, panel).min(panel.bottom());
+    Rect::new(panel.x, y, panel.width, panel.bottom() - y)
+}
+
+fn results_scrollbar(app: &App, results: Rect) -> Option<VerticalScrollbar> {
+    let count = app.global_search_results.row_count();
+    let visible = usize::from(results.height);
+    if visible == 0 || count <= visible || results.width <= 2 {
+        return None;
+    }
+    let x = results.right() - 1 - u16::from(!app.sidebar_right);
+    Some(VerticalScrollbar::new(
+        x,
+        results.y,
+        results.height,
+        count,
+        app.global_search_scroll.min(count - visible),
+    ))
+}
+
+fn visible_scrollbar(app: &App) -> Option<VerticalScrollbar> {
+    if app.sidebar_view != SidebarView::Search
+        || app.zen_mode
+        || !app.sidebar_is_visible()
+        || !app.has_open_folder()
+    {
+        return None;
+    }
+    let panel = app
+        .explorer_area
+        .filter(|panel| panel.width >= SEARCH_MIN_WIDTH)?;
+    results_scrollbar(app, results_area(app, panel))
+}
+
+fn scroll_offset_at(bar: &VerticalScrollbar, row: u16, grab: u16) -> usize {
+    let (_, thumb_height) = bar.thumb();
+    let travel = bar.height - thumb_height;
+    if travel == 0 {
+        return bar.offset;
+    }
+    let top = row
+        .saturating_sub(bar.top_y)
+        .saturating_sub(grab.min(thumb_height - 1))
+        .min(travel);
+    let max_scroll = bar.total_rows - usize::from(bar.height);
+    let travel = u128::from(travel);
+    ((u128::from(top) * max_scroll as u128 + travel / 2) / travel) as usize
+}
+
+pub(crate) fn scrollbar_hover_changed(app: &App, previous: Position) -> bool {
+    visible_scrollbar(app).is_some_and(|bar| {
+        let area = bar.area();
+        area.contains(previous) != area.contains((app.mouse_col, app.mouse_row).into())
+    })
+}
+
+pub(crate) fn press_scrollbar(app: &mut App, column: u16, row: u16) -> bool {
+    let Some(bar) = visible_scrollbar(app).filter(|bar| bar.area().contains((column, row).into()))
+    else {
+        return false;
+    };
+    let (thumb_top, thumb_height) = bar.thumb();
+    let relative_row = row - bar.top_y;
+    let (grab, offset) = if (thumb_top..thumb_top + thumb_height).contains(&relative_row) {
+        (relative_row - thumb_top, bar.offset)
+    } else {
+        let grab = thumb_height / 2;
+        (grab, scroll_offset_at(&bar, row, grab))
+    };
+    app.clear_drag_states();
+    app.drag_start_pos = None;
+    app.drag_has_moved = false;
+    app.global_search_scroll = offset;
+    app.global_search_scroll_drag = Some(ScrollDrag {
+        start_row: row,
+        start_offset: offset,
+        grab,
+    });
+    true
+}
+
+pub(crate) fn captured_scrollbar_mouse(app: &mut App, mouse: MouseEvent) -> bool {
+    let Some(drag) = app.global_search_scroll_drag else {
+        return false;
+    };
+    match mouse.kind {
+        MouseEventKind::Down(_) => {
+            app.global_search_scroll_drag = None;
+            return false;
+        }
+        MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left) => {}
+        _ => return false,
+    }
+    if let Some(bar) = visible_scrollbar(app) {
+        // A single painted thumb row can represent many scroll offsets.
+        app.global_search_scroll = if mouse.row == drag.start_row {
+            drag.start_offset
+                .min(bar.total_rows - usize::from(bar.height))
+        } else {
+            scroll_offset_at(&bar, mouse.row, drag.grab)
+        };
+    }
+    app.mouse_col = mouse.column;
+    app.mouse_row = mouse.row;
+    app.mouse_hover_changed = true;
+    if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
+        app.global_search_scroll_drag = None;
+        app.update_sidebar_auto_hide(mouse);
+    }
+    true
 }
 
 /// Click targets for Match Case, Whole Word, and Regex. The final cell before
@@ -96,18 +218,12 @@ pub(crate) fn draw_search_panel(f: &mut Frame, app: &mut App, area: Rect) {
         crate::ui_chrome::draw_empty_folder_state(f, app, area);
         return;
     }
-    if area.height < 5 || area.width < 12 {
+    if area.height < 5 || area.width < SEARCH_MIN_WIDTH {
         return;
     }
 
     let row = |offset: u16| Rect::new(area.x, area.y.saturating_add(offset), area.width, 1);
-    let results_y = search_results_start_y(app, area).min(area.bottom());
-    let results_area = Rect::new(
-        area.x,
-        results_y,
-        area.width,
-        area.y.saturating_add(area.height).saturating_sub(results_y),
-    );
+    let results_area = results_area(app, area);
 
     f.render_widget(
         Paragraph::new(Span::styled(
@@ -378,7 +494,7 @@ fn draw_results(f: &mut Frame, app: &mut App, area: Rect) {
     app.global_search_scroll = app.global_search_scroll.min(max_scroll);
     let scroll = app.global_search_scroll;
     let viewport = scroll..scroll.saturating_add(visible);
-    let show_scrollbar = total_rows > visible && area.width > 2;
+    let scrollbar = results_scrollbar(app, area);
     let seam_width = u16::from(!app.sidebar_right);
     let leading_seam_width = u16::from(app.sidebar_right);
     let result_area = Rect::new(
@@ -387,7 +503,7 @@ fn draw_results(f: &mut Frame, app: &mut App, area: Rect) {
         area.width
             .saturating_sub(leading_seam_width)
             .saturating_sub(seam_width)
-            .saturating_sub(u16::from(show_scrollbar)),
+            .saturating_sub(u16::from(scrollbar.is_some())),
         area.height,
     );
     let mut items = Vec::with_capacity(visible);
@@ -548,14 +664,11 @@ fn draw_results(f: &mut Frame, app: &mut App, area: Rect) {
             );
         }
     }
-    if show_scrollbar {
-        let hovered = app.mouse_col == result_area.right()
-            && (area.y..area.bottom()).contains(&app.mouse_row);
-        let (track, thumb) = app.colors.ui.scrollbar_colors(bg, hovered, false);
-        VerticalScrollbar::new(result_area.right(), area.y, area.height, total_rows, scroll)
-            .symbols('▐', '▐')
-            .colors(thumb, track, track)
-            .render(f);
+    if let Some(bar) = scrollbar {
+        let hovered = bar.area().contains((app.mouse_col, app.mouse_row).into());
+        let dragging = app.global_search_scroll_drag.is_some();
+        let (track, thumb) = app.colors.ui.scrollbar_colors(bg, hovered, dragging);
+        bar.symbols('▐', '▐').colors(thumb, track, track).render(f);
     }
 }
 

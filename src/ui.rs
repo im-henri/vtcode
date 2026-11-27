@@ -1728,6 +1728,81 @@ mod tests {
     }
 
     #[test]
+    fn search_scrollbar_drags_results_on_either_side_of_the_editor() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mut app = App::test_new();
+        app.sidebar_view = crate::app::SidebarView::Search;
+        app.explorer_width = 30;
+        app.show_panel = false;
+        app.global_search_query = "match".into();
+        let path = std::path::PathBuf::from("src/main.rs");
+        app.global_search_results = (0..100)
+            .map(|index| crate::app::GlobalSearchResult {
+                file_path: path.clone(),
+                line_num: index + 1,
+                line_text: format!("match {index}").into(),
+                col_start: 0,
+                col_end: 5,
+                context_before: None,
+                context_after: None,
+            })
+            .collect();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mouse = |app: &mut App, kind, column, row| {
+            crate::mouse::handle_mouse(
+                app,
+                MouseEvent {
+                    kind,
+                    column,
+                    row,
+                    modifiers: KeyModifiers::NONE,
+                },
+            );
+        };
+        let down = MouseEventKind::Down(MouseButton::Left);
+        let drag = MouseEventKind::Drag(MouseButton::Left);
+        let up = MouseEventKind::Up(MouseButton::Left);
+
+        for right in [false, true] {
+            app.sidebar_right = right;
+            app.global_search_replace_visible = right;
+            // The thumb is in its first cell, but the viewport is on the first match.
+            app.global_search_scroll = 1;
+            terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+            let sidebar = app.explorer_area.unwrap();
+            let top = crate::ui_search_panel::search_results_start_y(&app, sidebar);
+            let bottom = sidebar.bottom() - 1;
+            let max_scroll = 101 - usize::from(sidebar.bottom() - top);
+            let (bar_x, editor_x) = if right {
+                (sidebar.right() - 1, sidebar.x - 2)
+            } else {
+                (sidebar.right() - 2, sidebar.right() + 1)
+            };
+            assert_eq!(terminal.backend().buffer()[(bar_x, top)].symbol(), "▐");
+
+            mouse(&mut app, down, bar_x, top);
+            assert!(app.global_search_scroll_drag.is_some());
+            mouse(&mut app, drag, editor_x, top);
+            assert_eq!(app.global_search_scroll, 1);
+            mouse(&mut app, drag, editor_x, bottom);
+            assert_eq!(app.global_search_scroll, max_scroll);
+            mouse(&mut app, up, editor_x, top - 1);
+            assert_eq!(app.global_search_scroll, 0);
+            assert!(app.global_search_scroll_drag.is_none());
+
+            mouse(&mut app, down, bar_x, bottom);
+            assert_eq!(app.global_search_scroll, max_scroll);
+            mouse(&mut app, up, bar_x, bottom);
+            assert_eq!(app.global_search_scroll, max_scroll);
+            assert_eq!(app.global_search_selected, 0);
+            assert!(!app.is_global_search_file_collapsed(&path));
+            assert_eq!(app.explorer_width, 30);
+            assert!(!app.resizing_explorer);
+        }
+    }
+
+    #[test]
     fn collapsed_explorer_badge_survives_workbench_separator() {
         let mut app = App::test_new();
         app.show_open_editors = false;

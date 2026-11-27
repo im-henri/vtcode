@@ -1002,8 +1002,10 @@ pub(crate) fn handle_mouse_input(
             break;
         } else if app.context_menu_active {
             app.editor_selection_scroll_at = None;
-            // A panel press keeps its release even if a context menu opens.
-            if !crate::ui_panels::captured_mouse(app, mouse) {
+            // A captured press keeps its release even if a context menu opens.
+            if !crate::ui_panels::captured_mouse(app, mouse)
+                && !crate::ui_search_panel::captured_scrollbar_mouse(app, mouse)
+            {
                 mouse_overlay::handle_context_menu_mouse(app, mouse);
             }
         } else {
@@ -5834,6 +5836,7 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
                     app.inline_blame_hover = None;
                     app.commit_details.message_selection.dragging = false;
                     app.commit_details.review.horizontal_drag = None;
+                    app.global_search_scroll_drag = None;
                     app.update_link_hover_modifiers(KeyModifiers::NONE);
                     app.animations.clear();
                     app.copy_animation.clear();

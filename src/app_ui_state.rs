@@ -232,6 +232,7 @@ impl App {
         self.terminal_dock_drop_target = None;
         self.resizing_explorer = false;
         self.explorer_scrollbar_drag = None;
+        self.global_search_scroll_drag = None;
         self.explorer_context_scrollbar_drag = None;
         self.resizing_panel = false;
         if self.terminal_sidebar.dragging() {

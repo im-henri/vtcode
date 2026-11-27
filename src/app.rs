@@ -427,6 +427,7 @@ pub(crate) struct App {
     pub(crate) global_search_result_click: Option<crate::app_ui_state::SearchResultClick>,
     pub(crate) global_search_selected_header: Option<PathBuf>,
     pub global_search_scroll: usize,
+    pub(crate) global_search_scroll_drag: Option<crate::ui_search_panel::ScrollDrag>,
     pub max_global_search_results: usize,
     pub(crate) search_debounce_ms: u64,
     /// Files larger than this many MiB skip rich analysis but remain editable.
@@ -1531,6 +1532,7 @@ impl App {
             global_search_result_click: None,
             global_search_selected_header: None,
             global_search_scroll: 0,
+            global_search_scroll_drag: None,
             max_global_search_results: 20_000,
             search_debounce_ms: crate::settings::DEFAULT_SEARCH_DEBOUNCE_MS,
             large_file_threshold_mb: crate::editor::DEFAULT_LARGE_FILE_THRESHOLD_MB,
