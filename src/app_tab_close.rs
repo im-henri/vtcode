@@ -71,7 +71,10 @@ impl App {
     }
 
     pub(crate) fn close_remote_connection_tabs(&mut self, id: u64) {
-        let kind = TabKind::RemoteConnection(id);
+        self.close_tabs_of_kind(TabKind::RemoteConnection(id));
+    }
+
+    pub(crate) fn close_tabs_of_kind(&mut self, kind: TabKind) {
         let plan = std::iter::once(self.active_group)
             .chain((0..self.groups.len()).filter(|&group| group != self.active_group))
             .map(|group| {
@@ -408,6 +411,7 @@ impl App {
                 self.source_control_preview.tab = None;
             }
             match tab.kind {
+                TabKind::RemoteTarget if !still_open => self.clear_remote_target_form(),
                 TabKind::RemoteConnection(id) if !still_open => {
                     if id == 0 {
                         self.remote_connection.details = false;

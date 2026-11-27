@@ -220,6 +220,8 @@ impl App {
             .rev()
             .find(|region| {
                 overlay.is_none_or(|scope| self.text_input_is_overlay(region.id) == scope)
+                    && !(matches!(region.id, TextInputId::RemoteTarget(_))
+                        && matches!(kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown))
                     && (self.text_input_region_is_current(region)
                         || matches!(
                             region.id,

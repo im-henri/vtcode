@@ -37,7 +37,7 @@ pub(crate) fn tab_icon(tab: &crate::app::Tab) -> &'static str {
         crate::app::TabKind::Directory => "▸ ",
         crate::app::TabKind::ExtensionView | crate::app::TabKind::ExtensionInfo => "Ex ",
         crate::app::TabKind::Terminal => ">_ ",
-        crate::app::TabKind::RemoteConnection(_) => "↗ ",
+        crate::app::TabKind::RemoteTarget | crate::app::TabKind::RemoteConnection(_) => "↗ ",
         crate::app::TabKind::Chat(_) => "◇ ",
     }
 }

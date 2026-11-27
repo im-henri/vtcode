@@ -1564,6 +1564,9 @@ fn render_group_pane(
         } else if current_tab_kind == Some(crate::app::TabKind::SourceControl) {
             app.settings_editor_active = false;
             crate::ui_source_control::draw_tab(f, app, pane_layout[2]);
+        } else if current_tab_kind == Some(crate::app::TabKind::RemoteTarget) {
+            app.settings_editor_active = false;
+            crate::ui_remote_targets::draw_form_tab(f, app, pane_layout[2]);
         } else if let Some(crate::app::TabKind::RemoteConnection(id)) = current_tab_kind {
             app.settings_editor_active = false;
             crate::ui_remote_targets::draw_connection_tab(f, app, pane_layout[2], id);
@@ -1747,6 +1750,10 @@ pub(crate) fn draw_editor_section_with_pending_diff(
     area: Rect,
     pending_diff: bool,
 ) {
+    if !app.rendering_background_window {
+        app.remote_targets.form_area = Rect::default();
+        app.remote_targets.form_hits.clear();
+    }
     app.remote_targets.connection_area = Rect::default();
     app.remote_targets.connection_hits.clear();
     app.remote_connection.area = None;
@@ -1851,6 +1858,11 @@ pub(crate) fn draw_editor_section_with_pending_diff(
     } else if !is_split && current_tab_kind == Some(crate::app::TabKind::SourceControl) {
         app.settings_editor_active = false;
         crate::ui_source_control::draw_tab(f, app, layout[2]);
+        return;
+    } else if !is_split && current_tab_kind == Some(crate::app::TabKind::RemoteTarget) {
+        app.settings_editor_active = false;
+        app.editor_area = Some(layout[2]);
+        crate::ui_remote_targets::draw_form_tab(f, app, layout[2]);
         return;
     } else if !is_split && let Some(crate::app::TabKind::RemoteConnection(id)) = current_tab_kind {
         app.settings_editor_active = false;

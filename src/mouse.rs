@@ -597,7 +597,9 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
     if !over_activity_bar && crate::ui_remote_targets::handle_mouse(app, mouse) {
         return;
     }
-    if crate::ui_remote_targets::connection_mouse(app, mouse) {
+    if crate::ui_remote_targets::connection_mouse(app, mouse)
+        || crate::ui_remote_targets::form_mouse(app, mouse)
+    {
         return;
     }
     if crate::ui_explorer_find::handle_mouse(app, mouse) {

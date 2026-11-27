@@ -63,11 +63,20 @@ enum Input {
     Key(crossterm::event::KeyEvent, bool, bool),
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct Launch {
     program: OsString,
     args: Vec<OsString>,
+    startup: crate::cli::RemoteStartup,
 }
+// Workspace identity follows the actual SSH invocation, even when it can be
+// expressed with more than one set of startup settings.
+impl PartialEq for Launch {
+    fn eq(&self, other: &Self) -> bool {
+        self.program == other.program && self.args == other.args
+    }
+}
+impl Eq for Launch {}
 /// Retain the exact opaque SSH/job command and its original working directory.
 /// Reconnection must not invent a scheduler command or depend on a node address.
 pub(crate) struct Recipe {
@@ -96,11 +105,15 @@ impl Recipe {
         } else {
             shell_words::join(prefix)
         };
+        let startup = &self.launch.startup;
         Some(crate::remote_targets::Target {
             name: host.clone(),
             host,
-            folder: String::new(),
-            remote_command: if remote == "vtcode --headless" {
+            folder: startup.folder.clone(),
+            install_dir: startup.install_dir.clone(),
+            launch_prefix: startup.launch_prefix.clone(),
+            shell: startup.shell.clone(),
+            remote_command: if *startup != Default::default() || remote == "vtcode --headless" {
                 String::new()
             } else {
                 remote.into()
@@ -115,15 +128,31 @@ impl Recipe {
     }
 }
 impl Launch {
+    #[cfg(test)]
     pub(crate) fn new(program: OsString, args: Vec<OsString>) -> Self {
-        Self { program, args }
+        Self::with_startup(program, args, Default::default())
+    }
+    pub(crate) fn with_startup(
+        program: OsString,
+        args: Vec<OsString>,
+        startup: crate::cli::RemoteStartup,
+    ) -> Self {
+        Self {
+            program,
+            args,
+            startup,
+        }
     }
     #[cfg(test)]
     pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Option<Self>> {
         match crate::cli::parse(args)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
         {
-            crate::cli::Command::Remote { program, args } => Ok(Some(Self::new(program, args))),
+            crate::cli::Command::Remote {
+                program,
+                args,
+                startup,
+            } => Ok(Some(Self::with_startup(program, args, startup))),
             _ => Ok(None),
         }
     }

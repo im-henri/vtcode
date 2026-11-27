@@ -183,7 +183,7 @@ Tasteful by default (sliding tabs), with more if you want it. Enable effects in 
 | --- | --- |
 | [Folders, workspaces and navigation](docs/workspaces.md) | Multiple folders, saved workspaces, search and excludes, Explorer, Ctrl+click paths, layout, detached tabs |
 | [Source Control](docs/source-control.md) | Repositories, Smart diff, gutter previews, rebase and cherry-pick |
-| [Remote development](docs/remote.md) | SSH targets, sign-in, custom remote and SSH commands, schedulers |
+| [Remote development](docs/remote.md) | SSH targets, remote install paths, sign-in, and schedulers |
 | [VTComplete and GPTComplete](docs/gptcomplete.md) | Completion settings, eagerness, model design, measurements, dev tools |
 | [Vim mode](docs/vim-mode.md) | Tutorial for newcomers, notes for Vim users, vimrc, quick reference |
 | [Customization](docs/customization.md) | Settings, themes, syntaxes, language servers, formatters, shortcut contexts, animations |

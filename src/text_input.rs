@@ -980,6 +980,9 @@ impl App {
                     form.focus = id;
                     form.reveal = true;
                 }
+                self.active_pane = crate::app::ActivePane::Editor;
+                self.terminal_panel_focused = false;
+                self.remote_targets.filter_focused = false;
             }
             TextInputId::RemoteFilter => {
                 self.remote_targets.filter_focused = true;
@@ -1081,14 +1084,6 @@ impl App {
             if kind == crate::ui_modal::Kind::FormatterSettings {
                 return self.formatter_settings.focused_input();
             }
-            if kind == crate::ui_modal::Kind::RemoteTargets {
-                return self
-                    .remote_targets
-                    .form
-                    .as_ref()
-                    .filter(|form| form.focus < 5)
-                    .map(|form| TextInputId::RemoteTarget(form.focus));
-            }
             if kind == crate::ui_modal::Kind::ScopeBubbleSettings {
                 return self.scope_bubble_settings.focused_input();
             }
@@ -1142,6 +1137,14 @@ impl App {
         }
         if self.focused_terminal_index().is_some() {
             return None;
+        }
+        if crate::ui_remote_targets::form_has_focus(self) {
+            return self
+                .remote_targets
+                .form
+                .as_ref()
+                .filter(|form| form.focus < crate::remote_targets::field::COUNT)
+                .map(|form| TextInputId::RemoteTarget(form.focus));
         }
         let sidebar_search_active =
             self.show_explorer && self.sidebar_view == crate::app::SidebarView::Search;
@@ -1583,7 +1586,6 @@ impl App {
             TextInputId::AgentSetting(_)
             | TextInputId::LspSetting(_)
             | TextInputId::FormatterSetting(_)
-            | TextInputId::RemoteTarget(_)
             | TextInputId::FileAssociation(_)
             | TextInputId::Exclusion(_)
             | TextInputId::ScopeBubbleLanguage => true,
@@ -1612,6 +1614,7 @@ impl App {
             | TextInputId::Chat
             | TextInputId::ExtensionsFilter
             | TextInputId::RemoteFilter
+            | TextInputId::RemoteTarget(_)
             | TextInputId::ExplorerRename
             | TextInputId::SourceControlCommit => false,
         }
@@ -1664,6 +1667,9 @@ impl App {
         // their clicks before an obscured field can focus or select text.
         if self.menu_active && self.menu_open {
             return false;
+        }
+        if self.remote_targets.form.is_some() && !self.remote_target_tab_active() {
+            self.remove_text_input_regions(|id| matches!(id, TextInputId::RemoteTarget(_)));
         }
         if self.rename.active
             && kind == MouseEventKind::Down(MouseButton::Left)
@@ -1972,6 +1978,9 @@ mod tests {
         TextInputId::RemoteTarget(2),
         TextInputId::RemoteTarget(3),
         TextInputId::RemoteTarget(4),
+        TextInputId::RemoteTarget(5),
+        TextInputId::RemoteTarget(6),
+        TextInputId::RemoteTarget(7),
         TextInputId::RemoteFilter,
         TextInputId::ScopeBubbleLanguage,
         TextInputId::FileAssociation(0),
@@ -2006,10 +2015,18 @@ mod tests {
                 app.open_formatter_settings(None);
                 app.focus_text_input(id);
             }
-            TextInputId::RemoteTarget(_) => {
+            TextInputId::RemoteTarget(field) => {
                 app.remote_targets.path =
                     Some(std::env::temp_dir().join("vtcode-shared-fields-remote-targets.json"));
                 app.edit_remote_target(None, false);
+                if field == crate::remote_targets::field::REMOTE_COMMAND {
+                    crate::ui_remote_targets::activate(
+                        app,
+                        crate::app_remote_targets::Action::LaunchMode(
+                            crate::app_remote_targets::LaunchMode::FullCommand,
+                        ),
+                    );
+                }
                 app.remote_targets.form.as_mut().unwrap().advanced = true;
                 app.focus_text_input(id);
             }
@@ -2261,7 +2278,9 @@ mod tests {
                 TextInputId::AgentSetting(_) => crate::ui_agent_settings::draw(frame, app),
                 TextInputId::LspSetting(_) => crate::ui_lsp_settings::draw(frame, app),
                 TextInputId::FormatterSetting(_) => crate::ui_formatter_settings::draw(frame, app),
-                TextInputId::RemoteTarget(_) => crate::ui_remote_targets::draw_dialog(frame, app),
+                TextInputId::RemoteTarget(_) => {
+                    crate::ui_remote_targets::draw_form_tab(frame, app, area)
+                }
                 TextInputId::RemoteFilter => {
                     crate::ui_remote_targets::draw_sidebar(frame, app, area)
                 }

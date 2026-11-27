@@ -292,10 +292,23 @@ fn simplified_remote_cli_preserves_quoted_commands_through_the_transport_and_rel
         "--nocapture",
         "--",
     ]);
-    for command in [
-        None,
-        Some(
-            "submitcmd --queue short '/opt/VT Code/vtcode' --headless '/project λ🦀' ; literal $HOME",
+    let full =
+        "submitcmd --queue short '/opt/VT Code/vtcode' --headless '/project λ🦀' ; literal $HOME";
+    for (options, command) in [
+        (&[][..], "vtcode --headless"),
+        (&["--remote-command", full][..], full),
+        (
+            &[
+                "--remote-install-dir",
+                "/opt/vtcode/bin",
+                "--remote-folder",
+                "/work/project",
+                "--remote-shell",
+                "bash -ic",
+                "--remote-launch-prefix",
+                "submitcmd --queue dev",
+            ][..],
+            "bash -ic 'submitcmd --queue dev /opt/vtcode/bin/vtcode --headless -- /work/project'",
         ),
     ] {
         let mut args = vec![
@@ -304,9 +317,7 @@ fn simplified_remote_cli_preserves_quoted_commands_through_the_transport_and_rel
             "--ssh-command".into(),
             prefix.clone().into(),
         ];
-        if let Some(command) = command {
-            args.extend(["--remote-command".into(), command.into()]);
-        }
+        args.extend(options.iter().map(OsString::from));
         let setup = Launch::parse(args)
             .unwrap()
             .unwrap()
@@ -317,14 +328,20 @@ fn simplified_remote_cli_preserves_quoted_commands_through_the_transport_and_rel
             )
             .unwrap();
         let recipe = setup.recipe.clone().unwrap();
+        let target = recipe.target().unwrap();
+        assert!(recipe.matches(&target.launch().unwrap()));
+        if options.contains(&"--remote-install-dir") {
+            assert_eq!(target.install_dir, "/opt/vtcode/bin");
+            assert_eq!(target.folder, "/work/project");
+            assert_eq!(target.shell, "bash -ic");
+            assert_eq!(target.launch_prefix, "submitcmd --queue dev");
+            assert!(target.remote_command.is_empty());
+        }
         let (client, owner) = setup.endpoint_for_test().unwrap();
         assert!(matches!(client.call(Command::Ping).unwrap(), Reply::Done));
         let delivered: Vec<String> =
             serde_json::from_slice(&std::fs::read(root.join("ssh-argv.json")).unwrap()).unwrap();
-        assert_eq!(
-            delivered,
-            ["test-alias", command.unwrap_or("vtcode --headless")]
-        );
+        assert_eq!(delivered, ["test-alias", command]);
         client.call(Command::Shutdown).unwrap();
         owner.terminate();
         let (recovered, next_owner) = recipe

@@ -1965,9 +1965,12 @@ mod tests {
             Kind::FileAssociations => app.open_file_associations(),
             Kind::FormatterSettings => app.open_formatter_settings(None),
             Kind::RemoteTargets => {
-                app.remote_targets.path =
-                    Some(std::env::temp_dir().join("vtcode-modal-remote-test.json"));
-                app.edit_remote_target(None, false);
+                app.remote_targets.remove = Some(crate::remote_targets::Target {
+                    name: "Development".into(),
+                    host: "dev".into(),
+                    ..Default::default()
+                });
+                app.modal.focus = 1;
             }
             Kind::CloseAgent => app.chat.confirm_close_agent = Some(app.chat.active_agent),
             Kind::CloseTerminal => app.request_terminal_close(

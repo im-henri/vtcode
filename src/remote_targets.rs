@@ -1,4 +1,5 @@
 //! Portable, named SSH launch recipes shared by the workbench and command line.
+use crate::cli::{self, RemoteStartup, StartupField};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -14,9 +15,27 @@ pub(crate) struct Target {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub folder: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub install_dir: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub launch_prefix: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shell: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub remote_command: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ssh_command: String,
+}
+
+pub(crate) mod field {
+    pub const NAME: usize = 0;
+    pub const HOST: usize = 1;
+    pub const FOLDER: usize = 2;
+    pub const INSTALL_DIR: usize = 3;
+    pub const LAUNCH_PREFIX: usize = 4;
+    pub const SHELL: usize = 5;
+    pub const SSH_COMMAND: usize = 6;
+    pub const REMOTE_COMMAND: usize = 7;
+    pub const COUNT: usize = 8;
 }
 
 impl Target {
@@ -25,12 +44,16 @@ impl Target {
     }
 
     pub(crate) fn validate_fields(&self) -> Result<(), (usize, String)> {
+        self.invocation().map(|_| ())
+    }
+
+    fn invocation(&self) -> Result<cli::Command, (usize, String)> {
         if self.name.trim().is_empty() {
-            return Err((0, "Enter a name for this target.".into()));
+            return Err((field::NAME, "Enter a name for this target.".into()));
         }
         if self.name != self.name.trim() || self.name.chars().any(char::is_control) {
             return Err((
-                0,
+                field::NAME,
                 "Names cannot contain control characters or leading/trailing spaces.".into(),
             ));
         }
@@ -42,56 +65,78 @@ impl Target {
                 .any(|ch| ch.is_whitespace() || ch.is_control())
         {
             return Err((
-                1,
+                field::HOST,
                 "Enter an SSH host or config alias, for example user@hostname.".into(),
             ));
         }
-        if self.folder.chars().any(char::is_control) {
+        if self.ssh_command.contains('\0') {
             return Err((
-                2,
-                "The remote folder cannot contain control characters.".into(),
+                field::SSH_COMMAND,
+                "Commands cannot contain NUL characters.".into(),
             ));
         }
-        if self.remote_command.contains('\0') {
-            return Err((3, "Commands cannot contain NUL characters.".into()));
-        }
-        if self.ssh_command.contains('\0') {
-            return Err((4, "Commands cannot contain NUL characters.".into()));
-        }
-        self.invocation()
-            .map(|_| ())
-            .map_err(|error| (4, error.replace("--ssh-command", "SSH command")))
-    }
-
-    pub(crate) fn invocation(&self) -> Result<crate::cli::Command, String> {
-        // A custom job/shell command stays opaque, just like --remote-command.
-        let command = if !self.remote_command.trim().is_empty() {
-            self.remote_command.clone()
-        } else if self.folder.is_empty() {
-            "vtcode --headless".into()
-        } else {
-            let folder = if self.folder == "~" {
-                "\"$HOME\"".into()
-            } else if let Some(relative) = self.folder.strip_prefix("~/") {
-                format!("\"$HOME\"/{}", shell_words::quote(relative))
-            } else {
-                shell_words::quote(&self.folder).into_owned()
-            };
-            format!("vtcode --headless -- {folder}")
+        let startup = RemoteStartup {
+            folder: self.folder.clone(),
+            install_dir: self.install_dir.clone(),
+            launch_prefix: self.launch_prefix.clone(),
+            shell: self.shell.clone(),
         };
-        crate::cli::remote_command(
-            &self.host,
-            Some(&command),
+        let (command, startup) = if self.remote_command.trim().is_empty() {
+            let command = startup.command().map_err(|(field, error)| {
+                let index = match field {
+                    StartupField::Folder => field::FOLDER,
+                    StartupField::InstallDir => field::INSTALL_DIR,
+                    StartupField::LaunchPrefix => field::LAUNCH_PREFIX,
+                    StartupField::Shell => field::SHELL,
+                };
+                (index, error)
+            })?;
+            (command, startup)
+        } else {
+            if self.folder.chars().any(char::is_control) {
+                return Err((
+                    field::FOLDER,
+                    "The remote folder cannot contain control characters.".into(),
+                ));
+            }
+            if self.remote_command.contains('\0') {
+                return Err((
+                    field::REMOTE_COMMAND,
+                    "Commands cannot contain NUL characters.".into(),
+                ));
+            }
+            // Older targets may already have a folder alongside their full command.
+            if [&self.install_dir, &self.launch_prefix, &self.shell]
+                .iter()
+                .any(|value| !value.trim().is_empty())
+            {
+                return Err((field::REMOTE_COMMAND, "Clear the full remote command to use the install directory, launch prefix or startup shell.".into()));
+            }
+            (self.remote_command.clone(), RemoteStartup::default())
+        };
+        cli::ssh_invocation(
+            self.host.clone().into(),
+            command.into(),
             (!self.ssh_command.trim().is_empty()).then_some(self.ssh_command.as_str()),
+            startup,
         )
+        .map_err(|error| {
+            (
+                field::SSH_COMMAND,
+                error.replace("--ssh-command", "SSH command"),
+            )
+        })
     }
 
     pub(crate) fn launch(&self) -> Result<crate::remote::launch::Launch, String> {
-        self.validate()?;
-        match self.invocation()? {
-            crate::cli::Command::Remote { program, args } => {
-                Ok(crate::remote::launch::Launch::new(program, args))
-            }
+        match self.invocation().map_err(|(_, error)| error)? {
+            cli::Command::Remote {
+                program,
+                args,
+                startup,
+            } => Ok(crate::remote::launch::Launch::with_startup(
+                program, args, startup,
+            )),
             _ => unreachable!("remote invocation"),
         }
     }
@@ -146,8 +191,12 @@ impl Store {
     pub(crate) fn load(path: &Path) -> Result<Self, String> {
         let source =
             read(path).map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
-        let mut targets = if let Some(bytes) = &source {
-            let catalog: Catalog = serde_json::from_slice(bytes)
+        let bytes = source.as_deref().unwrap_or_default();
+        let contents = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        let mut targets = if contents.iter().all(u8::is_ascii_whitespace) {
+            Vec::new()
+        } else {
+            let catalog: Catalog = serde_json::from_slice(contents)
                 .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
             if catalog.version != 1 {
                 return Err(format!(
@@ -157,8 +206,6 @@ impl Store {
                 ));
             }
             catalog.targets
-        } else {
-            Vec::new()
         };
         validate_targets(&targets)?;
         targets.sort_by_cached_key(|target| target.name.to_lowercase());

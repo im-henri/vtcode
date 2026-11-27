@@ -41,6 +41,8 @@ fn keyboard_form_creates_edits_and_reloads_a_target_without_touching_local_buffe
     let screen = draw(&mut app, 120, 35);
     assert!(screen.contains("No remote targets yet."));
     key(&mut app, KeyCode::Char('n'));
+    assert!(app.remote_target_tab_active());
+    assert!(crate::ui_modal::active(&app).is_none());
     assert_eq!(
         app.focused_text_input_id(),
         Some(TextInputId::RemoteTarget(0))
@@ -50,13 +52,31 @@ fn keyboard_form_creates_edits_and_reloads_a_target_without_touching_local_buffe
     assert!(app.paste_into_focused_text_input("user@dev"));
     key(&mut app, KeyCode::Tab);
     assert!(app.paste_into_focused_text_input("/work/project λ"));
+    key(&mut app, KeyCode::Tab);
+    assert!(app.paste_into_focused_text_input("~/opt/VT Code"));
+    key(&mut app, KeyCode::Tab);
+    assert!(app.focused_text_input_id().is_none());
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(
+        app.focused_text_input_id(),
+        Some(TextInputId::RemoteTarget(field::LAUNCH_PREFIX))
+    );
+    assert!(app.paste_into_focused_text_input("submitcmd --queue dev"));
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(
+        app.focused_text_input_id(),
+        Some(TextInputId::RemoteTarget(field::SHELL))
+    );
+    assert!(app.paste_into_focused_text_input("bash -ic"));
     key(&mut app, KeyCode::Enter);
     assert!(app.remote_targets.form.is_none());
     app.reload_remote_targets();
-    assert_eq!(
-        app.remote_targets.store.as_ref().unwrap().targets[0].folder,
-        "/work/project λ"
-    );
+    let saved = &app.remote_targets.store.as_ref().unwrap().targets[0];
+    assert_eq!(saved.folder, "/work/project λ");
+    assert_eq!(saved.install_dir, "~/opt/VT Code");
+    assert_eq!(saved.launch_prefix, "submitcmd --queue dev");
+    assert_eq!(saved.shell, "bash -ic");
     key(&mut app, KeyCode::F(2));
     app.edit_text_input(
         TextInputId::RemoteTarget(0),
@@ -74,12 +94,195 @@ fn keyboard_form_creates_edits_and_reloads_a_target_without_touching_local_buffe
 }
 
 #[test]
+fn remote_target_tab_preserves_the_draft_while_editing_other_tabs() {
+    let (_temp, mut app) = fixture();
+    app.edit_remote_target(None, false);
+    let setup = app.tabs[app.active_tab].editor.navigation_id;
+    assert!(app.paste_into_focused_text_input("Work cluster"));
+    crate::vim::app_host::activate_tab(&mut app, 0);
+    assert!(!app.remote_target_tab_active());
+    assert!(app.focused_text_input_id().is_none());
+    key(&mut app, KeyCode::Char('x'));
+    assert_eq!(app.tabs[0].editor.rope, "xlocal unsaved work");
+
+    app.edit_remote_target(None, false);
+    assert_eq!(app.tabs[app.active_tab].editor.navigation_id, setup);
+    assert_eq!(
+        app.remote_targets.form.as_ref().unwrap().target().name,
+        "Work cluster"
+    );
+    assert_eq!(app.tabs.len(), 2);
+    let close = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL);
+    crate::input_keyboard::handle_keyboard_event(&mut app, close);
+    assert!(app.remote_targets.form.is_none());
+    assert_eq!(app.tabs.len(), 1);
+    assert!(
+        app.remote_targets
+            .store
+            .as_ref()
+            .unwrap()
+            .targets
+            .is_empty()
+    );
+}
+
+#[test]
+fn clearing_the_catalog_allows_add_after_refresh() {
+    let (_temp, mut app) = fixture();
+    add(&mut app, "Original", "dev");
+    std::fs::write(app.remote_targets.path.as_ref().unwrap(), "\n  ").unwrap();
+    key(&mut app, KeyCode::F(5));
+    assert!(app.remote_targets.can_edit());
+    assert!(draw(&mut app, 120, 35).contains("No remote targets yet."));
+    add(&mut app, "New", "dev");
+    let saved = Store::load(app.remote_targets.path.as_ref().unwrap()).unwrap();
+    assert_eq!(saved.targets.len(), 1);
+    assert_eq!(saved.targets[0].name, "New");
+}
+
+#[test]
+fn remote_target_tab_layout_adapts_and_keeps_actions_visible_when_scrolling() {
+    let (_temp, mut app) = fixture();
+    app.edit_remote_target(None, false);
+    app.explorer_width = 38;
+    let screen = draw(&mut app, 120, 35);
+    assert!(screen.contains("SSH connection"));
+    assert!(screen.contains("Remote workspace"));
+    let host = TextInputId::RemoteTarget(field::HOST);
+    let install = TextInputId::RemoteTarget(field::INSTALL_DIR);
+    let wide_host = app.text_input_area(host).unwrap();
+    let wide_install = app.text_input_area(install).unwrap();
+    assert!(wide_install.x > wide_host.x);
+    assert_eq!(wide_install.y, wide_host.y);
+
+    crate::ui_remote_targets::activate(&mut app, Action::Advanced);
+    draw(&mut app, 120, 35);
+    assert!(app.text_input_area(install).unwrap().x > wide_host.x);
+    crate::ui_remote_targets::activate(&mut app, Action::Advanced);
+    app.focus_text_input(host);
+
+    draw(&mut app, 60, 18);
+    let host_area = app.text_input_area(host).unwrap();
+    crate::mouse::handle_mouse(
+        &mut app,
+        crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::ScrollDown,
+            column: host_area.x,
+            row: host_area.y,
+            modifiers: KeyModifiers::NONE,
+        },
+    );
+    assert!(app.remote_targets.form.as_ref().unwrap().scroll > 0);
+    app.focus_text_input(install);
+    let screen = draw(&mut app, 60, 18);
+    assert_eq!(app.text_input_area(install).unwrap().x, host_area.x);
+    assert!(screen.contains("Save & Connect"));
+    assert!(screen.contains("VTCode install directory"));
+}
+
+#[test]
+fn remote_launch_modes_hide_inactive_fields_and_save_only_the_selected_launch() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let (_temp, mut app) = fixture();
+    let generated = Target {
+        name: "Development".into(),
+        host: "dev".into(),
+        folder: "~/project".into(),
+        install_dir: "/opt/vtcode/bin".into(),
+        launch_prefix: "submitcmd".into(),
+        shell: "bash -ic".into(),
+        ssh_command: "ssh -e none -tt -p 2222".into(),
+        ..Default::default()
+    };
+    app.begin_remote_target_form(generated.clone(), None);
+    let screen = draw(&mut app, 140, 42);
+    assert!(screen.contains("● VTCode settings"));
+    assert!(
+        app.text_input_area(TextInputId::RemoteTarget(field::REMOTE_COMMAND))
+            .is_none()
+    );
+    let control = app
+        .remote_targets
+        .form_hits
+        .iter()
+        .find_map(|(area, action)| {
+            (*action == Action::LaunchMode(LaunchMode::FullCommand)).then_some(*area)
+        })
+        .unwrap();
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        crate::mouse::handle_mouse(
+            &mut app,
+            MouseEvent {
+                kind,
+                column: control.x,
+                row: control.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+    }
+
+    let screen = draw(&mut app, 140, 42);
+    assert!(screen.contains("● Full remote command"));
+    assert!(screen.contains("Local SSH command"));
+    for id in [
+        field::FOLDER,
+        field::INSTALL_DIR,
+        field::LAUNCH_PREFIX,
+        field::SHELL,
+    ] {
+        assert!(app.text_input_area(TextInputId::RemoteTarget(id)).is_none());
+        assert!(
+            !app.remote_targets
+                .form
+                .as_ref()
+                .unwrap()
+                .order()
+                .contains(&id)
+        );
+    }
+    app.save_remote_target(false);
+    let command_field = TextInputId::RemoteTarget(field::REMOTE_COMMAND);
+    assert_eq!(app.focused_text_input_id(), Some(command_field));
+    assert!(app.remote_targets.form.as_ref().unwrap().error.is_some());
+    let command = "submitcmd /opt/vtcode/bin/vtcode --headless ~/project";
+    assert!(app.paste_into_focused_text_input(command));
+
+    for _ in 0..3 {
+        key(&mut app, KeyCode::BackTab);
+    }
+    key(&mut app, KeyCode::Left);
+    assert_eq!(
+        app.remote_targets.form.as_ref().unwrap().target(),
+        generated
+    );
+    key(&mut app, KeyCode::Right);
+    app.save_remote_target(false);
+    let saved = Store::load(app.remote_targets.path.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        saved.targets[0],
+        Target {
+            name: generated.name,
+            host: generated.host,
+            ssh_command: generated.ssh_command,
+            remote_command: command.into(),
+            ..Default::default()
+        }
+    );
+    app.edit_remote_target(Some(0), false);
+    assert!(draw(&mut app, 140, 42).contains("● Full remote command"));
+}
+
+#[test]
 fn validation_and_concurrent_changes_keep_the_form_and_saved_data_intact() {
     let (_temp, mut app) = fixture();
     add(&mut app, "Development", "dev");
     app.edit_remote_target(None, false);
     app.remote_targets.form.as_mut().unwrap().advanced = true;
-    app.focus_text_input(TextInputId::RemoteTarget(4));
+    app.focus_text_input(TextInputId::RemoteTarget(field::SSH_COMMAND));
     draw(&mut app, 60, 18);
     app.save_remote_target(false);
     assert!(app.remote_targets.form.as_ref().unwrap().error.is_some());
@@ -93,7 +296,7 @@ fn validation_and_concurrent_changes_keep_the_form_and_saved_data_intact() {
         screen.contains("Target name"),
         "Validation must reveal the field label as well as its input"
     );
-    key(&mut app, KeyCode::Esc);
+    crate::ui_remote_targets::activate(&mut app, Action::CloseForm);
     app.edit_remote_target(Some(0), false);
     let path = app.remote_targets.path.clone().unwrap();
     let mut other = Store::load(&path).unwrap();
@@ -153,7 +356,7 @@ fn remote_sidebar_and_forms_fit_small_viewports_and_restore_from_the_session() {
         app.edit_remote_target(Some(0), false);
         app.remote_targets.form.as_mut().unwrap().advanced = true;
         draw(&mut app, width, height);
-        key(&mut app, KeyCode::Esc);
+        app.close_remote_target_form();
         assert!(app.remote_targets.form.is_none());
     }
 }
@@ -287,7 +490,13 @@ fn remote_target_login_is_a_full_editor_tab_and_split_views_share_its_lifetime()
 #[test]
 fn remote_target_typing_reaches_the_private_console_and_passwords_stay_hidden() {
     let (temp, mut app) = fixture();
-    app.connect_remote_target(peer_target(temp.path(), true));
+    app.begin_remote_target_form(peer_target(temp.path(), true), None);
+    crate::input_keyboard::handle_keyboard_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+    );
+    assert!(app.remote_targets.form.is_none());
+    assert_eq!(app.remote_targets.store.as_ref().unwrap().targets.len(), 1);
     spin(&mut app, |app| {
         app.remote_targets.attempt.as_ref().is_some_and(|attempt| {
             attempt
@@ -568,7 +777,7 @@ fn remote_target_connect_authenticate_switch_and_reuse_preserve_the_local_workbe
             .matches(&saved.launch().unwrap()),
         "Saving a direct connection preserves the exact launch recipe"
     );
-    app.cancel_remote_target_dialog();
+    app.close_remote_target_form();
     app.workspaces.parked.clear(); // Exercise a window launched directly over SSH.
     app.execute_palette_command("remote_disconnect");
     spin(&mut app, |app| app.workspaces.exit.is_some());
@@ -815,10 +1024,13 @@ fn remote_target_mouse_forms_and_list_scrolling_have_current_hit_regions() {
         "x"
     );
     crate::ui_remote_targets::activate(&mut app, Action::Advanced);
-    app.focus_text_input(TextInputId::RemoteTarget(4));
+    app.focus_text_input(TextInputId::RemoteTarget(field::SSH_COMMAND));
     let screen = draw(&mut app, 60, 18);
     assert!(screen.contains("SSH command"));
-    assert!(app.text_input_area(TextInputId::RemoteTarget(4)).is_some());
+    assert!(
+        app.text_input_area(TextInputId::RemoteTarget(field::SSH_COMMAND))
+            .is_some()
+    );
     assert!(
         app.text_input_area(TextInputId::RemoteTarget(0)).is_none(),
         "Scrolled-out fields must release their pointer regions"
@@ -902,7 +1114,7 @@ fn remote_target_login_focus_does_not_capture_editor_or_form_input() {
         app.remote_targets.form.as_ref().unwrap().fields[0].text,
         "A new target"
     );
-    key(&mut app, KeyCode::Esc);
+    crate::ui_remote_targets::activate(&mut app, Action::CloseForm);
     assert!(
         app.remote_targets.attempt.is_some(),
         "Canceling a form must not cancel background sign-in"
@@ -965,14 +1177,14 @@ fn remote_target_ui_previews() {
     app.remote_targets.form.as_mut().unwrap().advanced = true;
     capture(&mut app, "remote-target-advanced", 120, 35);
     capture(&mut app, "remote-target-small", 60, 18);
-    app.focus_text_input(TextInputId::RemoteTarget(4));
+    app.focus_text_input(TextInputId::RemoteTarget(field::SSH_COMMAND));
     capture(&mut app, "remote-target-small-advanced", 60, 18);
     app.remote_targets.form.as_mut().unwrap().fields[0]
         .text
         .clear();
     app.save_remote_target(false);
     capture(&mut app, "remote-target-validation", 120, 35);
-    app.cancel_remote_target_dialog();
+    app.close_remote_target_form();
     preview_login(&mut app);
     capture(&mut app, "remote-target-sign-in", 120, 35);
     capture(&mut app, "remote-target-sign-in-small", 80, 24);

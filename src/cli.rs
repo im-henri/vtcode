@@ -7,7 +7,7 @@ pub(crate) const HELP: &str = concat!(
     " - native terminal code editor\n\n",
     "Usage:\n",
     "  vtcode [FILE[:LINE[:COLUMN]] | DIRECTORY]\n\n",
-    "  vtcode --remote HOST [--remote-command COMMAND] [--ssh-command COMMAND]\n\n",
+    "  vtcode --remote HOST [--remote-folder PATH] [--remote-install-dir PATH] [OPTIONS]\n\n",
     "  vtcode --remote-target NAME\n\n",
     "  vtcode --headless [DIRECTORY]\n\n",
     "  vtcode --install-theme SOURCE\n\n",
@@ -24,9 +24,16 @@ pub(crate) const HELP: &str = concat!(
     "  --remote HOST               Edit over SSH, using a local editor and buffers.\n",
     "                               HOST is [user@]hostname or an SSH config alias.\n",
     "                               Defaults: ssh -e none -tt HOST 'vtcode --headless'.\n\n",
-    "  --remote-command COMMAND    Replace 'vtcode --headless' with this remote\n",
-    "                               shell command, including any job submission.\n",
-    "                               Specify the remote folder in this command.\n\n",
+    "  --remote-folder PATH        Open this folder on the remote host.\n",
+    "                               Omit to use the remote working directory.\n\n",
+    "  --remote-install-dir PATH   Remote directory containing the vtcode executable.\n",
+    "                               Omit to find vtcode on the remote PATH.\n\n",
+    "  --remote-launch-prefix CMD  Run this before the generated command, for example\n",
+    "                               'submitcmd --queue dev'.\n\n",
+    "  --remote-shell CMD          Run the launch inside a shell with its command\n",
+    "                               flag, such as 'bash -ic' or 'bash -lc'.\n\n",
+    "  --remote-command COMMAND    Supply the full remote command, including any\n",
+    "                               folder. Use in place of the four options above.\n\n",
     "  --remote-target NAME        Connect to a target saved in the Remote sidebar.\n",
     "                               Uses .vtcode/remote-targets.json beside vtcode.\n\n",
     "  --ssh-command COMMAND       Replace the entire local SSH command prefix.\n",
@@ -50,8 +57,8 @@ pub(crate) const HELP: &str = concat!(
     "  vtcode -- -notes.txt\n\n",
     "  vtcode --remote user@host\n\n",
     "  vtcode --remote-target development\n\n",
-    "  vtcode --remote user@host --remote-command 'vtcode --headless /path/to/project'\n\n",
-    "  vtcode --remote user@login-host --remote-command 'submitcmd vtcode --headless /path/to/project'\n\n",
+    "  vtcode --remote user@host --remote-install-dir /opt/vtcode/bin --remote-folder '~/project'\n\n",
+    "  vtcode --remote user@login-host --remote-shell 'bash -ic' --remote-launch-prefix 'submitcmd --queue dev'\n\n",
     "  vtcode --remote user@host --ssh-command 'ssh -e none -tt -vv -p 2222'\n",
 );
 
@@ -71,6 +78,7 @@ pub(crate) enum Command {
     Remote {
         program: OsString,
         args: Vec<OsString>,
+        startup: RemoteStartup,
     },
     RemoteTarget(String),
     #[cfg(windows)]
@@ -86,17 +94,136 @@ enum Mode {
     RemoteTarget,
 }
 
-pub(crate) fn remote_command(
-    host: &str,
-    command: Option<&str>,
-    ssh: Option<&str>,
-) -> Result<Command, String> {
-    RemoteOptions {
-        host: Some(host.into()),
-        command: command.map(Into::into),
-        ssh: ssh.map(Into::into),
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RemoteStartup {
+    pub folder: String,
+    pub install_dir: String,
+    pub launch_prefix: String,
+    pub shell: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum StartupField {
+    Folder,
+    InstallDir,
+    LaunchPrefix,
+    Shell,
+}
+
+impl StartupField {
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Folder => "--remote-folder",
+            Self::InstallDir => "--remote-install-dir",
+            Self::LaunchPrefix => "--remote-launch-prefix",
+            Self::Shell => "--remote-shell",
+        }
     }
-    .finish()
+}
+
+// Paths belong to the remote shell, regardless of the client's OS.
+fn quote_remote_path(path: &str) -> String {
+    if path == "~" {
+        "\"$HOME\"".into()
+    } else if let Some(relative) = path.strip_prefix("~/") {
+        format!("\"$HOME\"/{}", shell_words::quote(relative))
+    } else {
+        shell_words::quote(path).into_owned()
+    }
+}
+
+impl RemoteStartup {
+    pub(crate) fn command(&self) -> Result<String, (StartupField, String)> {
+        use StartupField::*;
+        for (field, value) in [
+            (Folder, &self.folder),
+            (InstallDir, &self.install_dir),
+            (LaunchPrefix, &self.launch_prefix),
+            (Shell, &self.shell),
+        ] {
+            if value.chars().any(char::is_control) {
+                return Err((
+                    field,
+                    "Use a single line without control characters.".into(),
+                ));
+            }
+        }
+
+        let executable = if self.install_dir.trim().is_empty() {
+            "vtcode".into()
+        } else {
+            let directory = self.install_dir.trim_end_matches('/');
+            let path = format!("{directory}/vtcode");
+            // A relative executable path must never be parsed as a shell option.
+            if path.starts_with('-') {
+                quote_remote_path(&format!("./{path}"))
+            } else {
+                quote_remote_path(&path)
+            }
+        };
+        let mut command = format!("{executable} --headless");
+        if !self.folder.is_empty() {
+            command.push_str(" -- ");
+            command.push_str(&quote_remote_path(&self.folder));
+        }
+        if !self.launch_prefix.trim().is_empty() {
+            command = format!("{} {command}", self.launch_prefix.trim());
+        }
+        if !self.shell.trim().is_empty() {
+            let shell = command_words(&self.shell).map_err(|error| (Shell, error))?;
+            command = format!(
+                "{} {}",
+                shell_words::join(shell),
+                shell_words::quote(&command)
+            );
+        }
+        Ok(command)
+    }
+}
+
+fn command_words(command: &str) -> Result<Vec<String>, String> {
+    let words = shell_words::split(command).map_err(|error| format!("Invalid quoting: {error}"))?;
+    if !words
+        .first()
+        .is_some_and(|word| !word.is_empty() && !word.starts_with('-'))
+    {
+        return Err("Include an executable at the start of the command.".into());
+    }
+    Ok(words)
+}
+
+pub(crate) fn ssh_invocation(
+    host: OsString,
+    command: OsString,
+    ssh: Option<&str>,
+    startup: RemoteStartup,
+) -> Result<Command, String> {
+    let text = host
+        .to_str()
+        .ok_or("the remote host must be valid Unicode")?;
+    if text.is_empty()
+        || text.starts_with('-')
+        || text.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("invalid HOST for --remote; use [user@]hostname or an SSH config alias".into());
+    }
+    let (program, mut args) = if let Some(ssh) = ssh {
+        let mut words = command_words(ssh)
+            .map_err(|error| format!("--ssh-command: {error}"))?
+            .into_iter();
+        (
+            words.next().unwrap().into(),
+            words.map(Into::into).collect(),
+        )
+    } else {
+        ("ssh".into(), vec!["-e".into(), "none".into(), "-tt".into()])
+    };
+    args.extend([host, command]);
+    Ok(Command::Remote {
+        program,
+        args,
+        startup,
+    })
 }
 
 #[derive(Default)]
@@ -104,44 +231,31 @@ struct RemoteOptions {
     host: Option<OsString>,
     command: Option<OsString>,
     ssh: Option<OsString>,
+    startup: RemoteStartup,
 }
 impl RemoteOptions {
     fn has_overrides(&self) -> bool {
-        self.command.is_some() || self.ssh.is_some()
+        self.command.is_some() || self.ssh.is_some() || self.startup != RemoteStartup::default()
     }
     fn finish(self) -> Result<Command, String> {
         let host = self.host.ok_or("missing HOST for --remote")?;
-        let text = host
-            .to_str()
-            .ok_or("the remote host must be valid Unicode")?;
-        if text.is_empty()
-            || text.starts_with('-')
-            || text.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            return Err(
-                "invalid HOST for --remote; use [user@]hostname or an SSH config alias".into(),
-            );
-        }
         // Remote shell syntax belongs to the server's shell. Pass it as one
-        // opaque argument without inspecting or appending to the command.
-        let command = self.command.unwrap_or_else(|| "vtcode --headless".into());
-        let (program, mut args) = if let Some(ssh) = self.ssh {
-            let ssh = ssh
-                .into_string()
-                .map_err(|_| "--ssh-command must be valid Unicode")?;
-            let mut words = shell_words::split(&ssh)
-                .map_err(|error| format!("invalid --ssh-command quoting: {error}"))?
-                .into_iter();
-            let program = words
-                .next()
-                .filter(|word| !word.is_empty() && !word.starts_with('-'))
-                .ok_or("--ssh-command must include an executable")?;
-            (program.into(), words.map(Into::into).collect())
-        } else {
-            ("ssh".into(), vec!["-e".into(), "none".into(), "-tt".into()])
+        // argument, preserving a full override byte for byte.
+        let command = match self.command {
+            Some(_) if self.startup != RemoteStartup::default() => return Err(
+                "--remote-command cannot be combined with --remote-folder, --remote-install-dir, --remote-launch-prefix or --remote-shell".into(),
+            ),
+            Some(command) => command,
+            None => self.startup.command()
+                .map_err(|(field, error)| format!("{}: {error}", field.flag()))?
+                .into(),
         };
-        args.extend([host, command]);
-        Ok(Command::Remote { program, args })
+        let ssh = self
+            .ssh
+            .as_ref()
+            .map(|value| value.to_str().ok_or("--ssh-command must be valid Unicode"))
+            .transpose()?;
+        ssh_invocation(host, command, ssh, self.startup)
     }
 }
 
@@ -212,21 +326,45 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
             }
             "-h" | "--help" if inline.is_none() => help = true,
             "-V" | "--version" if inline.is_none() => version = true,
-            "--remote-command" | "--ssh-command" => {
+            "--remote-command"
+            | "--ssh-command"
+            | "--remote-folder"
+            | "--remote-install-dir"
+            | "--remote-launch-prefix"
+            | "--remote-shell" => {
                 if !matches!(mode, Mode::Editor | Mode::Remote) || value.is_some() {
                     return Err(format!(
                         "argument {flag} requires --remote HOST and cannot be combined with another command or path"
                     ));
                 }
-                let slot = if flag == "--remote-command" {
-                    &mut remote.command
-                } else {
-                    &mut remote.ssh
-                };
-                if slot.is_some() {
-                    return Err(format!("argument {flag} may only be specified once"));
+                match flag {
+                    "--remote-command" | "--ssh-command" => {
+                        let slot = if flag == "--remote-command" {
+                            &mut remote.command
+                        } else {
+                            &mut remote.ssh
+                        };
+                        if slot.is_some() {
+                            return Err(format!("argument {flag} may only be specified once"));
+                        }
+                        *slot = Some(option_value(flag, inline, &mut args)?);
+                    }
+                    _ => {
+                        let slot = match flag {
+                            "--remote-folder" => &mut remote.startup.folder,
+                            "--remote-install-dir" => &mut remote.startup.install_dir,
+                            "--remote-launch-prefix" => &mut remote.startup.launch_prefix,
+                            "--remote-shell" => &mut remote.startup.shell,
+                            _ => unreachable!(),
+                        };
+                        if !slot.is_empty() {
+                            return Err(format!("argument {flag} may only be specified once"));
+                        }
+                        *slot = option_value(flag, inline, &mut args)?
+                            .into_string()
+                            .map_err(|_| format!("{flag} must be valid Unicode"))?;
+                    }
                 }
-                *slot = Some(option_value(flag, inline, &mut args)?);
             }
             "--remote" | "--remote-target" => {
                 if mode != Mode::Editor || value.is_some() {
@@ -235,7 +373,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
                     ));
                 }
                 if flag == "--remote-target" && remote.has_overrides() {
-                    return Err("--remote-target cannot be combined with --remote-command or --ssh-command; edit the saved target instead".into());
+                    return Err("--remote-target cannot be combined with SSH or remote launch options. Edit the saved target to change its settings.".into());
                 }
                 mode = if flag == "--remote" {
                     Mode::Remote
@@ -294,7 +432,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         return Ok(Command::Version);
     }
     if mode != Mode::Remote && remote.has_overrides() {
-        return Err("--remote-command and --ssh-command require --remote HOST".into());
+        return Err("SSH and remote launch options require --remote HOST".into());
     }
     match mode {
         Mode::Editor => Ok(Command::Editor(value)),
@@ -315,7 +453,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         Mode::Remote => {
             if let Some(value) = value {
                 return Err(format!(
-                    "unexpected path {value:?} with --remote; specify the remote folder inside --remote-command"
+                    "unexpected path {value:?} with --remote. Use --remote-folder to specify the remote folder."
                 ));
             }
             remote.finish()
@@ -341,6 +479,7 @@ mod tests {
         Command::Remote {
             program: program.into(),
             args: args.iter().map(Into::into).collect(),
+            startup: RemoteStartup::default(),
         }
     }
 
@@ -390,10 +529,6 @@ mod tests {
         ] {
             assert!(parse(args.iter().map(OsString::from)).is_err(), "{args:?}");
         }
-        assert_eq!(
-            remote_command("host", None, None).unwrap(),
-            parsed(&["--remote", "host"])
-        );
     }
     #[test]
     fn help_and_version_do_not_launch_remote_commands() {
@@ -491,6 +626,77 @@ mod tests {
             ])
         );
     }
+
+    #[test]
+    fn remote_paths_and_scheduler_are_passed_inside_the_startup_shell() {
+        let Command::Remote {
+            program,
+            args,
+            startup,
+        } = parsed(&[
+            "--remote-install-dir=~/VT Code's $bin/",
+            "--remote",
+            "cluster",
+            "--remote-folder",
+            "/work/project's $data",
+            "--remote-shell",
+            "bash -ic",
+            "--remote-launch-prefix",
+            "submitcmd --queue 'team dev'",
+        ])
+        else {
+            panic!("Expected an SSH command");
+        };
+        assert_eq!(program, "ssh");
+        assert_eq!(&args[..4], &["-e", "none", "-tt", "cluster"]);
+        assert_eq!(args.len(), 5);
+        let shell = shell_words::split(args[4].to_str().unwrap()).unwrap();
+        assert_eq!(&shell[..2], &["bash", "-ic"]);
+        assert_eq!(shell.len(), 3);
+        assert!(shell[2].starts_with("submitcmd --queue 'team dev' \"$HOME\"/"));
+        assert_eq!(
+            shell_words::split(&shell[2]).unwrap(),
+            [
+                "submitcmd",
+                "--queue",
+                "team dev",
+                "$HOME/VT Code's $bin/vtcode",
+                "--headless",
+                "--",
+                "/work/project's $data"
+            ]
+        );
+        assert_eq!(startup.install_dir, "~/VT Code's $bin/");
+    }
+
+    #[test]
+    fn remote_install_directory_and_folder_work_independently() {
+        for (option, value, expected) in [
+            (
+                "--remote-install-dir",
+                "/opt/vtcode/bin/",
+                "/opt/vtcode/bin/vtcode --headless",
+            ),
+            ("--remote-install-dir", "/", "/vtcode --headless"),
+            (
+                "--remote-folder",
+                "~/project",
+                "vtcode --headless -- \"$HOME\"/project",
+            ),
+            (
+                "--remote-launch-prefix",
+                "submitcmd --",
+                "submitcmd -- vtcode --headless",
+            ),
+            ("--remote-shell", "bash -lc", "bash -lc 'vtcode --headless'"),
+        ] {
+            let Command::Remote { args, .. } = parsed(&["--remote", "host", option, value]) else {
+                panic!("Expected an SSH command");
+            };
+            assert_eq!(args.last().unwrap(), expected);
+        }
+    }
+
     #[test]
     fn ssh_override_replaces_all_defaults_and_never_runs_a_local_shell() {
         let ssh = r#"'C:\Program Files\OpenSSH\ssh.exe' -e none -tt -vv -p 2222 -i 'C:\Keys\my key' -o 'ProxyCommand=ssh -W %h:%p jump'"#;
@@ -584,6 +790,25 @@ mod tests {
             vec!["--headless", "--remote", "host"],
             vec!["--remote", "host", "--headless"],
             vec!["--remote-command", "vtcode --headless"],
+            vec!["--remote-install-dir", "/opt/vtcode/bin"],
+            vec!["--remote-target", "dev", "--remote-folder", "/var/dev"],
+            vec!["--remote", "host", "--remote-shell", "bash 'broken"],
+            vec!["--remote", "host", "--remote-shell=--norc"],
+            vec!["--remote", "host", "--remote-install-dir", "line\nbreak"],
+            vec![
+                "--remote",
+                "host",
+                "--remote-folder",
+                "one",
+                "--remote-folder=two",
+            ],
+            vec![
+                "--remote",
+                "host",
+                "--remote-command",
+                "custom",
+                "--remote-install-dir=/opt/vtcode/bin",
+            ],
             vec!["--ssh-command", "ssh"],
             vec!["--remote", "host", "--remote-command"],
             vec!["--remote", "host", "--remote-command", ""],
@@ -647,7 +872,8 @@ mod tests {
                     "-tt".into(),
                     "host".into(),
                     path
-                ]
+                ],
+                startup: RemoteStartup::default(),
             }
         );
         assert!(

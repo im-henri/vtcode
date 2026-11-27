@@ -81,6 +81,10 @@ fn help_lists_arguments_without_starting_the_editor() {
             "--headless",
             "--remote HOST",
             "--remote-target NAME",
+            "--remote-install-dir",
+            "--remote-folder",
+            "--remote-launch-prefix",
+            "--remote-shell",
             "--remote-command",
             "--ssh-command",
             "--version",
@@ -140,6 +144,17 @@ fn invalid_arguments_exit_with_an_actionable_error_before_ui_startup() {
         (
             vec!["--remote", "host", "--remote-command"],
             "missing value",
+        ),
+        (
+            vec![
+                "--remote",
+                "host",
+                "--remote-command",
+                "custom",
+                "--remote-install-dir",
+                "/opt/vtcode/bin",
+            ],
+            "--remote-command cannot be combined",
         ),
         (
             vec!["--remote", "host", "--ssh-command", "ssh 'unclosed"],

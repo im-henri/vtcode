@@ -242,7 +242,7 @@ impl TabBarHits {
     }
 }
 
-fn tab_label_width(app: &App, tab: &crate::app::Tab, display_name: &str) -> usize {
+pub(crate) fn tab_label_width(app: &App, tab: &crate::app::Tab, display_name: &str) -> usize {
     // Terminal activity and completion markers keep the usual icon's width.
     let icon = chat_tab_marker(app, tab.kind).map_or_else(|| tab_icon(tab), |(icon, _)| icon);
     tab_label_width_with_icon(tab, display_name, icon)
@@ -339,6 +339,9 @@ fn tab_display_name_with_duplicates<'a>(
     duplicates: Option<&TabNameDuplicates>,
 ) -> std::borrow::Cow<'a, str> {
     let name = tab.editor.file_display_name();
+    if tab.kind == crate::app::TabKind::RemoteTarget {
+        return std::borrow::Cow::Borrowed(app.remote_target_form_title());
+    }
     if let crate::app::TabKind::RemoteConnection(id) = tab.kind {
         return std::borrow::Cow::Owned(if id == 0 {
             "SSH: Reconnect".into()

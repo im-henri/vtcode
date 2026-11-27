@@ -2,7 +2,7 @@
 use crate::{
     app::{ActivePane, App, SidebarView, Tab, TabKind},
     remote::launch,
-    remote_targets::{Store, Target, UpdateError},
+    remote_targets::{Store, Target, UpdateError, field},
 };
 use ratatui::layout::{Rect, Size};
 use std::{path::PathBuf, sync::mpsc, time::Instant};
@@ -23,35 +23,84 @@ impl Field {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LaunchMode {
+    Generated,
+    FullCommand,
+}
+
 pub(crate) struct Form {
-    pub fields: [Field; 5],
+    pub fields: [Field; field::COUNT],
     pub original: Option<Target>,
     pub focus: usize,
     pub advanced: bool,
+    pub launch_mode: LaunchMode,
     pub error: Option<String>,
     pub scroll: usize,
     pub reveal: bool,
     pub conflict: bool,
+    return_to_explorer: bool,
 }
 impl Form {
-    pub(crate) fn target(&self) -> Target {
-        Target {
-            name: self.fields[0].text.trim().into(),
-            host: self.fields[1].text.trim().into(),
-            folder: self.fields[2].text.clone(),
-            remote_command: self.fields[3].text.clone(),
-            ssh_command: self.fields[4].text.clone(),
+    pub(crate) const LAUNCH_MODE: usize = field::COUNT;
+    pub(crate) const ADVANCED: usize = Self::LAUNCH_MODE + 1;
+    pub(crate) const SAVE: usize = Self::ADVANCED + 1;
+    pub(crate) const CONNECT: usize = Self::SAVE + 1;
+    pub(crate) const CANCEL: usize = Self::CONNECT + 1;
+    pub(crate) const RELOAD: usize = Self::CANCEL + 1;
+    pub(crate) const SAVE_COPY: usize = Self::RELOAD + 1;
+
+    pub(crate) fn title(&self) -> &'static str {
+        if self.original.is_some() {
+            "Edit Remote Target"
+        } else {
+            "Add Remote Target"
         }
     }
+
+    pub(crate) fn target(&self) -> Target {
+        let mut target = Target {
+            name: self.fields[field::NAME].text.trim().into(),
+            host: self.fields[field::HOST].text.trim().into(),
+            ssh_command: self.fields[field::SSH_COMMAND].text.clone(),
+            ..Default::default()
+        };
+        match self.launch_mode {
+            LaunchMode::Generated => {
+                target.folder.clone_from(&self.fields[field::FOLDER].text);
+                target
+                    .install_dir
+                    .clone_from(&self.fields[field::INSTALL_DIR].text);
+                target
+                    .launch_prefix
+                    .clone_from(&self.fields[field::LAUNCH_PREFIX].text);
+                target.shell.clone_from(&self.fields[field::SHELL].text);
+            }
+            LaunchMode::FullCommand => {
+                target
+                    .remote_command
+                    .clone_from(&self.fields[field::REMOTE_COMMAND].text);
+            }
+        }
+        target
+    }
     pub(crate) fn order(&self) -> Vec<usize> {
-        let mut order = vec![0, 1, 2, 5];
+        let mut order = vec![Self::LAUNCH_MODE, field::NAME, field::HOST];
+        match self.launch_mode {
+            LaunchMode::Generated => order.extend([field::FOLDER, field::INSTALL_DIR]),
+            LaunchMode::FullCommand => order.push(field::REMOTE_COMMAND),
+        }
+        order.push(Self::ADVANCED);
         if self.advanced {
-            order.extend([3, 4]);
+            if self.launch_mode == LaunchMode::Generated {
+                order.extend([field::LAUNCH_PREFIX, field::SHELL]);
+            }
+            order.push(field::SSH_COMMAND);
         }
         order.extend(if self.conflict {
-            vec![9, 10, 8]
+            [Self::RELOAD, Self::SAVE_COPY, Self::CANCEL]
         } else {
-            vec![7, 6, 8]
+            [Self::CONNECT, Self::SAVE, Self::CANCEL]
         });
         order
     }
@@ -71,9 +120,10 @@ pub(crate) enum Action {
     Duplicate(usize),
     Remove(usize),
     Menu(usize),
-    Focus(usize),
+    LaunchMode(LaunchMode),
     Advanced,
     Save(bool),
+    CloseForm,
     Cancel,
     ConfirmRemove,
     Retry,
@@ -120,6 +170,10 @@ pub(crate) struct State {
     pub scroll: usize,
     pub rows: usize,
     pub form: Option<Form>,
+    pub form_area: Rect,
+    pub form_body: Rect,
+    pub form_max_scroll: usize,
+    pub form_hits: Vec<(Rect, Action)>,
     pub remove: Option<Target>,
     pub remove_error: Option<String>,
     pub attempt: Option<Attempt>,
@@ -129,8 +183,6 @@ pub(crate) struct State {
     pub menu: Option<(usize, usize, (u16, u16))>,
     pub hits: Vec<(Rect, Action)>,
     pub dialog_hits: Vec<(Rect, Action)>,
-    pub dialog_body: Rect,
-    pub dialog_max_scroll: usize,
     pub last_click: Option<(usize, Instant)>,
     pub list_area: Rect,
 }
@@ -176,7 +228,7 @@ impl State {
         self.loaded && self.store.is_some() && self.error.is_none()
     }
     pub(crate) fn modal(&self) -> bool {
-        self.form.is_some() || self.remove.is_some() || self.menu.is_some()
+        self.remove.is_some() || self.menu.is_some()
     }
     pub(crate) fn indices(&self) -> Vec<usize> {
         let query = self.filter.text.to_lowercase();
@@ -306,6 +358,9 @@ impl App {
     }
 
     pub(crate) fn edit_remote_target(&mut self, index: Option<usize>, duplicate: bool) {
+        if self.reveal_remote_target_form() {
+            return;
+        }
         if !self.remote_targets.loaded {
             self.reload_remote_targets();
         }
@@ -337,6 +392,9 @@ impl App {
     }
 
     pub(crate) fn save_current_remote_target(&mut self) {
+        if self.reveal_remote_target_form() {
+            return;
+        }
         if !self.remote_targets.loaded {
             self.reload_remote_targets();
         }
@@ -355,18 +413,32 @@ impl App {
     }
 
     pub(crate) fn begin_remote_target_form(&mut self, target: Target, original: Option<Target>) {
+        let return_to_explorer = self.remote_targets.form.as_ref().map_or(
+            self.active_pane == ActivePane::Explorer && self.sidebar_view == SidebarView::Remote,
+            |form| form.return_to_explorer,
+        );
         self.clear_remote_target_inputs();
         self.clear_drag_states();
         self.chord_pending = false;
-        self.remote_targets.dialog_hits.clear();
+        self.remote_targets.form_hits.clear();
         self.remote_targets.form = Some(Form {
-            advanced: !target.remote_command.is_empty() || !target.ssh_command.is_empty(),
+            launch_mode: if target.remote_command.trim().is_empty() {
+                LaunchMode::Generated
+            } else {
+                LaunchMode::FullCommand
+            },
+            advanced: [&target.launch_prefix, &target.shell, &target.ssh_command]
+                .iter()
+                .any(|value| !value.trim().is_empty()),
             fields: [
                 target.name,
                 target.host,
                 target.folder,
-                target.remote_command,
+                target.install_dir,
+                target.launch_prefix,
+                target.shell,
                 target.ssh_command,
+                target.remote_command,
             ]
             .map(Field::new),
             original,
@@ -375,16 +447,61 @@ impl App {
             scroll: 0,
             reveal: true,
             conflict: false,
+            return_to_explorer,
         });
+        self.open_remote_tab(TabKind::RemoteTarget);
+    }
+
+    pub(crate) fn reveal_remote_target_form(&mut self) -> bool {
+        if self.remote_targets.form.is_none() {
+            return false;
+        }
+        self.open_remote_tab(TabKind::RemoteTarget);
+        true
+    }
+
+    pub(crate) fn remote_target_form_title(&self) -> &'static str {
+        self.remote_targets
+            .form
+            .as_ref()
+            .map_or("Add Remote Target", Form::title)
+    }
+
+    pub(crate) fn remote_target_tab_active(&self) -> bool {
+        self.remote_targets.form.is_some()
+            && self
+                .tabs
+                .get(self.active_tab)
+                .is_some_and(|tab| tab.kind == TabKind::RemoteTarget)
+    }
+
+    pub(crate) fn close_remote_target_form(&mut self) {
+        let return_to_explorer = self.remote_target_tab_active()
+            && self
+                .remote_targets
+                .form
+                .as_ref()
+                .is_some_and(|form| form.return_to_explorer)
+            && self.sidebar_view == SidebarView::Remote
+            && self.sidebar_is_visible();
+        self.close_tabs_of_kind(TabKind::RemoteTarget);
+        if return_to_explorer {
+            self.active_pane = ActivePane::Explorer;
+        }
+    }
+
+    pub(crate) fn clear_remote_target_form(&mut self) {
+        self.remote_targets.form = None;
+        self.remote_targets.form_hits.clear();
+        self.remote_targets.form_area = Rect::default();
+        self.clear_remote_target_inputs();
     }
 
     pub(crate) fn cancel_remote_target_dialog(&mut self) {
-        self.remote_targets.form = None;
         self.remote_targets.remove = None;
         self.remote_targets.remove_error = None;
         self.remote_targets.menu = None;
         self.remote_targets.dialog_hits.clear();
-        self.clear_remote_target_inputs();
         self.modal.kind = None;
     }
 
@@ -400,29 +517,35 @@ impl App {
 
     /// Authentication uses the same editor tabs, MRU and split groups as files.
     pub(crate) fn open_remote_connection_tab(&mut self, id: u64) {
-        let kind = TabKind::RemoteConnection(id);
+        self.open_remote_tab(TabKind::RemoteConnection(id));
+    }
+
+    fn open_remote_tab(&mut self, kind: TabKind) {
         self.record_navigation();
         self.clear_transient_editor_state();
-        let existing = self
-            .tabs
-            .iter()
-            .position(|tab| tab.kind == kind)
-            .map(|index| (self.active_group, index))
-            .or_else(|| {
-                self.groups
-                    .iter()
-                    .enumerate()
-                    .filter(|(group, _)| {
-                        *group != self.active_group && self.group_in_current_desk(*group)
-                    })
-                    .find_map(|(group, state)| {
-                        state
-                            .tabs
-                            .iter()
-                            .position(|tab| tab.kind == kind)
-                            .map(|index| (group, index))
-                    })
-            });
+        let existing = if kind == TabKind::RemoteTarget {
+            self.tab_kind_location(kind)
+        } else {
+            self.tabs
+                .iter()
+                .position(|tab| tab.kind == kind)
+                .map(|index| (self.active_group, index))
+                .or_else(|| {
+                    self.groups
+                        .iter()
+                        .enumerate()
+                        .filter(|(group, _)| {
+                            *group != self.active_group && self.group_in_current_desk(*group)
+                        })
+                        .find_map(|(group, state)| {
+                            state
+                                .tabs
+                                .iter()
+                                .position(|tab| tab.kind == kind)
+                                .map(|index| (group, index))
+                        })
+                })
+        };
         if let Some((group, index)) = existing {
             if group != self.active_group {
                 self.switch_group(group);
@@ -500,7 +623,11 @@ impl App {
             suffix += 1;
         }
         self.remote_targets.store = Some(latest);
-        self.begin_remote_target_form(target, None);
+        let form = self.remote_targets.form.as_mut().unwrap();
+        form.fields[field::NAME] = Field::new(target.name);
+        form.original = None;
+        form.conflict = false;
+        form.error = None;
         self.save_remote_target(false);
     }
 
@@ -511,6 +638,14 @@ impl App {
         let target = form.target();
         let original = form.original.clone();
         let validation = target.validate_fields().and_then(|_| {
+            if form.launch_mode == LaunchMode::FullCommand
+                && target.remote_command.trim().is_empty()
+            {
+                return Err((
+                    field::REMOTE_COMMAND,
+                    "Enter the full remote command, including vtcode --headless.".into(),
+                ));
+            }
             let duplicate = self.remote_targets.store.as_ref().is_some_and(|store| {
                 store.targets.iter().any(|existing| {
                     original.as_ref().map(|target| target.name.as_str())
@@ -520,7 +655,7 @@ impl App {
             });
             if duplicate {
                 Err((
-                    0,
+                    field::NAME,
                     format!(
                         "A remote target named {:?} already exists. Choose a unique name.",
                         target.name
@@ -534,7 +669,10 @@ impl App {
             if let Some(form) = &mut self.remote_targets.form {
                 form.error = Some(error);
                 form.focus = field;
-                form.advanced |= field >= 3;
+                form.advanced |= matches!(
+                    field,
+                    field::LAUNCH_PREFIX | field::SHELL | field::SSH_COMMAND
+                );
                 form.reveal = true;
             }
             return;
@@ -547,7 +685,7 @@ impl App {
             .and_then(|store| store.upsert(original.as_ref(), target.clone()));
         match result {
             Ok(()) => {
-                self.cancel_remote_target_dialog();
+                self.close_remote_target_form();
                 self.clear_remote_target_filter();
                 self.remote_targets.error = None;
                 self.select_remote_target(&target.name);
@@ -560,7 +698,7 @@ impl App {
                 if let Some(form) = &mut self.remote_targets.form {
                     form.conflict = error == UpdateError::Conflict;
                     if error == UpdateError::NameInUse {
-                        form.focus = 0;
+                        form.focus = field::NAME;
                         form.reveal = true;
                     }
                     form.error = Some(error.to_string());

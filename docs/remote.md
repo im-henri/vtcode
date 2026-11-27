@@ -4,22 +4,31 @@ VTCode can run its UI locally while a headless VTCode on the remote host does th
 
 ## Connecting
 
-**Using VTCode over SSH?** For editing that stays local and responsive over a
-slow connection, launch
-`vtcode.exe --remote user@host`. To choose a folder or use a scheduler, add
-`--remote-command 'submitcmd vtcode --headless /path/to/project'` (omit `submitcmd`
-for a direct connection). `--ssh-command 'ssh -e none -tt -vv'` overrides the SSH
-executable and flags. No second terminal is needed; the job's input/output stays
-attached to this SSH connection.
+Install matching VTCode builds on both machines. If `vtcode` is on the remote
+PATH, connect with `vtcode --remote user@host`. Use an SSH config alias in place
+of `user@host` if you have one.
+
+To open a specific project or use an executable outside the remote PATH, provide
+the paths on the remote host. VTCode adds `vtcode --headless` automatically.
+
+```sh
+vtcode --remote user@host --remote-install-dir /opt/vtcode/bin --remote-folder '~/project'
+```
+
+The install directory is the directory containing `vtcode`. Leave it unset to
+use the remote PATH. The folder defaults to the remote working directory. VTCode
+quotes the paths for a POSIX-style remote shell. Quote paths with spaces or a
+leading `~/` on the command line so your local sheI ll passes them through to VTCode.
 
 ## Remote Explorer
 
 Open **Remote** in the Activity Bar (or run **View: Open Remote** from `F1`)
-to manage saved targets. Choose **+ Add**, enter a name and SSH host or config
-alias, and optionally enter a remote folder. **Save & Connect** opens it;
-**Save** keeps it for later. SSH authentication appears inside VTCode. Both
-machines need matching VTCode builds, with `vtcode` on the remote host's PATH
-unless you supply a custom command.
+to manage saved targets. Choose **+ Add** to open the **Add Remote Target** tab.
+Enter a name and SSH host or config alias, then fill in **Project folder** and
+**VTCode install directory** as needed. Enter paths directly, including any
+spaces. You can switch to other tabs while the setup tab holds your draft.
+**Save & Connect** opens the workspace. **Save** keeps the target for later.
+SSH authentication appears in a sign-in tab.
 
 Targets open as live workspaces. Your previous folder, open buffers and tools
 remain available through the directory title's workspace switcher. Connecting
@@ -33,7 +42,8 @@ Search by name, host or folder. Press `Enter` to connect, `F2` to edit, `N` to
 add, `Delete` to remove, and `F5` to refresh. Right-click a target or choose
 **⋯** for Connect, Edit, Duplicate and Remove. Removing a saved target keeps
 its open workspaces connected. Forms support `Tab` / `Shift+Tab`, clipboard
-editing, `Ctrl+S` to save, and `Esc` to cancel.
+editing, `Ctrl+S` to save, and `Ctrl+Enter` to save and connect. Choose **Cancel**
+or close the setup tab to discard the draft.
 
 ## Signing in
 
@@ -44,18 +54,45 @@ sign-in tab to cancel. Reconnect sign-in also uses an editor tab.
 
 ## Advanced connection options
 
-**Advanced connection options** accepts the same remote and SSH commands as
-the command line. A custom remote command replaces the default command and
-the Folder field; include the folder in that command, for example
-`submitcmd vtcode --headless /path/to/project`. The SSH command is the local
-executable and flags, such as `ssh -e none -tt -p 2222`. SSH keys, config and
-the SSH agent work as usual.
+### Schedulers and shell startup files
+
+With **VTCode settings** selected, open **Advanced connection options** to
+configure the scheduler and startup shell.
+
+| Field | Command-line option | Value |
+| --- | --- | --- |
+| **Remote launch prefix** | `--remote-launch-prefix` | The scheduler submit command and options, such as `submitcmd --queue dev`. VTCode appends the headless command and project folder. |
+| **Remote startup shell** | `--remote-shell` | A shell and its command-string flag, such as `bash -ic` for interactive startup files or `bash -lc` for login startup files. This shell runs the whole launch, including the prefix. |
+
+Use both settings when the submit command is defined in your interactive Bash
+environment. This runs the equivalent of `bash -ic 'submitcmd --queue dev /opt/vtcode/bin/vtcode --headless -- /work/project'` on the remote host.
+
+```sh
+vtcode --remote user@login-host --remote-install-dir /opt/vtcode/bin --remote-folder /work/project --remote-shell 'bash -ic' --remote-launch-prefix 'submitcmd --queue dev'
+```
+
+Use the scheduler's attached or interactive mode so the job's input and output
+stay connected to SSH. The launch prefix uses remote shell syntax. VTCode quotes
+the paths and passes the wrapped command as one argument to the startup shell.
+
+### SSH flags and full commands
+
+**SSH command** (`--ssh-command`) sets the local SSH executable and flags, such
+as `ssh -e none -tt -p 2222`. SSH keys, config and the SSH agent work as usual.
+
+Choose **Full remote command** under **Launch mode** to enter a complete launch.
+Include `vtcode --headless` and any project folder in that command. Switch to
+**VTCode settings** to use the project folder, install directory, scheduler
+prefix, or startup shell fields. The form keeps both drafts while you switch and
+saves the settings for the selected mode. The local SSH command is available in
+either mode. On the CLI, `--remote-command` selects the full command directly.
 
 ## Saved targets
 
 Targets are saved in `.vtcode/remote-targets.json` beside the local executable,
 shared by all of its workspaces. Keep this file when moving or updating VTCode.
-Manual edits take effect after **Refresh**. Invalid files show an error while
+Manual edits take effect after **Refresh**. A blank file opens as an empty list
+and the next save writes the catalog. Invalid files show an error while
 keeping the last loaded targets visible. Changes to different targets merge;
 if the same target changes elsewhere, reload it or save your draft as a copy.
 
@@ -65,10 +102,9 @@ vtcode --remote-target "My server"
 ```
 
 The flag uses the same SSH command, folder settings, and saved workspaces as
-connecting to that target from the Remote sidebar. Use `--remote HOST` for an
-ad hoc connection with `--remote-command` or `--ssh-command` overrides. Saved
-state for ad hoc connections is keyed by the SSH invocation, including the
-remote command.
+connecting to that target from the Remote sidebar. Use `--remote HOST` and the
+options above for an ad hoc connection. Saved state for ad hoc connections is
+keyed by the SSH invocation, including the remote command.
 Use `F1` for the command palette if its other shortcut is intercepted.
 
 ## Clipboard

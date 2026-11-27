@@ -40,7 +40,7 @@ fn custom_commands_remain_opaque_and_ssh_prefix_is_tokenized_once() {
     value.folder = "/unused/default-folder".into();
     value.remote_command = "submitcmd vtcode --headless '/project λ' ; literal $HOME".into();
     value.ssh_command = "'/path with spaces/ssh' -e none -tt -p 2222".into();
-    let crate::cli::Command::Remote { program, args } = value.invocation().unwrap() else {
+    let crate::cli::Command::Remote { program, args, .. } = value.invocation().unwrap() else {
         panic!()
     };
     assert_eq!(program, "/path with spaces/ssh");
@@ -71,6 +71,23 @@ fn invalid_and_duplicate_targets_never_replace_the_catalog() {
     invalid.ssh_command = "ssh 'unterminated".into();
     assert!(store.save(vec![invalid]).is_err());
     assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn blank_catalogs_are_empty_and_keep_their_disk_snapshot_until_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("remote-targets.json");
+    for blank in [b"".as_slice(), b" \r\n\t", b"\xef\xbb\xbf\r\n"] {
+        fs::write(&path, blank).unwrap();
+        let mut store = Store::load(&path).unwrap();
+        assert!(store.targets.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), blank);
+        store.save(vec![target("Development")]).unwrap();
+        assert_eq!(
+            Store::load(&path).unwrap().targets,
+            vec![target("Development")]
+        );
+    }
 }
 
 #[test]

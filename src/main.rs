@@ -452,9 +452,14 @@ fn run_main() -> io::Result<()> {
             return Ok(());
         }
         cli::Command::Editor(path) => (path, None),
-        cli::Command::Remote { program, args } => {
-            (None, Some(remote::launch::Launch::new(program, args)))
-        }
+        cli::Command::Remote {
+            program,
+            args,
+            startup,
+        } => (
+            None,
+            Some(remote::launch::Launch::with_startup(program, args, startup)),
+        ),
         cli::Command::RemoteTarget(name) => {
             let store =
                 remote_targets::Store::load(&remote_targets::path()).map_err(io::Error::other)?;

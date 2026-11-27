@@ -2153,6 +2153,7 @@ pub enum TabKind {
     ExtensionView,
     ExtensionInfo,
     Terminal,
+    RemoteTarget,
     /// Ephemeral SSH sign-in view. Zero identifies the workspace reconnect.
     RemoteConnection(u64),
     Chat(u64),

@@ -1,7 +1,8 @@
 //! Remote Explorer: saved SSH targets, accessible forms and inline SSH login.
 use crate::{
     app::{ActivePane, App, SidebarView},
-    app_remote_targets::Action,
+    app_remote_targets::{Action, Form, LaunchMode},
+    remote_targets::field,
     text_input::TextInputId,
     ui_widgets::{InputField, draw_dialog_button_with_hover},
 };
@@ -81,7 +82,7 @@ fn input(f: &mut Frame, app: &mut App, area: Rect, id: TextInputId, placeholder:
     if area.is_empty() {
         return;
     }
-    let focused = app.focused_text_input_id() == Some(id);
+    let focused = !app.rendering_inactive_editor && app.focused_text_input_id() == Some(id);
     let field = match id {
         TextInputId::RemoteFilter => &app.remote_targets.filter,
         TextInputId::RemoteTarget(index) => {
@@ -90,7 +91,7 @@ fn input(f: &mut Frame, app: &mut App, area: Rect, id: TextInputId, placeholder:
         _ => unreachable!(),
     };
     let surface = if matches!(id, TextInputId::RemoteTarget(_)) {
-        app.colors.ui.bg_widget
+        app.colors.bg_editor
     } else {
         app.colors.bg_sidebar
     };
@@ -115,7 +116,9 @@ fn input(f: &mut Frame, app: &mut App, area: Rect, id: TextInputId, placeholder:
     }
     let hit = widget.render(f, area);
     crate::ui_settings::underline_field(f, area, control);
-    app.register_text_input(id, hit);
+    if !app.rendering_inactive_editor {
+        app.register_text_input(id, hit);
+    }
 }
 
 #[path = "ui_remote_targets_panel.rs"]
@@ -189,22 +192,29 @@ pub(crate) fn activate(app: &mut App, action: Action) {
             app.active_pane = ActivePane::Explorer;
             app.remote_targets.menu = Some((index, 0, (app.mouse_col, app.mouse_row)));
         }
-        Action::Focus(index) => {
+        Action::LaunchMode(mode) => {
             if let Some(form) = &mut app.remote_targets.form {
-                form.focus = index;
+                if form.launch_mode != mode && !form.conflict {
+                    form.error = None;
+                }
+                form.launch_mode = mode;
+                form.focus = Form::LAUNCH_MODE;
                 form.reveal = true;
             }
+            app.remote_targets.form_hits.clear();
+            app.remove_text_input_regions(|id| matches!(id, TextInputId::RemoteTarget(_)));
         }
         Action::Advanced => {
             if let Some(form) = &mut app.remote_targets.form {
                 form.advanced = !form.advanced;
-                form.focus = 5;
+                form.focus = Form::ADVANCED;
                 form.reveal = true;
             }
-            app.remote_targets.dialog_hits.clear();
+            app.remote_targets.form_hits.clear();
             app.remove_text_input_regions(|id| matches!(id, TextInputId::RemoteTarget(_)));
         }
         Action::Save(connect) => app.save_remote_target(connect),
+        Action::CloseForm => app.close_remote_target_form(),
         Action::Cancel => {
             if app.remote_targets.modal() {
                 app.cancel_remote_target_dialog();
@@ -225,6 +235,9 @@ pub(crate) fn activate(app: &mut App, action: Action) {
             }
         }
         Action::EditAttempt => {
+            if app.reveal_remote_target_form() {
+                return;
+            }
             let target = app
                 .remote_targets
                 .attempt
@@ -732,19 +745,71 @@ pub(crate) fn modal_key(app: &mut App, key: KeyEvent) {
             KeyCode::Enter => app.cancel_remote_target_dialog(),
             _ => {}
         }
-        return;
     }
-    let Some(form) = &mut app.remote_targets.form else {
-        return;
-    };
+}
+
+pub(crate) fn form_has_focus(app: &App) -> bool {
+    app.active_pane == ActivePane::Editor
+        && !app.rendering_inactive_editor
+        && !app.rendering_background_window
+        && app.remote_target_tab_active()
+        && !app.menu_active
+        && !app.tab_context_active
+        && !app.context_menu_active
+        && !app.palette.active
+        && !app.quick_open_active
+        && !app.save_as_active
+        && !app.symbol_list_active
+        && !app.change_dir_active
+        && !app.workspaces.popup.open
+        && app.desks.popup.mode.is_none()
+        && crate::ui_modal::active(app).is_none()
+        && crate::ui_quick_picker::active(app).is_none()
+}
+
+pub(crate) fn form_key(app: &mut App, key: KeyEvent) -> bool {
+    if !form_has_focus(app) {
+        return false;
+    }
+    let plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
+    let control = key.modifiers == KeyModifiers::CONTROL;
+    if control && matches!(key.code, KeyCode::Enter | KeyCode::Char('s' | 'S')) {
+        if key.kind != crossterm::event::KeyEventKind::Repeat {
+            activate(app, Action::Save(key.code == KeyCode::Enter));
+        }
+        return true;
+    }
+    if !plain {
+        return false;
+    }
+    let form = app.remote_targets.form.as_mut().unwrap();
+    if form.focus == Form::LAUNCH_MODE {
+        let mode = match key.code {
+            KeyCode::Left => Some(LaunchMode::Generated),
+            KeyCode::Right => Some(LaunchMode::FullCommand),
+            KeyCode::Enter | KeyCode::Char(' ')
+                if key.kind != crossterm::event::KeyEventKind::Repeat =>
+            {
+                Some(match form.launch_mode {
+                    LaunchMode::Generated => LaunchMode::FullCommand,
+                    LaunchMode::FullCommand => LaunchMode::Generated,
+                })
+            }
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            activate(app, Action::LaunchMode(mode));
+            return true;
+        }
+    }
     match key.code {
         KeyCode::PageUp | KeyCode::PageDown => {
-            let step = app.remote_targets.dialog_body.height.max(1) as usize;
+            let step = app.remote_targets.form_body.height.max(1) as usize;
             form.reveal = false;
             form.scroll = if key.code == KeyCode::PageUp {
                 form.scroll.saturating_sub(step)
             } else {
-                (form.scroll + step).min(app.remote_targets.dialog_max_scroll)
+                (form.scroll + step).min(app.remote_targets.form_max_scroll)
             };
         }
         KeyCode::Tab | KeyCode::BackTab => {
@@ -759,27 +824,30 @@ pub(crate) fn modal_key(app: &mut App, key: KeyEvent) {
                 order[(position + if reverse { order.len() - 1 } else { 1 }) % order.len()];
             form.reveal = true;
         }
-        KeyCode::Enter if key.modifiers.contains(KeyModifiers::CONTROL) && !form.conflict => {
-            app.save_remote_target(true)
-        }
         KeyCode::Enter => {
+            if key.kind == crossterm::event::KeyEventKind::Repeat {
+                return true;
+            }
             let action = match form.focus {
-                5 => Action::Advanced,
-                7 => Action::Save(true),
-                8 => Action::Cancel,
-                9 => Action::ReloadForm,
-                10 => Action::SaveCopy,
+                Form::ADVANCED => Action::Advanced,
+                Form::CONNECT => Action::Save(true),
+                Form::CANCEL => Action::CloseForm,
+                Form::RELOAD => Action::ReloadForm,
+                Form::SAVE_COPY => Action::SaveCopy,
                 _ => Action::Save(false),
             };
             activate(app, action);
         }
-        KeyCode::Char('s' | 'S')
-            if key.modifiers.contains(KeyModifiers::CONTROL) && !form.conflict =>
+        KeyCode::Char(' ') if form.focus == Form::ADVANCED => activate(app, Action::Advanced),
+        KeyCode::Char(_)
+        | KeyCode::Left
+        | KeyCode::Right
+        | KeyCode::Backspace
+        | KeyCode::Delete
+        | KeyCode::Home
+        | KeyCode::End
+            if form.focus < field::COUNT =>
         {
-            app.save_remote_target(false)
-        }
-        KeyCode::Char(' ') if form.focus == 5 => activate(app, Action::Advanced),
-        _ if form.focus < 5 => {
             let id = TextInputId::RemoteTarget(form.focus);
             if app
                 .edit_text_input(id, key.code, key.modifiers, None)
@@ -788,14 +856,52 @@ pub(crate) fn modal_key(app: &mut App, key: KeyEvent) {
                 app.text_input_changed(id);
             }
         }
+        _ => return false,
+    }
+    true
+}
+
+pub(crate) fn form_mouse(app: &mut App, mouse: MouseEvent) -> bool {
+    let point = (mouse.column, mouse.row).into();
+    if !app.remote_target_tab_active()
+        || !app.remote_targets.form_area.contains(point)
+        || crate::ui_modal::active(app).is_some()
+        || app.menu_open
+    {
+        return false;
+    }
+    match mouse.kind {
+        MouseEventKind::Moved => app.mouse_hover_changed = true,
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+            let form = app.remote_targets.form.as_mut().unwrap();
+            form.reveal = false;
+            form.scroll = if mouse.kind == MouseEventKind::ScrollUp {
+                form.scroll.saturating_sub(3)
+            } else {
+                (form.scroll + 3).min(app.remote_targets.form_max_scroll)
+            };
+        }
+        MouseEventKind::Down(button) => {
+            app.active_pane = ActivePane::Editor;
+            app.terminal_panel_focused = false;
+            app.remote_targets.filter_focused = false;
+            crate::ui_panels::capture_pointer(app, button);
+            if button == MouseButton::Left
+                && let Some(action) = app
+                    .remote_targets
+                    .form_hits
+                    .iter()
+                    .find_map(|(rect, action)| rect.contains(point).then_some(*action))
+            {
+                activate(app, action);
+            }
+        }
         _ => {}
     }
+    true
 }
 
 pub(crate) fn modal_mouse(app: &mut App, mouse: MouseEvent) {
-    if app.handle_overlay_text_input_mouse(mouse.kind, mouse.column, mouse.row, mouse.modifiers) {
-        return;
-    }
     let point = (mouse.column, mouse.row).into();
     if mouse.kind == MouseEventKind::Moved {
         app.mouse_hover_changed = true;
@@ -812,19 +918,6 @@ pub(crate) fn modal_mouse(app: &mut App, mouse: MouseEvent) {
             {
                 app.remote_targets.menu = Some((index, selected, anchor));
             }
-        }
-    }
-    if matches!(
-        mouse.kind,
-        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-    ) {
-        if let Some(form) = &mut app.remote_targets.form {
-            form.reveal = false;
-            form.scroll = if mouse.kind == MouseEventKind::ScrollUp {
-                form.scroll.saturating_sub(3)
-            } else {
-                (form.scroll + 3).min(app.remote_targets.dialog_max_scroll)
-            };
         }
     }
     if let MouseEventKind::Down(button) = mouse.kind {
@@ -848,7 +941,6 @@ pub(crate) fn modal_mouse(app: &mut App, mouse: MouseEvent) {
 
 pub(crate) fn draw_dialog(f: &mut Frame, app: &mut App) {
     app.remote_targets.dialog_hits.clear();
-    app.remove_text_input_regions(|id| matches!(id, TextInputId::RemoteTarget(_)));
     let screen = f.area();
     if let Some((index, selected, (x, y))) = app.remote_targets.menu {
         let width = screen.width.min(27);
@@ -884,12 +976,9 @@ pub(crate) fn draw_dialog(f: &mut Frame, app: &mut App) {
         }
         return;
     }
-    let removing = app.remote_targets.remove.is_some();
-    let desired_height = if removing {
-        12
-    } else {
-        form::preferred_height(app, screen.width.saturating_sub(4).min(84))
-    };
+    if app.remote_targets.remove.is_none() {
+        return;
+    }
     let width = screen
         .width
         .saturating_sub(4)
@@ -898,7 +987,7 @@ pub(crate) fn draw_dialog(f: &mut Frame, app: &mut App) {
     let height = screen
         .height
         .saturating_sub(2)
-        .min(desired_height)
+        .min(12)
         .max(screen.height.min(2));
     let area = Rect::new(
         screen.x + (screen.width - width) / 2,
@@ -907,21 +996,12 @@ pub(crate) fn draw_dialog(f: &mut Frame, app: &mut App) {
         height,
     );
     app.modal.area = area;
-    let title = if removing {
-        "Remove Remote Target"
-    } else if app
-        .remote_targets
-        .form
-        .as_ref()
-        .is_some_and(|form| form.original.is_some())
-    {
-        "Edit Remote Target"
-    } else {
-        "Add Remote Target"
-    };
     let bg = app.colors.ui.bg_widget;
     let style = Style::default().fg(app.colors.fg_text).bg(bg);
-    let title = crate::ui_pickers::truncate_to_width(title, width.saturating_sub(8) as usize);
+    let title = crate::ui_pickers::truncate_to_width(
+        "Remove Remote Target",
+        width.saturating_sub(8) as usize,
+    );
     let block = Block::bordered().title(format!(" {title} ")).style(style);
     let inner = block.inner(area);
     f.render_widget(Clear, area);
@@ -943,16 +1023,12 @@ pub(crate) fn draw_dialog(f: &mut Frame, app: &mut App) {
     if content.is_empty() {
         return;
     }
-    if removing {
-        draw_remove(f, app, content, style);
-    } else {
-        draw_form(f, app, content, style);
-    }
+    draw_remove(f, app, content, style);
 }
 
 #[path = "ui_remote_targets_form.rs"]
 mod form;
-use form::draw_form;
+pub(crate) use form::draw_form_tab;
 
 fn draw_remove(f: &mut Frame, app: &mut App, content: Rect, style: Style) {
     let target = app.remote_targets.remove.as_ref().unwrap();
