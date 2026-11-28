@@ -2796,6 +2796,7 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
                         }
                     }
                     let search_match = search_runs.at(abs_col);
+                    let vim_match = app.vim_owns_search_matches && search_match.is_some();
                     if let Some(is_current) = search_match {
                         s = app
                             .colors
@@ -2803,7 +2804,7 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
                             .find_style(s, is_current, app.colors.bg_search_match);
                     }
                     // LSP document highlight (semantic symbol occurrences)
-                    if document_occurrences.contains(abs_col) {
+                    if !vim_match && document_occurrences.contains(abs_col) {
                         s = app
                             .colors
                             .ui
@@ -2812,6 +2813,7 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
                     if occurrences
                         .as_mut()
                         .is_some_and(|cursor| cursor.contains(abs_col))
+                        && !vim_match
                         && (!occurrence_is_selection || search_match.is_none())
                     {
                         s = app.colors.ui.occurrence_style(
@@ -3979,6 +3981,7 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
                     };
                     // Search match highlight
                     let search_match = search_runs.at(col);
+                    let vim_match = app.vim_owns_search_matches && search_match.is_some();
                     if let Some(is_current) = search_match {
                         s = app
                             .colors
@@ -3986,7 +3989,7 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
                             .find_style(s, is_current, app.colors.bg_search_match);
                     }
                     // LSP document highlight (semantic symbol occurrences)
-                    if document_occurrences.contains(col) {
+                    if !vim_match && document_occurrences.contains(col) {
                         s = app
                             .colors
                             .ui
@@ -3996,6 +3999,7 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
                     if occurrences
                         .as_mut()
                         .is_some_and(|cursor| cursor.contains(col))
+                        && !vim_match
                         && (!occurrence_is_selection || search_match.is_none())
                     {
                         s = app.colors.ui.occurrence_style(
@@ -4889,6 +4893,42 @@ mod tests {
                     };
                     assert_eq!(draw(true), draw(false), "{text:?} {style:?} {area:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn vim_search_highlight_takes_priority_over_word_occurrences() {
+        let search_bg = Color::Rgb(100, 60, 20);
+        for word_wrap in [false, true] {
+            let mut editor = Editor::test_with_text("ignore one\nignore two\nignore three\n");
+            editor.word_wrap = word_wrap;
+            let mut app = App::test_new();
+            app.tabs = vec![Tab::new_file(editor)];
+            app.active_tab = 0;
+            app.active_pane = crate::app::ActivePane::Editor;
+            app.colors.ui.preserve_theme_colors = true;
+            app.colors.bg_search_match = search_bg;
+            crate::vim::app_host::set_enabled(&mut app, true);
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+
+            for (keys, expected) in [
+                (":set hls<CR>/ignore<CR>", true),
+                (":nohlsearch<CR>", false),
+            ] {
+                for key in crate::vim::keys::parse(keys, &[]) {
+                    crate::input_keyboard::handle_keyboard_event(&mut app, key.to_event());
+                }
+                terminal
+                    .draw(|frame| crate::ui::draw(frame, &mut app))
+                    .unwrap();
+                let matches = terminal
+                    .backend()
+                    .buffer()
+                    .content
+                    .iter()
+                    .any(|cell| cell.symbol() == "g" && cell.bg == search_bg);
+                assert_eq!(matches, expected, "{keys}, word wrap: {word_wrap}");
             }
         }
     }
