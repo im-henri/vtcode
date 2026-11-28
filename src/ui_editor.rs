@@ -3811,6 +3811,7 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
                     let mut end = style_end;
                     let mut style = text_style;
                     let (search, boundary) = search_runs.run(col);
+                    let vim_match = app.vim_owns_search_matches && search.is_some();
                     end = end.min(boundary);
                     if let Some(current) = search {
                         style =
@@ -3820,7 +3821,7 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
                     }
                     let (document, boundary) = document_occurrences.run(col);
                     end = end.min(boundary);
-                    if document {
+                    if document && !vim_match {
                         style = app.colors.ui.occurrence_style(
                             style,
                             app.colors.bg_word_highlight,
@@ -3830,7 +3831,7 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
                     if let Some(occurrences) = &mut occurrences {
                         let (word, boundary) = occurrences.run(col);
                         end = end.min(boundary);
-                        if word && (!occurrence_is_selection || search.is_none()) {
+                        if word && !vim_match && (!occurrence_is_selection || search.is_none()) {
                             style = app.colors.ui.occurrence_style(
                                 style,
                                 app.colors.bg_word_highlight,
