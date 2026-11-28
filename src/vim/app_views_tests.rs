@@ -677,6 +677,9 @@ fn colon_and_shortcuts_in_rare_views() {
             super::app_host::set_enabled(&mut off, false);
             draw(&mut app);
             draw(&mut off);
+            if code == KeyCode::F(1) && super::app_host::owns_editor(&app) {
+                continue;
+            }
             press(&mut app, code, mods);
             press(&mut off, code, mods);
             let (a, b) = (fingerprint(&app), fingerprint(&off));
@@ -752,7 +755,10 @@ fn popup_state(app: &mut App) -> String {
 #[test]
 fn popups_take_keys_as_without_vim_mode() {
     let openers: [(&str, fn(&mut App)); 10] = [
-        ("palette", |a| press(a, KeyCode::F(1), KeyModifiers::NONE)),
+        ("palette", |a| {
+            let (code, mods) = shift_ctrl('P');
+            press(a, code, mods);
+        }),
         ("quick open", |a| {
             press(a, KeyCode::Char('p'), KeyModifiers::CONTROL)
         }),

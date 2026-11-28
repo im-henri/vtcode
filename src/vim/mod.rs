@@ -1226,7 +1226,7 @@ pub(crate) fn unclaimed(key: Key, opts: &Options) -> bool {
         return true;
     }
     if matches!(key.k, K::F(_)) {
-        return true;
+        return key != Key::plain(K::F(1));
     }
     if key.ctrl {
         if !opts.ctrl_keys || key.shift {

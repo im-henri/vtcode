@@ -170,7 +170,9 @@ fn visual_write_exports_complete_lines_in_the_document_line_format() {
     let mut app = vim_app("one\r\ntwo\r\nthree\r\nfour");
     app.explorer.root = dir.path().to_owned();
     let original = dir.path().join("original.txt");
-    app.editor_mut().unwrap().file_path = Some(original.clone());
+    let editor = app.editor_mut().unwrap();
+    editor.file_path = Some(original.clone());
+    editor.detect_line_ending();
     keys(&mut app, "jlvj:w selected.txt<CR>");
 
     assert_eq!(
@@ -1414,7 +1416,8 @@ fn bufdo_and_windo_run_in_every_buffer_and_window() {
     let root = tempfile::tempdir().unwrap();
     let b = root.path().join("b.txt");
     std::fs::write(&b, "a2\n").unwrap();
-    keys(&mut app, &format!(":e {}<CR>", b.display()));
+    app.explorer.root = root.path().to_owned();
+    keys(&mut app, ":e b.txt<CR>");
     app.wait_for_background(std::time::Duration::from_secs(10), |app| {
         app.editor()
             .is_some_and(|ed| ed.file_path.as_deref() == Some(b.as_path()) && !ed.bg_loading)
@@ -1523,7 +1526,8 @@ fn keyword_completion_also_uses_other_open_buffers() {
     let root = tempfile::tempdir().unwrap();
     let other = root.path().join("other.txt");
     std::fs::write(&other, "elsewhere_word\n").unwrap();
-    keys(&mut app, &format!(":e {}<CR>", other.display()));
+    app.explorer.root = root.path().to_owned();
+    keys(&mut app, ":e other.txt<CR>");
     app.wait_for_background(std::time::Duration::from_secs(10), |app| {
         app.editor()
             .is_some_and(|ed| ed.file_path.as_deref() == Some(other.as_path()) && !ed.bg_loading)
