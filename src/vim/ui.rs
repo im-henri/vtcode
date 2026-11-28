@@ -6,6 +6,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
+use unicode_width::UnicodeWidthStr;
 
 use super::text::Text;
 use super::{Mode, VisualKind};
@@ -228,6 +229,37 @@ pub(crate) fn draw_overlays(f: &mut Frame, app: &mut App) {
             Style::default().fg(app.colors.fg_success).bg(bg),
         )));
         f.render_widget(Paragraph::new(text).style(Style::default().bg(bg)), rect);
+    }
+    if let Some(cmdline) = &app.vim.cmdline
+        && !cmdline.listed_completions.is_empty()
+    {
+        let items = &cmdline.listed_completions;
+        let width = screen.width as usize;
+        let column_width = items.iter().map(|item| item.width()).max().unwrap_or(0) + 2;
+        let columns = (width / column_width).max(1);
+        let available_rows = status.y.saturating_sub(screen.y) as usize;
+        let rows = items.len().div_ceil(columns).min(available_rows);
+        let rect = Rect::new(screen.x, status.y - rows as u16, screen.width, rows as u16);
+        let text: Vec<Line> = items
+            .chunks(columns)
+            .take(rows)
+            .map(|row| {
+                let mut line = String::new();
+                for (index, item) in row.iter().enumerate() {
+                    if index > 0 {
+                        let padding = column_width - row[index - 1].width();
+                        line.extend(std::iter::repeat_n(' ', padding));
+                    }
+                    line.push_str(item);
+                }
+                Line::from(line)
+            })
+            .collect();
+        f.render_widget(Clear, rect);
+        f.render_widget(
+            Paragraph::new(text).style(Style::default().fg(fg).bg(bg)),
+            rect,
+        );
     }
     if let Some(comp) = app.vim.cmdline.as_ref().and_then(|c| c.completion.as_ref()) {
         if comp.items.is_empty() {

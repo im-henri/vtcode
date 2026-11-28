@@ -219,6 +219,19 @@ fn ctrl_g_reports_the_current_line_and_column() {
 }
 
 #[test]
+fn cmdline_ctrl_d_lists_matches_without_replacing_the_prefix() {
+    let mut o = run("one", (0, 0), ":e<C-d>");
+    let cmdline = o.vim.cmdline.as_ref().unwrap();
+    assert_eq!(cmdline.string(), "e");
+    assert!(cmdline.listed_completions.iter().any(|item| item == "edit"));
+    assert!(cmdline.listed_completions.iter().any(|item| item == "echo"));
+    run_keys(&mut o.vim, &mut o.host, "d<Tab>");
+    let cmdline = o.vim.cmdline.as_ref().unwrap();
+    assert_eq!(cmdline.string(), "edit");
+    assert!(cmdline.listed_completions.is_empty());
+}
+
+#[test]
 fn change_word_acts_like_change_end() {
     let o = run("foo bar", (0, 0), "cwxy<Esc>");
     assert_eq!(o.lines, ["xy bar"]);

@@ -15,6 +15,12 @@ pub(crate) struct Completion {
     pub(crate) original: String,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum CompletionAction {
+    Cycle(bool),
+    List,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct CmdLine {
     pub(crate) kind: char,
@@ -29,7 +35,8 @@ pub(crate) struct CmdLine {
     awaiting_literal: bool,
     pub(crate) count: usize,
     pub(crate) completion: Option<Completion>,
-    pending_completion: Option<(u64, usize, bool)>,
+    pub(crate) listed_completions: Vec<String>,
+    pending_completion: Option<(u64, usize, CompletionAction)>,
     /// The match previewed by 'incsearch': (start, end) char offsets.
     pub(crate) preview: Option<(usize, usize)>,
     pub(crate) resume_insert: Option<super::insert::Resume>,
@@ -86,6 +93,7 @@ pub(crate) fn open(
         awaiting_literal: false,
         count: 1,
         completion: None,
+        listed_completions: Vec::new(),
         pending_completion: None,
         preview: None,
         resume_insert: vim.insert_oneshot.take(),
@@ -372,6 +380,7 @@ pub(crate) fn key(vim: &mut VimState, host: &mut dyn Host, key: Key) {
     }
     let is_tab = key.k == K::Tab && !key.ctrl && !key.alt || key.is_ctrl('i');
     let is_backtab = key.k == K::BackTab;
+    c.listed_completions.clear();
     if !is_tab && !is_backtab && !(c.completion.is_some() && (key.is_ctrl('n') || key.is_ctrl('p')))
     {
         c.completion = None;
@@ -440,7 +449,7 @@ pub(crate) fn key(vim: &mut VimState, host: &mut dyn Host, key: Key) {
         | (K::Char('p'), true, false)
         | (K::Char('n'), true, false) => {
             if c.completion.is_some() && key.ctrl {
-                complete(vim, host, key.is_ctrl('n'));
+                complete(vim, host, CompletionAction::Cycle(key.is_ctrl('n')));
                 return;
             }
             let prefix_filter = matches!(key.k, K::Up | K::Down);
@@ -468,6 +477,10 @@ pub(crate) fn key(vim: &mut VimState, host: &mut dyn Host, key: Key) {
             step_preview(vim, host, key.is_ctrl('g'));
             return;
         }
+        (K::Char('d'), true, false) if c.kind == ':' => {
+            complete(vim, host, CompletionAction::List);
+            return;
+        }
         (K::Tab, false, false) | (K::Char('i'), true, false) | (K::BackTab, _, _) => {
             if matches!(c.kind, '/' | '?') {
                 if !is_backtab {
@@ -478,7 +491,7 @@ pub(crate) fn key(vim: &mut VimState, host: &mut dyn Host, key: Key) {
                     return;
                 }
             } else {
-                complete(vim, host, !is_backtab);
+                complete(vim, host, CompletionAction::Cycle(!is_backtab));
                 return;
             }
         }
@@ -726,11 +739,13 @@ fn history(vim: &mut VimState, older: bool, prefix: bool) {
     c.cursor = c.text.len();
 }
 
-fn complete(vim: &mut VimState, host: &mut dyn Host, forward: bool) {
+fn complete(vim: &mut VimState, host: &mut dyn Host, action: CompletionAction) {
     let Some(c) = vim.cmdline.as_mut() else {
         return;
     };
-    if c.completion.is_some() {
+    if c.completion.is_some()
+        && let CompletionAction::Cycle(forward) = action
+    {
         cycle_completion(c, forward);
         return;
     }
@@ -743,9 +758,9 @@ fn complete(vim: &mut VimState, host: &mut dyn Host, forward: bool) {
         return;
     };
     match items {
-        super::paths::Matches::Ready(items) => start_completion(c, start, items, forward),
+        super::paths::Matches::Ready(items) => finish_completion(c, start, items, action),
         super::paths::Matches::Pending(request) => {
-            c.pending_completion = Some((request, start, forward));
+            c.pending_completion = Some((request, start, action));
         }
     }
 }
@@ -754,16 +769,20 @@ pub(crate) fn apply_completion(vim: &mut VimState, id: u64, items: Vec<String>) 
     let Some(c) = vim.cmdline.as_mut() else {
         return false;
     };
-    let Some((_, start, forward)) = c.pending_completion.filter(|(request, ..)| *request == id)
+    let Some((_, start, action)) = c.pending_completion.filter(|(request, ..)| *request == id)
     else {
         return false;
     };
     c.pending_completion = None;
-    start_completion(c, start, items, forward);
+    finish_completion(c, start, items, action);
     true
 }
 
-fn start_completion(c: &mut CmdLine, start: usize, items: Vec<String>, forward: bool) {
+fn finish_completion(c: &mut CmdLine, start: usize, items: Vec<String>, action: CompletionAction) {
+    let CompletionAction::Cycle(forward) = action else {
+        c.listed_completions = items;
+        return;
+    };
     if items.is_empty() {
         return;
     }
