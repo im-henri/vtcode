@@ -408,13 +408,25 @@ def files_and_shell(lesson, key):
         if key == "5.3":
             row = lesson.go("1. Move the cursor to this line.")
             end = next(i for i in range(row,len(tutor)) if "5. Vim will write" in tutor[i-1])
-            lesson.keys("0lv" + str(end-row) + "jl:")
-            lesson.sees("visual Ex range", "'<,'>")
-            lesson.keys("w TEST"+CR)
+            lesson.keys("0lv")
+            if not wait_for(lesson.e, lambda: "VISUAL" in lesson.e.status()):
+                raise RuntimeError("Visual mode did not start")
+            lesson.keys(f"{end - row}jl:")
+            has_range = wait_for(lesson.e, lambda: lesson.e.status().lstrip().startswith(":'<,'>"))
+            lesson.record("visual Ex range", has_range)
+            if not has_range:
+                return
+            lesson.keys("w TEST" + CR)
             p = lesson.root/"TEST"
-            lesson.record("writes whole selected lines", p.read_text(encoding="utf-8").splitlines() if p.exists() else None)
+            lesson.record(
+                "writes whole selected lines",
+                p.read_text(encoding="utf-8").splitlines() if wait_for(lesson.e, p.is_file) else None,
+            )
             lesson.keys(ctrl("g"))
-            lesson.record("original file remains active", "tutor.txt\"" in lesson.e.status())
+            lesson.record(
+                "original file remains active",
+                wait_for(lesson.e, lambda: '"tutor.txt"' in lesson.e.status()),
+            )
         if key == "5.4":
             (lesson.root/"TEST").write_bytes(b"  selected lesson line\ninserted text\n")
             row = lesson.go("1. Place the cursor just above this line.")
@@ -623,7 +635,7 @@ def main():
     parser.add_argument("--vim", type=pathlib.Path, default=installed_vim())
     parser.add_argument("--runtime", type=pathlib.Path, help="Vim runtime directory")
     parser.add_argument("--failures", type=pathlib.Path, help="Save terminal screens for mismatches")
-    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--jobs", type=int, default=2, help="Concurrent terminal sessions")
     parser.add_argument("lessons", nargs="*", metavar="LESSON")
     args = parser.parse_args()
     if args.vim is None or not args.vim.is_file():
