@@ -210,6 +210,15 @@ fn basic_motions_and_deletes() {
 }
 
 #[test]
+fn ctrl_g_reports_the_current_line_and_column() {
+    let o = run("one\ntwo\nthree\n", (1, 1), "<C-g>");
+    assert_eq!(
+        o.vim.message.unwrap().text,
+        "\"test.txt\" line 2 of 3 --66%-- col 2"
+    );
+}
+
+#[test]
 fn change_word_acts_like_change_end() {
     let o = run("foo bar", (0, 0), "cwxy<Esc>");
     assert_eq!(o.lines, ["xy bar"]);

@@ -2941,12 +2941,13 @@ fn file_info(vim: &mut VimState, host: &mut dyn Host) {
     };
     let t = Text::of(&ed.rope, ed.vim_buf.trailing_empty);
     let lines = t.lines();
-    let pct = (ed.cursor_line + 1) * 100 / lines.max(1);
+    let line = ed.cursor_line + 1;
+    let col = ed.cursor_col + 1;
+    let pct = line * 100 / lines.max(1);
     let modified = if ed.modified { " [Modified]" } else { "" };
     let ro = if ed.read_only { " [readonly]" } else { "" };
     vim.set_message(format!(
-        "\"{name}\"{modified}{ro} {lines} line{} --{pct}%--",
-        if lines == 1 { "" } else { "s" }
+        "\"{name}\"{modified}{ro} line {line} of {lines} --{pct}%-- col {col}"
     ));
 }
 
