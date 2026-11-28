@@ -351,7 +351,8 @@ fn ex_commands() {
         o.host.acts,
         vec![Act::Write {
             path: None,
-            force: false
+            force: false,
+            rename: false,
         }]
     );
 }

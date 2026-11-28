@@ -811,7 +811,11 @@ fn run_one(vim: &mut VimState, host: &mut dyn Host, text: &str) -> R<()> {
                             .into(),
                     );
                 }
-                host.act(Act::Write { path, force: bang })?;
+                host.act(Act::Write {
+                    path,
+                    force: bang,
+                    rename: false,
+                })?;
             }
             if quit {
                 host.act(Act::Quit { force: bang })?;
@@ -823,7 +827,11 @@ fn run_one(vim: &mut VimState, host: &mut dyn Host, text: &str) -> R<()> {
             if path.is_none() {
                 return Err("E471: Argument required".into());
             }
-            host.act(Act::Write { path, force: bang })
+            host.act(Act::Write {
+                path,
+                force: bang,
+                rename: true,
+            })
         }
         "wall" => host.act(Act::WriteAll),
         "wqall" | "xall" => host.act(Act::WriteQuitAll),
@@ -1507,6 +1515,7 @@ fn run_one(vim: &mut VimState, host: &mut dyn Host, text: &str) -> R<()> {
                 host.act(Act::Write {
                     path: None,
                     force: bang,
+                    rename: false,
                 })?;
             }
             host.act(Act::BufferNext(arg_trim.parse().unwrap_or(1)))

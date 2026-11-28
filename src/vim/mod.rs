@@ -295,6 +295,7 @@ pub(crate) enum Act {
     Write {
         path: Option<String>,
         force: bool,
+        rename: bool,
     },
     WriteAll,
     Quit {

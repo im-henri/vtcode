@@ -146,6 +146,25 @@ fn write_quit_creates_a_new_named_buffer_and_closes_it() {
 }
 
 #[test]
+fn write_to_another_path_keeps_the_original_file_and_modified_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original.txt");
+    let copy = dir.path().join("copy.txt");
+    std::fs::write(&original, "original\n").unwrap();
+    let mut app = vim_app("original\n");
+    app.explorer.root = dir.path().to_owned();
+    app.editor_mut().unwrap().file_path = Some(original.clone());
+
+    keys(&mut app, "A changed<Esc>:w copy.txt<CR>");
+
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), "original changed\n");
+    assert_eq!(std::fs::read_to_string(&original).unwrap(), "original\n");
+    let ed = app.editor().unwrap();
+    assert_eq!(ed.file_path.as_ref(), Some(&original));
+    assert!(ed.modified);
+}
+
+#[test]
 fn visual_selection_is_mirrored_for_rendering_and_commands() {
     let mut app = vim_app("one two\nthree");
     keys(&mut app, "vl");

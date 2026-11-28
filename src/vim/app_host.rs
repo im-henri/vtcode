@@ -2031,6 +2031,75 @@ pub(crate) fn equalize_groups(app: &mut App) {
     app.split_ratio = 0.5;
 }
 
+/// Write a separate snapshot without changing the buffer's name, saved
+/// checkpoint, or undo history.
+fn write_snapshot(
+    app: &mut App,
+    path: PathBuf,
+    rope: ropey::Rope,
+    force: bool,
+) -> Result<(), String> {
+    let ed = app.editor().ok_or("E32: No file name")?;
+    if let Some(error) = ed.save_content_error() {
+        return Err(format!("E212: Can't open file for writing: {error}"));
+    }
+    if app
+        .pending_save_as
+        .values()
+        .map(|(_, path)| path)
+        .chain(app.pending_file_saves.keys())
+        .chain(app.deferred_file_saves.keys())
+        .any(|pending| App::paths_may_share_entry(pending, &path))
+    {
+        return Err("Wait for the pending save to finish before writing this file".into());
+    }
+    let options = ed.save_options(app.trim_trailing_on_save, true);
+    let mut request = crate::editor::BackgroundSaveRequest {
+        path: path.clone(),
+        rope,
+        encoding: ed.encoding,
+        line_ending: options.line_ending,
+        trim_trailing: options.trim_trailing,
+        insert_final_newline: true,
+        source_document_id: ed.save_identity,
+        source_content_version: ed.content_version,
+        fail_if_exists: !force,
+        expected_disk: None,
+        prepared_options: None,
+    };
+    let mut write = || -> std::io::Result<()> {
+        if crate::remote::workspace::is_view_key(&path) {
+            let remote = app.remote_workspace.as_ref().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotConnected,
+                    "Remote workspace unavailable",
+                )
+            })?;
+            let checkpoint = if force {
+                crate::app_save_conflict::prepare_overwrite(&mut request, Some(remote))?
+            } else {
+                None
+            };
+            remote.save_progress(&request, checkpoint, None, |_, _| {})?;
+        } else {
+            crate::editor::write_background_save(&request)?;
+        }
+        Ok(())
+    };
+    write().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            format!(
+                "E13: File exists (add ! to override): {}",
+                paths::label(app, &path)
+            )
+        } else {
+            format!("E212: Can't open file for writing: {error}")
+        }
+    })?;
+    app.status_message = format!("Wrote {}", paths::label(app, &path));
+    Ok(())
+}
+
 pub(crate) fn act_on(app: &mut App, act: Act) -> Result<(), String> {
     match act {
         Act::Command(id) => command(app, &id),
@@ -2042,7 +2111,11 @@ pub(crate) fn act_on(app: &mut App, act: Act) -> Result<(), String> {
             resize_group(app, width, delta, absolute);
             Ok(())
         }
-        Act::Write { path, force } => {
+        Act::Write {
+            path,
+            force,
+            rename,
+        } => {
             let Some(ed) = app.editor() else {
                 return Err("E32: No file name".into());
             };
@@ -2056,6 +2129,12 @@ pub(crate) fn act_on(app: &mut App, act: Act) -> Result<(), String> {
                 None if current.is_none() => intended,
                 None => None,
             };
+            if !rename
+                && let (Some(target), Some(current)) = (&target, &current)
+                && !App::same_open_path(current, target)
+            {
+                return write_snapshot(app, target.clone(), ed.rope.clone(), force);
+            }
             // A new file ends with a line break, as Vim writes it
             // ('fixendofline'); the buffer looks the same.
             let creates = match (&target, &current) {
@@ -2189,28 +2268,17 @@ pub(crate) fn act_on(app: &mut App, act: Act) -> Result<(), String> {
                     .clone()
                     .filter(|path| !crate::remote::workspace::is_view_key(path))
                 {
-                    if let Some(error) = ed.save_content_error() {
-                        return Err(format!("E212: Can't open file for writing: {error}"));
-                    }
-                    let options = ed.save_options(app.trim_trailing_on_save, true);
-                    let request = crate::editor::BackgroundSaveRequest {
-                        path,
-                        rope: ed.rope.clone(),
-                        encoding: ed.encoding,
-                        line_ending: options.line_ending,
-                        trim_trailing: options.trim_trailing,
-                        insert_final_newline: true,
-                        source_document_id: ed.save_identity,
-                        source_content_version: ed.content_version,
-                        fail_if_exists: !force,
-                        expected_disk: None,
-                        prepared_options: None,
-                    };
-                    crate::editor::write_background_save(&request)
-                        .map_err(|error| format!("E212: Can't open file for writing: {error}"))?;
+                    write_snapshot(app, path, ed.rope.clone(), force)?;
                     return act_on(app, Act::Quit { force: true });
                 }
-                act_on(app, Act::Write { path: None, force })?;
+                act_on(
+                    app,
+                    Act::Write {
+                        path: None,
+                        force,
+                        rename: false,
+                    },
+                )?;
                 return Ok(());
             }
             let last = app.tabs.len() <= 1
