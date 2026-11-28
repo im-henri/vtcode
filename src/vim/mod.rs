@@ -83,7 +83,7 @@ pub(crate) struct BufState {
     /// Position in `changes` for `g;`/`g,` (len = past the newest).
     pub(crate) change_idx: usize,
     /// `U`: the line and its text before the latest run of changes on it.
-    pub(crate) line_undo: Option<(usize, String)>,
+    pub(crate) line_undo: Option<(Pos, String)>,
     /// Lines still to visit for `:global` and `:normal` with a range.
     pub(crate) global_lines: Vec<usize>,
     /// Incremented whenever line shifts are applied.

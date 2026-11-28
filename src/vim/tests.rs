@@ -260,6 +260,15 @@ fn undo_reverts_a_whole_insert_session() {
 }
 
 #[test]
+fn line_undo_restores_all_single_line_edits_and_is_undoable() {
+    check("aabb\nother", (0, 1), "xxjU", "aabb\nother", (0, 1));
+    let o = run("aabb\nother", (0, 1), "xxUu<C-r>");
+    assert_eq!(o.lines, ["aabb", "other"]);
+    let o = run("one\ntwo", (1, 1), "iXYZ<Esc>U");
+    assert_eq!(o.lines, ["one", "two"]);
+}
+
+#[test]
 fn visual_modes_and_operators() {
     check("foo bar baz", (0, 4), "vey", "foo bar baz", (0, 4));
     check("foo bar baz", (0, 4), "ved", "foo  baz", (0, 4));

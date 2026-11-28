@@ -1370,20 +1370,32 @@ pub(crate) fn simple(
             let Some(ed) = host.ed() else {
                 return;
             };
-            let Some((line, text)) = ed.vim_buf.line_undo.clone() else {
+            if ed.read_only {
+                return;
+            }
+            let Some((saved, text)) = ed.vim_buf.line_undo.clone() else {
+                vim.beep();
                 return;
             };
+            let line = saved.line;
             let t = Text::of(&ed.rope, ed.vim_buf.trailing_empty);
             if line > t.last_line() {
                 return;
             }
             let current = t.line_string(line);
+            let col = if ed.cursor_line == line {
+                ed.cursor_col
+            } else {
+                0
+            };
             let (s, e) = (t.line_start(line), t.line_end(line));
             let mut tx = Tx::default();
             tx.edit(ed, s, e, &text);
             tx.finish(ed);
-            ed.vim_buf.line_undo = Some((line, current));
-            set_cursor(ed, Pos::new(line, 0));
+            ed.vim_buf.line_undo = Some((Pos::new(line, col), current));
+            let t = Text::of(&ed.rope, ed.vim_buf.trailing_empty);
+            set_cursor(ed, t.clamp_normal(saved));
+            update_curswant(vim, ed);
         }
         Simple::Repeat => repeat(vim, host, if has_count { Some(count) } else { None }),
         Simple::SetMark(c) => {

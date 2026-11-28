@@ -1047,6 +1047,23 @@ fn finish_session(vim: &mut VimState, host: &mut dyn Host, move_left: bool, fina
         super::update_trailing(ed, had_eol);
     }
     let ins = diff(&s, ed);
+    // Native typing and completion can edit outside Tx. The insertion
+    // session retains the original rope and starting position.
+    if ins.removed > 0 || !ins.text.is_empty() {
+        let start = s.start_idx.saturating_add_signed(ins.offset);
+        let line = s.start_rope.char_to_line(start);
+        if line == s.start_rope.char_to_line(start + ins.removed) && !ins.text.contains('\n') {
+            let origin = Text::new(&s.start_rope).pos(s.start_idx);
+            let pos = if origin.line == line {
+                origin
+            } else {
+                Pos::new(line, 0)
+            };
+            super::exec::save_undo_line(&mut ed.vim_buf, &s.start_rope, pos);
+        } else {
+            ed.vim_buf.line_undo = None;
+        }
+    }
     let replace = vim.mode == Mode::Replace;
     // Counts: repeat the inserted text (and for o/O the new line).
     if final_part && s.count > 1 && !ins.text.is_empty() {

@@ -8,6 +8,17 @@ use super::text::{Pos, Text};
 use super::{Act, BlockArea, Host, Jump, LastVisual, Mode, VimState, VisualKind, textobj};
 use crate::editor::Editor;
 
+/// Keep the original text and cursor column across repeated edits to one line.
+pub(crate) fn save_undo_line(buf: &mut super::BufState, rope: &ropey::Rope, pos: Pos) {
+    if buf
+        .line_undo
+        .as_ref()
+        .is_none_or(|(saved, _)| saved.line != pos.line)
+    {
+        buf.line_undo = Some((pos, Text::new(rope).line_string(pos.line)));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Editing transaction: one undo step per Vim command.
 
@@ -62,6 +73,19 @@ impl Tx {
         }
         let sl = ed.rope.char_to_line(start);
         let el = ed.rope.char_to_line(end);
+        if sl == el && !text.contains(['\n', '\r']) {
+            let pos = Pos::new(
+                sl,
+                if ed.cursor_line == sl {
+                    ed.cursor_col
+                } else {
+                    0
+                },
+            );
+            save_undo_line(&mut ed.vim_buf, &ed.rope, pos);
+        } else {
+            ed.vim_buf.line_undo = None;
+        }
         let at_line_start = start == ed.rope.line_to_char(sl);
         let ends_at_line_start = end == ed.rope.line_to_char(el);
         if !self.saved {
