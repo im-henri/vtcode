@@ -12,6 +12,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     app::{ActivePane, App, SidebarView},
+    app_extension_catalog::InstallState,
     extensions::{ExtensionRecordView, ExtensionState},
     text_input::TextInputId,
     ui_widgets::InputField,
@@ -32,6 +33,8 @@ pub(crate) enum Action {
     InstallListing(usize),
     /// Choose which release of a marketplace listing to install.
     ChooseVersion(usize),
+    /// Show the last install failure for an installed or marketplace card.
+    InstallDetails(usize),
     /// Update an installed extension (by view index) to its newest release.
     Update(usize),
     /// Uninstall an editor-installed extension (by view index); asks to confirm first.
@@ -870,7 +873,16 @@ fn draw_card(
             Rect::new(text_x + text_width - version_w, card.y, version_w, 1),
         );
     }
-    if card.height >= 2 {
+    if card.height >= 2
+        && !draw_install_failure(
+            f,
+            app,
+            Rect::new(text_x, card.y + 1, text_width, 1),
+            index,
+            &ext.repository,
+            style,
+        )
+    {
         let description = if ext.description.is_empty() {
             "No description provided"
         } else {
@@ -904,7 +916,10 @@ fn draw_card(
         };
         let armed = app.ext_info.remove_armed.as_deref() == Some(ext.id.as_str());
         // Always offered: the section header already tells enabled, disabled and failed apart.
-        let uninstall = ext.removable;
+        let progress = app
+            .extension_install_state(&ext.repository)
+            .and_then(|state| state.progress(true));
+        let uninstall = ext.removable && progress.is_none();
         let state = if uninstall {
             if armed { " Confirm? " } else { " Uninstall " }.to_string()
         } else {
@@ -912,9 +927,8 @@ fn draw_card(
         };
         let state_w = (state.width() as u16).min(text_width);
         let mut publisher_w = text_width.saturating_sub(state_w + 2);
-        let installing = app.extension_installing(&ext.repository);
-        let label = if installing {
-            Some(" Updating… ".to_string())
+        let label = if let Some(progress) = progress {
+            Some(format!(" {progress} "))
         } else {
             app.extension_update(ext)
                 .map(|update| format!(" ↑ {} ", clean(&update.name)))
@@ -928,7 +942,7 @@ fn draw_card(
                     width,
                     1,
                 );
-                if installing {
+                if progress.is_some() {
                     f.render_widget(Paragraph::new(label).style(style.fg(secondary)), rect);
                 } else {
                     button(f, app, rect, &label, Action::Update(index), true);
@@ -1050,7 +1064,16 @@ fn draw_listing(
         Paragraph::new(clip(&listing.name, text_width)).style(style.add_modifier(Modifier::BOLD)),
         Rect::new(text_x, card.y, text_width, 1),
     );
-    if card.height >= 2 {
+    if card.height >= 2
+        && !draw_install_failure(
+            f,
+            app,
+            Rect::new(text_x, card.y + 1, text_width, 1),
+            key,
+            &listing.repository,
+            style,
+        )
+    {
         let description = if listing.description.is_empty() {
             &listing.repository
         } else {
@@ -1064,8 +1087,8 @@ fn draw_listing(
     }
     if card.height >= 3 {
         let mut right = text_x + text_width;
-        if app.extension_installing(&listing.repository) {
-            let label = "Installing…";
+        let install = app.extension_install_state(&listing.repository);
+        if let Some(label) = install.and_then(|state| state.progress(false)) {
             let width = (label.width() as u16).min(text_width);
             right -= width;
             f.render_widget(
@@ -1073,6 +1096,11 @@ fn draw_listing(
                 Rect::new(right, card.y + 2, width, 1),
             );
         } else if text_width >= 14 {
+            let label = if matches!(install, Some(InstallState::Failed(_))) {
+                " Retry "
+            } else {
+                " Install "
+            };
             right -= 3;
             button(
                 f,
@@ -1087,7 +1115,7 @@ fn draw_listing(
                 f,
                 app,
                 Rect::new(right, card.y + 2, 9, 1),
-                " Install ",
+                label,
                 Action::InstallListing(index),
                 true,
             );
@@ -1115,6 +1143,29 @@ fn draw_listing(
         );
     }
     app.ext_sidebar.rows.push((key, card));
+}
+
+fn draw_install_failure(
+    f: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    key: usize,
+    repository: &str,
+    style: Style,
+) -> bool {
+    let Some(InstallState::Failed(error)) = app.extension_install_state(repository) else {
+        return false;
+    };
+    let text = clip(&format!("Install failed · {error}"), area.width);
+    let bg = style.bg.unwrap_or(app.colors.bg_sidebar);
+    f.render_widget(
+        Paragraph::new(text).style(style.fg(app.colors.ui.list_error_color(bg))),
+        area,
+    );
+    app.ext_sidebar
+        .actions
+        .push((Action::InstallDetails(key), area));
+    true
 }
 
 fn install_listing(app: &mut App, index: usize, choose: bool) {
@@ -1147,6 +1198,22 @@ pub(crate) fn handle_click(app: &mut App, col: u16, row: u16) {
             }
             Action::InstallListing(index) => install_listing(app, index, false),
             Action::ChooseVersion(index) => install_listing(app, index, true),
+            Action::InstallDetails(index) => {
+                let repository = if index >= LISTING {
+                    app.marketplace_listings()
+                        .into_iter()
+                        .nth(index - LISTING)
+                        .map(|listing| listing.repository)
+                } else {
+                    app.extension_views()
+                        .into_iter()
+                        .nth(index)
+                        .map(|extension| extension.repository)
+                };
+                if let Some(repository) = repository {
+                    app.show_extension_install_error(&repository);
+                }
+            }
             Action::Update(index) => {
                 if let Some(view) = app.extension_views().get(index) {
                     app.install_latest_extension(&view.repository);
@@ -1339,6 +1406,7 @@ pub(crate) fn draw_tooltip(f: &mut Frame, app: &App) {
         Action::Refresh => "Rescan installed extensions and check marketplaces for updates",
         Action::InstallListing(_) => "Install the latest release",
         Action::ChooseVersion(_) => "Install another version…",
+        Action::InstallDetails(_) => "Show installation error details",
         Action::Update(_) => "Update to the latest release",
         Action::UpdateAll => "Update all extensions",
         Action::Uninstall(_) => "Uninstall and delete from disk (Delete)",

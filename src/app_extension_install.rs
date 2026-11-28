@@ -206,8 +206,9 @@ impl App {
         }) else {
             return;
         };
-        if self.extension_manager.has_unsaved_documents() {
-            self.palette.theme_install_error = Some("Save or close modified extension documents before installing or updating extensions.".into());
+        let key = source.repository_key();
+        if let Err(error) = self.begin_extension_package_install(&key) {
+            self.palette.theme_install_error = Some(error);
             return;
         }
         self.palette.theme_install_running = true;
@@ -218,28 +219,34 @@ impl App {
         let request = self.palette.extension_install_request;
         let root = crate::portable::data_dir().join("extensions");
         let sender = self.background.sender.clone();
+        let job_key = key.clone();
+        let activity = self.background.activity.start("Installing extension", None);
         if self
             .background
             .maintenance_sender()
             .send(Box::new(move || {
+                let _activity = activity.running();
                 let result = crate::extension_install::install_version(&source, &version, &root);
                 let _ = sender.send(crate::background::BackgroundResult::ExtensionInstalled {
                     request,
+                    key: job_key,
                     result,
                 });
             }))
             .is_err()
         {
-            self.palette.theme_install_running = false;
-            self.palette.extension_installing = false;
-            self.palette.theme_install_error =
-                Some("Extension installer worker is unavailable.".into());
+            self.finish_extension_install(
+                request,
+                key,
+                Err("Extension installer worker is unavailable.".into()),
+            );
         }
     }
 
     pub(crate) fn finish_extension_install(
         &mut self,
         request: u64,
+        key: String,
         result: Result<Vec<crate::extension_install::InstalledExtension>, String>,
     ) {
         self.palette.theme_install_running = false;
@@ -247,28 +254,18 @@ impl App {
         let current = request == self.palette.extension_install_request
             && self.palette.active
             && self.palette.install_extension_mode;
-        match result {
-            Ok(installed) => {
-                let names = installed
-                    .iter()
-                    .map(|extension| format!("{} {}", extension.name, extension.version))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                if current {
+        if current {
+            match &result {
+                Ok(_) => {
                     self.palette.theme_install_error = None;
                     self.close_palette();
                 }
-                self.request_extension_scan();
-                self.notify(format!("Installed {names}. Loading extensions…"));
-            }
-            Err(error) => {
-                if current {
-                    self.palette.theme_install_error = Some(error);
-                } else {
-                    self.notify_error(format!("Extension installation failed: {error}"));
+                Err(error) => {
+                    self.palette.theme_install_error = Some(error.clone());
                 }
             }
         }
+        self.finish_extension_package_install(key, result);
     }
 }
 
@@ -475,6 +472,7 @@ mod tests {
         );
         app.finish_extension_install(
             app.palette.extension_install_request,
+            "vtcode/example".into(),
             Err("Tag changed; refresh the list".into()),
         );
         assert!(app.palette.extension_versions.is_some());
@@ -580,6 +578,7 @@ mod tests {
         assert!(app.palette.theme_install_error.is_some());
         app.finish_extension_install(
             app.palette.extension_install_request,
+            "vtcode/example".into(),
             Err("Git unavailable".into()),
         );
         assert_eq!(app.palette.query, "file:///tmp/repo");

@@ -1,6 +1,7 @@
 //! An extension's documentation and management page, beside the installed list.
 use crate::{
     app::{ActivePane, App, Tab, TabKind},
+    app_extension_catalog::InstallState,
     extensions::{ExtensionRecordView, ExtensionState},
     ui_extensions::{clean, clip, publisher, status},
     ui_markdown::EmbeddedMarkdown,
@@ -34,6 +35,7 @@ const SECTIONS: [(Section, &str); 3] = [
 enum Action {
     /// Install the newest release over this one.
     Update,
+    InstallDetails,
     Toggle,
     Reload,
     Versions,
@@ -159,6 +161,7 @@ fn run_action(app: &mut App, action: Action) {
             app.clamp_extensions_selection();
         }
         Action::Update => app.install_latest_extension(&ext.repository),
+        Action::InstallDetails => app.show_extension_install_error(&ext.repository),
         Action::Versions => {
             app.open_extension_install_prompt();
             app.palette.query = ext.repository.clone();
@@ -465,9 +468,19 @@ pub(crate) fn draw_extension_info(f: &mut Frame, app: &mut App, area: Rect) {
             Rect::new(title_x, top + 1, title_w, 1),
         );
     }
+    let install = app.extension_install_state(&ext.repository);
+    let progress = install.and_then(|state| state.progress(true));
+    let failure = matches!(install, Some(InstallState::Failed(_)));
     if top + 2 < inner.bottom() {
+        let (description, description_style) = match install {
+            Some(InstallState::Failed(error)) => (
+                format!("Install failed · {error}"),
+                style.fg(app.colors.ui.error_text_color(bg)),
+            ),
+            _ => (progress.unwrap_or(&ext.description).to_owned(), style),
+        };
         f.render_widget(
-            Paragraph::new(clip(&ext.description, title_w)).style(style),
+            Paragraph::new(clip(&description, title_w)).style(description_style),
             Rect::new(title_x, top + 2, title_w, 1),
         );
     }
@@ -480,14 +493,14 @@ pub(crate) fn draw_extension_info(f: &mut Frame, app: &mut App, area: Rect) {
         ExtensionState::Unloaded => "Enable",
     };
     let remove_armed = app.ext_info.remove_armed.as_deref() == Some(ext.id.as_str());
-    let update = if app.extension_installing(&ext.repository) {
-        Some("Updating…".to_string())
-    } else {
-        app.extension_update(&ext)
-            .map(|update| format!("Update to {}", update.name))
-    };
+    let update = progress
+        .is_none()
+        .then(|| app.extension_update(&ext))
+        .flatten()
+        .map(|update| format!("Update to {}", update.name));
     let labels = [
         (Action::Update, update.as_deref().unwrap_or_default()),
+        (Action::InstallDetails, "Install Error Details"),
         (Action::Toggle, toggle),
         (Action::Reload, "Reload"),
         (Action::Versions, "Versions"),
@@ -504,8 +517,9 @@ pub(crate) fn draw_extension_info(f: &mut Frame, app: &mut App, area: Rect) {
     ];
     for (action, label) in labels {
         if matches!(action, Action::Versions | Action::Repository) && repository_url(&ext).is_none()
-            || action == Action::Remove && !ext.removable
+            || action == Action::Remove && (!ext.removable || progress.is_some())
             || action == Action::Update && update.is_none()
+            || action == Action::InstallDetails && !failure
         {
             continue;
         }

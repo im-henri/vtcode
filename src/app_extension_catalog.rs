@@ -2,10 +2,35 @@
 use crate::app::App;
 use crate::extension_catalog::{Catalog, Refresh};
 use crate::extension_install::{ExtensionSource, InstalledExtension};
+use rustc_hash::FxHashMap;
 use std::time::Duration;
 
 /// A startup check waits this long so it never competes with opening the window.
 const STARTUP_DELAY: Duration = Duration::from_secs(30);
+const INSTALL_BLOCKED: &str = "Save or close modified extension documents and wait for extension activity to finish, then retry.";
+
+pub(crate) enum InstallState {
+    Installing,
+    Loading {
+        generation: u64,
+        packages: Vec<InstalledExtension>,
+    },
+    Failed(String),
+}
+
+impl InstallState {
+    pub(crate) fn progress(&self, update: bool) -> Option<&'static str> {
+        match self {
+            Self::Installing => Some(if update {
+                "Updating…"
+            } else {
+                "Installing…"
+            }),
+            Self::Loading { .. } => Some("Loading…"),
+            Self::Failed(_) => None,
+        }
+    }
+}
 
 /// Sidebar state for marketplaces and updates.
 #[derive(Default)]
@@ -18,8 +43,8 @@ pub(crate) struct CatalogState {
     pub refreshing: bool,
     /// The launch check (cache now, network later) has been queued.
     started: bool,
-    /// Repository keys with a one-click install or update in progress.
-    pub installing: Vec<String>,
+    /// Install activity and the last failure for each repository.
+    pub installs: FxHashMap<String, InstallState>,
 }
 
 impl App {
@@ -163,9 +188,56 @@ impl App {
             .cloned()
     }
 
-    pub(crate) fn extension_installing(&self, repository: &str) -> bool {
-        crate::extension_catalog::repository_key(repository)
-            .is_some_and(|key| self.ext_catalog.installing.contains(&key))
+    pub(crate) fn extension_install_state(&self, repository: &str) -> Option<&InstallState> {
+        self.ext_catalog
+            .installs
+            .get(&crate::extension_catalog::repository_key(repository)?)
+    }
+
+    pub(crate) fn begin_extension_package_install(&mut self, key: &str) -> Result<(), String> {
+        if self
+            .ext_catalog
+            .installs
+            .get(key)
+            .and_then(|state| state.progress(false))
+            .is_some()
+        {
+            return Err("This extension is already being installed or loaded.".into());
+        }
+        if self.extension_manager.has_unsaved_documents() {
+            return Err(INSTALL_BLOCKED.into());
+        }
+        if matches!(
+            self.ext_catalog
+                .installs
+                .insert(key.into(), InstallState::Installing),
+            Some(InstallState::Failed(_))
+        ) {
+            self.side_notice.remove("extension-install");
+        }
+        Ok(())
+    }
+
+    fn fail_extension_package_install(&mut self, key: String, error: String) {
+        self.notify_error(format!("Extension installation failed for {key}. {error}"));
+        self.ext_catalog
+            .installs
+            .insert(key, InstallState::Failed(error));
+    }
+
+    pub(crate) fn show_extension_install_error(&mut self, repository: &str) {
+        let Some(InstallState::Failed(error)) = self.extension_install_state(repository) else {
+            return;
+        };
+        self.side_notice.show_details(
+            "extension-install",
+            crate::ui_side_notice::Notice {
+                title: "Extension installation",
+                message: crate::ui_extensions::clean(error),
+                level: crate::app::NotifyLevel::Error,
+                actions: &[],
+            },
+        );
     }
 
     /// Install (or update to) the newest stable release, without a picker.
@@ -175,26 +247,33 @@ impl App {
             return;
         };
         let key = source.repository_key();
-        if self.ext_catalog.installing.contains(&key) {
+        if self
+            .ext_catalog
+            .installs
+            .get(&key)
+            .and_then(|state| state.progress(false))
+            .is_some()
+        {
             return;
         }
-        if self.extension_manager.has_unsaved_documents() {
-            self.notify_error(
-                "Save or close modified extension documents before installing or updating extensions.",
-            );
+        if let Err(error) = self.begin_extension_package_install(&key) {
+            self.fail_extension_package_install(key, error);
             return;
         }
-        self.ext_catalog.installing.push(key.clone());
         let root = crate::portable::data_dir().join("extensions");
         let sender = self.background.sender.clone();
+        let activity = self.background.activity.start("Installing extension", None);
         let job_key = key.clone();
         if self
             .background
             .maintenance_sender()
             .send(Box::new(move || {
-                let result =
-                    crate::extension_catalog::latest_release(&source).and_then(|version| {
+                let _activity = activity.running();
+                let result = crate::extension_catalog::latest_release(&source)
+                    .map_err(|error| format!("Could not check the latest release. {error}"))
+                    .and_then(|version| {
                         crate::extension_install::install_version(&source, &version, &root)
+                            .map_err(|error| format!("Could not install {}. {error}", version.name))
                     });
                 let _ = sender.send(
                     crate::background::BackgroundResult::ExtensionQuickInstalled {
@@ -205,29 +284,78 @@ impl App {
             }))
             .is_err()
         {
-            self.ext_catalog.installing.retain(|item| item != &key);
-            self.notify_error("Extension installer worker is unavailable.");
+            self.fail_extension_package_install(
+                key,
+                "Extension installer worker is unavailable.".into(),
+            );
         }
     }
 
-    pub(crate) fn finish_extension_quick_install(
+    pub(crate) fn finish_extension_package_install(
         &mut self,
         key: String,
         result: Result<Vec<InstalledExtension>, String>,
     ) {
-        self.ext_catalog.installing.retain(|item| item != &key);
         match result {
-            Ok(installed) => {
-                let names = installed
-                    .iter()
-                    .map(|extension| format!("{} {}", extension.name, extension.version))
-                    .collect::<Vec<_>>()
-                    .join(", ");
+            Ok(packages) => {
                 self.request_extension_scan();
-                self.notify(format!("Installed {names}. Loading extensions…"));
+                if self.bg_extension_scan_running {
+                    self.ext_catalog.installs.insert(
+                        key,
+                        InstallState::Loading {
+                            generation: self.extension_scan_generation,
+                            packages,
+                        },
+                    );
+                } else {
+                    self.fail_extension_package_install(key, "Package saved to disk. VTCode could not start a scan. Refresh Extensions to load it.".into());
+                }
             }
-            Err(error) => self.notify_error(format!("Extension installation failed: {error}")),
+            Err(error) => self.fail_extension_package_install(key, error),
         }
+    }
+
+    /// Only a discovery snapshot requested after the package was written can
+    /// confirm it. Older scans may legitimately still show the old version.
+    pub(crate) fn finish_extension_install_scan(&mut self, generation: u64) -> bool {
+        let ready: Vec<_> = self.ext_catalog.installs.iter().filter_map(|(key, state)| {
+            matches!(state, InstallState::Loading { generation: requested, .. } if *requested <= generation)
+                .then(|| key.clone())
+        }).collect();
+        for key in &ready {
+            let Some(InstallState::Loading { packages, .. }) =
+                self.ext_catalog.installs.remove(key)
+            else {
+                continue;
+            };
+            for package in packages {
+                let record = self.extension_manager.records.iter().find(|record| {
+                    record.manifest.id == package.id
+                        && record.manifest.version == package.version
+                        && self.extension_manager.is_managed(record)
+                        && crate::extension_catalog::repository_key(&record.manifest.repository)
+                            .as_ref()
+                            == Some(key)
+                });
+                if let Some(record) = record {
+                    let label = format!("{} {}", package.name, package.version);
+                    if record.state == crate::extensions::ExtensionState::Error {
+                        let error = record
+                            .last_error
+                            .as_deref()
+                            .unwrap_or("See the extension’s Errors entry.");
+                        self.notify_error(format!(
+                            "Installed {label}, but activation failed. {error}"
+                        ));
+                    } else {
+                        self.notify(format!("Installed {label}."));
+                    }
+                } else {
+                    self.fail_extension_package_install(key.clone(), format!("{} {} was saved to disk but did not appear in Extensions. Refresh to rescan and check for another copy with the same extension ID.", package.name, package.version));
+                }
+            }
+        }
+        !ready.is_empty()
     }
 
     /// Uninstall an editor-installed extension. The first call only arms it
@@ -238,6 +366,14 @@ impl App {
             return;
         };
         let view = &views[index];
+        if self
+            .extension_install_state(&view.repository)
+            .and_then(|state| state.progress(false))
+            .is_some()
+        {
+            self.notify_warn("Wait for the extension installation to finish before uninstalling.");
+            return;
+        }
         let Some(directory) = view.directory.as_ref().filter(|_| view.removable) else {
             self.notify_error(format!(
                 "{} is not inside an extensions folder, so it cannot be uninstalled.",

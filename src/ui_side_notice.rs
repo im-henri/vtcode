@@ -26,6 +26,7 @@ struct Entry {
     id: &'static str,
     notice: Notice,
     dismissed: bool,
+    wrap_message: bool,
 }
 
 /// One exceptional notice at a time. Updating the same producer's notice keeps
@@ -56,6 +57,7 @@ impl State {
             id,
             notice,
             dismissed,
+            wrap_message: false,
         });
         self.invalidate_layout();
         self.area = occupied;
@@ -64,6 +66,11 @@ impl State {
     pub(crate) fn show(&mut self, id: &'static str, notice: Notice) {
         self.publish(id, notice);
         self.entry.as_mut().unwrap().dismissed = false;
+    }
+
+    pub(crate) fn show_details(&mut self, id: &'static str, notice: Notice) {
+        self.show(id, notice);
+        self.entry.as_mut().unwrap().wrap_message = true;
     }
 
     pub(crate) fn dismiss(&mut self, id: &'static str) {
@@ -127,13 +134,25 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     if screen.width < 16 || bottom.saturating_sub(screen.y) < 6 {
         return;
     }
-    let area = Rect::new(
-        screen.x + 1,
-        bottom - 5,
-        screen.width.saturating_sub(2).min(52),
-        5,
-    );
-    let notice = &app.side_notice.entry.as_ref().unwrap().notice;
+    let entry = app.side_notice.entry.as_ref().unwrap();
+    let notice = &entry.notice;
+    let width = screen
+        .width
+        .saturating_sub(2)
+        .min(if entry.wrap_message { 72 } else { 52 });
+    let message_width = width.saturating_sub(4);
+    let mut message = if entry.wrap_message {
+        App::wrap_setting_text_for_width(&notice.message, message_width as usize)
+    } else {
+        vec![crate::ui_pickers::truncate_to_width(
+            &notice.message,
+            message_width as usize,
+        )]
+    };
+    message.truncate(bottom.saturating_sub(screen.y + 4).min(10) as usize);
+    let rows = message.len().max(1) as u16;
+    let height = rows + 4;
+    let area = Rect::new(screen.x + 1, bottom - height, width, height);
     let bg = app.colors.ui.bg_notification;
     let fg = app
         .colors
@@ -182,12 +201,8 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         close,
     );
     frame.render_widget(
-        Paragraph::new(crate::ui_pickers::truncate_to_width(
-            &notice.message,
-            inner.width.saturating_sub(2) as usize,
-        ))
-        .style(style.fg(dim)),
-        Rect::new(inner.x + 2, inner.y + 1, inner.width.saturating_sub(2), 1),
+        Paragraph::new(message.join("\n")).style(style.fg(dim)),
+        Rect::new(inner.x + 2, inner.y + 1, message_width, rows),
     );
     let link = app
         .colors
@@ -199,7 +214,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         if x.saturating_add(width) > inner.right() {
             break;
         }
-        let hit = Rect::new(x, inner.y + 2, width, 1);
+        let hit = Rect::new(x, inner.y + 1 + rows, width, 1);
         frame.render_widget(
             Paragraph::new(action.label).style(style.fg(link).bg(if hit.contains(point) {
                 hover

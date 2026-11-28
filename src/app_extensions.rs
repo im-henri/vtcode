@@ -149,6 +149,7 @@ impl App {
         discovered: Vec<crate::extension_manifest::DiscoveredExtension>,
         notices: Vec<String>,
     ) -> bool {
+        let generation = self.extension_scan_generation;
         // Applying discovery can reorder records or replace runtimes. Wait for
         // worker-owned Wasmtime stores to return, then rescan current state.
         if self.extension_manager.has_busy_runtimes() {
@@ -156,11 +157,12 @@ impl App {
             return false;
         }
         if notices.is_empty() && !self.extension_manager.discovery_requires_sync(&discovered) {
+            let install_changed = self.finish_extension_install_scan(generation);
             if self.bg_extension_scan_pending {
                 self.bg_extension_scan_pending = false;
                 self.request_extension_scan();
             }
-            return false;
+            return install_changed;
         }
         let selected_id = self
             .extension_manager
@@ -168,6 +170,7 @@ impl App {
             .get(self.extensions_selected)
             .map(|record| record.manifest.id.clone());
         let notices = self.extension_manager.sync_discovered(discovered, notices);
+        self.finish_extension_install_scan(generation);
         if let Some(index) = self
             .extension_manager
             .records
@@ -202,16 +205,23 @@ impl App {
                 .background
                 .extension_sender()
                 .send(Box::new(move || drop(manager)));
+            self.bg_extension_scan_pending |= self.ext_catalog.installs.values().any(|state| {
+                matches!(
+                    state,
+                    crate::app_extension_catalog::InstallState::Loading { .. }
+                )
+            });
             self.resume_pending_extension_scan();
             return false;
         }
         let changed = !manager.records.is_empty() || !notices.is_empty();
         self.extension_manager = *manager;
+        let install_changed = self.finish_extension_install_scan(generation);
         if changed {
             self.finish_extension_discovery(notices)
         } else {
             self.resume_pending_extension_scan();
-            false
+            install_changed
         }
     }
 

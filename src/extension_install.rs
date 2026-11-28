@@ -191,9 +191,17 @@ fn install_with_download(
         .create(true)
         .truncate(false)
         .open(root.join(".install-lock"))
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| format!("Cannot open the extension installation lock: {error}"))?;
     let _lock = vtcode::file_source::ExclusiveFileLock::try_acquire(lock_file).map_err(
-        |_| "Another extension installation is running. Wait for it to finish, then retry.",
+        |error| match error {
+            std::fs::TryLockError::WouldBlock => {
+                "Another extension installation is running. Wait for it to finish, then retry."
+                    .into()
+            }
+            std::fs::TryLockError::Error(error) => {
+                format!("Cannot lock the extensions folder: {error}")
+            }
+        },
     )?;
     let staging = tempfile::Builder::new()
         .prefix(".install-")

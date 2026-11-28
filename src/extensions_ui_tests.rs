@@ -1,5 +1,6 @@
 use crate::{
     app::{ActivePane, App, TabKind},
+    app_extension_catalog::InstallState,
     extensions::ExtensionState,
     ui_extensions::{self, Action},
 };
@@ -687,9 +688,10 @@ fn marketplace_listings_offer_install_with_a_version_menu_and_updates() {
     assert!(text(&terminal).contains("Enter Install"));
 
     // An install in progress replaces the buttons.
-    app.ext_catalog
-        .installing
-        .push("im-henri/vtcode-ext-hex-editor".into());
+    app.ext_catalog.installs.insert(
+        "im-henri/vtcode-ext-hex-editor".into(),
+        InstallState::Installing,
+    );
     sidebar(&mut app, &mut terminal);
     assert!(text(&terminal).contains("Installing…"));
     assert!(
@@ -721,6 +723,77 @@ fn marketplace_listings_offer_install_with_a_version_menu_and_updates() {
         "{screen}"
     );
     assert!(!screen.contains("↑ v") && !screen.contains(" ↑2 "));
+}
+
+#[test]
+fn marketplace_keeps_install_feedback_visible_through_failure_retry_and_discovery() {
+    let (root, mut app) = marketplace_fixture();
+    let listing = app.marketplace_listings().remove(0);
+    let key = listing.key();
+    let mut terminal = Terminal::new(TestBackend::new(44, 29)).unwrap();
+    app.begin_extension_package_install(&key).unwrap();
+    app.finish_extension_package_install(key.clone(), Err("GitHub returned HTTP 403".into()));
+    sidebar(&mut app, &mut terminal);
+    assert!(text(&terminal).contains("Install failed"));
+    assert!(text(&terminal).contains("Retry"));
+    let (_, details) = app
+        .ext_sidebar
+        .actions
+        .iter()
+        .find(|(action, _)| *action == Action::InstallDetails(ui_extensions::LISTING))
+        .copied()
+        .unwrap();
+    ui_extensions::handle_click(&mut app, details.x, details.y);
+    assert!(app.side_notice.visible());
+
+    app.begin_extension_package_install(&key).unwrap();
+    assert!(!app.side_notice.visible());
+    app.bg_extension_scan_running = true;
+    app.finish_extension_package_install(
+        key.clone(),
+        Ok(vec![crate::extension_install::InstalledExtension {
+            id: listing.id.clone(),
+            name: listing.name.clone(),
+            version: "1.2.0".into(),
+            repository: listing.repository.clone(),
+            tag: "v1.2.0".into(),
+            asset_id: 123,
+            sha256: "a".repeat(64),
+        }]),
+    );
+    let generation = app.extension_scan_generation;
+    assert!(!app.finish_extension_install_scan(generation - 1));
+    assert!(app.begin_extension_package_install(&key).is_err());
+    sidebar(&mut app, &mut terminal);
+    assert!(text(&terminal).contains("Loading…"));
+    assert!(
+        !app.ext_sidebar
+            .actions
+            .iter()
+            .any(|(action, _)| *action == Action::InstallListing(0))
+    );
+
+    let installed = root.path().join(&listing.id);
+    std::fs::create_dir(&installed).unwrap();
+    std::fs::write(
+        installed.join("extension.json"),
+        serde_json::json!({
+            "id": listing.id, "name": listing.name, "version": "1.2.0",
+            "repository": listing.repository, "main": "extension.wasm", "enabled": false,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (discovered, notices) =
+        crate::extension_manifest::discover_extensions(&[root.path().to_owned()]);
+    app.apply_discovered_extensions(discovered, notices);
+    assert!(app.ext_catalog.installs.is_empty());
+    assert!(app.marketplace_listings().is_empty());
+    assert!(
+        app.notification_history
+            .iter()
+            .any(|(text, _, _)| text == "Installed Hex Editor 1.2.0.")
+    );
 }
 
 #[test]

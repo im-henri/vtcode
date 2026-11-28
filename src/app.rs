@@ -4060,8 +4060,13 @@ impl App {
                 } => {
                     self.finish_extension_versions(request, result);
                 }
-                crate::background::BackgroundResult::ExtensionInstalled { request, result } => {
-                    self.finish_extension_install(request, result);
+                crate::background::BackgroundResult::ExtensionInstalled {
+                    request,
+                    key,
+                    result,
+                } => {
+                    self.finish_extension_install(request, key, result);
+                    has_visual_changes = true;
                 }
                 crate::background::BackgroundResult::ExtensionCatalog {
                     generation,
@@ -4071,7 +4076,7 @@ impl App {
                     has_visual_changes = true;
                 }
                 crate::background::BackgroundResult::ExtensionQuickInstalled { key, result } => {
-                    self.finish_extension_quick_install(key, result);
+                    self.finish_extension_package_install(key, result);
                     has_visual_changes = true;
                 }
                 crate::background::BackgroundResult::ExtensionRecoveries(recoveries) => {

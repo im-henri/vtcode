@@ -850,6 +850,7 @@ pub enum BackgroundResult {
     },
     ExtensionInstalled {
         request: u64,
+        key: String,
         result: Result<Vec<crate::extension_install::InstalledExtension>, String>,
     },
     ExtensionRecoveries(Vec<crate::extension_recovery::RecoveryRecord>),

@@ -345,24 +345,22 @@ fn locally_built_extension_release_packages_validate_before_publication() {
 }
 
 #[test]
-#[ignore = "Public GitHub: run after publishing the three tagged runtime packages"]
+#[ignore = "Live GitHub downloads for the official marketplace extensions"]
 fn published_extension_release_packages_install_from_real_github_without_repository_files() {
     for project in [
+        "vtcode-ext-bitcalc",
         "vtcode-ext-hex-editor",
-        "vtcode-ext-tabular-workbench",
         "vtcode-ext-waveform-viewer",
     ] {
         let root = tempfile::tempdir().unwrap();
-        let link = format!("https://github.com/im-henri/{project}#tag=v0.2.0");
-        let catalog = crate::extension_versions::discover(&link, root.path()).unwrap();
-        let info = install_version(
-            &catalog.source,
-            &catalog.versions[catalog.preferred_index()],
-            root.path(),
-        )
-        .unwrap();
+        let source =
+            ExtensionSource::parse(&format!("https://github.com/im-henri/{project}")).unwrap();
+        let version = crate::extension_catalog::latest_release(&source)
+            .unwrap_or_else(|error| panic!("{project}: {error}"));
+        let info = install_version(&source, &version, root.path())
+            .unwrap_or_else(|error| panic!("{project}: {error}"));
         let installed = root.path().join(&info[0].id);
-        assert_eq!(info[0].version, "0.2.0");
+        assert_eq!(info[0].tag, version.name);
         for path in [
             ".git",
             "src",
@@ -376,7 +374,7 @@ fn published_extension_release_packages_install_from_real_github_without_reposit
         assert!(installed.join("extension.json").is_file());
         eprintln!(
             "Installed {} {} from {} bytes",
-            info[0].name, info[0].version, catalog.versions[0].size
+            info[0].name, info[0].version, version.size
         );
     }
 }
