@@ -117,6 +117,13 @@ pub(crate) fn resolve(base: &Path, arg: &str, remote: Option<&Workspace>) -> io:
 
 pub(crate) fn resolve_local(base: &Path, arg: &str) -> PathBuf {
     let text = unescape(arg, cfg!(windows));
+    let text = expand_env(&text, |name| {
+        if name == "VIMRUNTIME" {
+            super::runtime::root().map(|path| path.to_string_lossy().into_owned())
+        } else {
+            std::env::var(name).ok()
+        }
+    });
     if text == "~"
         && let Some(home) = home()
     {
@@ -131,6 +138,50 @@ pub(crate) fn resolve_local(base: &Path, arg: &str) -> PathBuf {
         return home.join(rest);
     }
     base.join(text)
+}
+
+fn expand_env(mut text: &str, get: impl Fn(&str) -> Option<String>) -> String {
+    let mut expanded = String::with_capacity(text.len());
+    while let Some((before, after)) = text.split_once('$') {
+        if let Some(literal) = before.strip_suffix('\\') {
+            expanded.push_str(literal);
+            expanded.push('$');
+            text = after;
+            continue;
+        }
+        expanded.push_str(before);
+        let variable = if let Some(braced) = after.strip_prefix('{') {
+            braced.split_once('}')
+        } else {
+            let end = after
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(after.len());
+            Some(after.split_at(end))
+        };
+        if let Some((name, rest)) = variable
+            && !name.is_empty()
+            && let Some(value) = get(name)
+        {
+            expanded.push_str(&value);
+            text = rest;
+        } else {
+            expanded.push('$');
+            text = after;
+        }
+    }
+    expanded.push_str(text);
+    expanded
+}
+
+#[cfg(test)]
+#[test]
+fn filenames_expand_environment_variables_without_eating_escaped_dollars() {
+    let expanded = expand_env(r"$ROOT/\$literal/${NAME}.vim/$UNKNOWN", |name| match name {
+        "ROOT" => Some("/a directory".into()),
+        "NAME" => Some("example".into()),
+        _ => None,
+    });
+    assert_eq!(expanded, "/a directory/$literal/example.vim/$UNKNOWN");
 }
 
 pub(crate) fn parent(path: &Path, remote: Option<&Workspace>) -> Option<PathBuf> {

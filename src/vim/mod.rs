@@ -28,6 +28,7 @@ mod parity_tests;
 pub(crate) mod parse;
 mod paths;
 pub(crate) mod register;
+mod runtime;
 pub(crate) mod script;
 pub(crate) mod search;
 pub(crate) mod surround;
