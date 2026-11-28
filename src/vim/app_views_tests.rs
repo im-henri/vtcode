@@ -734,6 +734,58 @@ fn a_chat_tab_reached_with_vim_commands_takes_typing() {
     }
 }
 
+#[test]
+fn tab_shortcuts_switch_in_and_out_of_chat_without_a_redraw() {
+    let mut app = chat_tab_app();
+    keys(&mut app, "<C-Tab>gt");
+    assert_eq!(app.active_pane, ActivePane::Chat);
+    assert_eq!(app.chat.input, "gt");
+    keys(&mut app, "<C-S-Tab>");
+    assert_eq!(app.active_pane, ActivePane::Editor);
+    assert_eq!(app.active_tab, 0);
+    keys(&mut app, "<C-Tab><C-w><Tab>");
+    assert_eq!(app.active_pane, ActivePane::Editor);
+    assert_eq!(app.active_tab, 0);
+    assert_eq!(app.chat.input, "gt");
+}
+
+#[test]
+fn gt_and_g_t_cycle_through_workbench_browsing_tabs() {
+    for kind in [
+        TabKind::CommitDetails,
+        TabKind::SourceControl,
+        TabKind::MarkdownPreview,
+        TabKind::ExtensionInfo,
+    ] {
+        let mut app = with_tab(kind);
+        app.tabs.push(Tab::new_file(Editor::test_with_text("last")));
+        super::app_host::activate_tab(&mut app, 0);
+        draw(&mut app);
+        keys(&mut app, "gt");
+        assert_eq!(app.active_tab, 1, "{kind:?}");
+        keys(&mut app, "gt");
+        assert_eq!(app.active_tab, 2, "{kind:?}");
+        keys(&mut app, "gTgT");
+        assert_eq!(app.active_tab, 0, "{kind:?}");
+    }
+}
+
+#[test]
+fn tab_shortcut_leaves_settings_search_and_plain_keys_stay_in_the_field() {
+    let mut app = with_tab(TabKind::Settings);
+    draw(&mut app);
+    assert_eq!(
+        app.focused_text_input_id(),
+        Some(crate::text_input::TextInputId::SettingsSearch)
+    );
+    keys(&mut app, "gt");
+    assert_eq!(app.active_tab, 1);
+    assert_eq!(app.settings_editor_search, "gt");
+    keys(&mut app, "<C-Tab>");
+    assert_eq!(app.active_tab, 0);
+    assert_eq!(app.settings_editor_search, "gt");
+}
+
 fn popup_state(app: &mut App) -> String {
     format!(
         "popup={} field={:?} text={:?} palette={} quick_open={} goto={} shortcuts={} file={:?} pane={:?}",
@@ -940,6 +992,40 @@ fn a_terminal_tab_gets_keys_and_shortcuts_as_without_vim_mode() {
         b"echo",
         ":b N onto the terminal tab: typing reaches the shell"
     );
+}
+
+#[test]
+fn tab_navigation_keeps_the_terminal_in_the_cycle_and_preserves_shell_input() {
+    let (mut app, input) = terminal_tab_app(true);
+    app.tabs.push(Tab::new_file(Editor::test_with_text("last")));
+    super::app_host::activate_tab(&mut app, 0);
+    keys(&mut app, "gt");
+    assert_eq!(app.focused_terminal_index(), Some(0));
+    keys(&mut app, "gtgT<C-Tab>");
+    assert_eq!(app.active_tab, 2);
+    assert_eq!(app.focused_terminal_index(), None);
+    keys(&mut app, "<C-S-Tab>");
+    assert_eq!(app.focused_terminal_index(), Some(0));
+    keys(&mut app, "<C-S-Tab>");
+    assert_eq!(app.active_tab, 0);
+    assert_eq!(&*input.lock().unwrap(), b"gtgT");
+    assert_eq!(app.tabs.len(), 3);
+}
+
+#[test]
+fn vim_window_tab_keys_leave_a_fullscreen_terminal() {
+    let (mut app, _) = terminal_tab_app(true);
+    app.tabs.push(Tab::new_file(Editor::test_with_text("last")));
+    let mut pty = crate::terminal::TerminalEmulator::test_with_output(40, 20, "\x1b[?1049h");
+    let input = pty.test_capture_input();
+    app.terminals[0].terminal_pty = Some(pty);
+    assert!(app.focused_terminal_is_fullscreen());
+    keys(&mut app, "<C-PageDown><C-w><Tab>");
+    assert_eq!(app.active_tab, 2);
+    keys(&mut app, "gT<C-w><S-Tab>");
+    assert_eq!(app.active_tab, 0);
+    assert_eq!(&*input.lock().unwrap(), b"\x1b[6;5~");
+    assert!(app.terminals[0].terminal_pty.is_some());
 }
 
 #[test]

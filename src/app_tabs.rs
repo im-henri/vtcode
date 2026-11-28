@@ -492,7 +492,7 @@ impl App {
         self.open_file_with_source(path, FileOpenOptions::default(), Some(loaded));
     }
 
-    pub(crate) fn open_file_from_vim(
+    pub(crate) fn open_file_from_current_group(
         &mut self,
         path: &Path,
         split: Option<TabDropZone>,
@@ -725,7 +725,7 @@ impl App {
                     document,
                     skip_open_prompt,
                     preserve_existing_preview,
-                    activate_existing_group: !self.navigation.restoring,
+                    activate_existing_group: !stay_in_group && !self.navigation.restoring,
                     deferred_preview,
                 },
                 candidates,

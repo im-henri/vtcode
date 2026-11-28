@@ -216,7 +216,7 @@ fn activate(app: &mut App) {
     let listing = app.tabs[app.active_tab].editor.navigation_id;
     let folder = current(app).map(|d| d.path.clone()).unwrap_or_default();
     app.push_nav_history();
-    app.open_file_from_vim(&path, None, None);
+    app.open_file_from_current_group(&path, None, None);
     // As in Vim, the file replaces the listing in its window; the listing
     // stays its alternate file.
     let Some(opened) = app.tabs.get(app.active_tab) else {

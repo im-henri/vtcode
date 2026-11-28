@@ -223,6 +223,8 @@ pub(crate) enum Window {
     Right,
     Next,
     Prev,
+    NextTab,
+    PrevTab,
     Split,
     VSplit,
     Close,
@@ -755,15 +757,7 @@ fn simple(p: &mut P<'_>, ctx: Ctx) -> R<Simple> {
                 let Some(k2) = p.next() else {
                     return R::Need;
                 };
-                let c2 = match k2.k {
-                    K::Char(c) => c,
-                    K::Left => 'h',
-                    K::Right => 'l',
-                    K::Up => 'k',
-                    K::Down => 'j',
-                    _ => return R::Bad,
-                };
-                match window_cmd(c2) {
+                match window_key(k2) {
                     Some(w) => Window(w),
                     None => return R::Bad,
                 }
@@ -993,7 +987,17 @@ fn simple(p: &mut P<'_>, ctx: Ctx) -> R<Simple> {
 }
 
 /// The command after `Ctrl-W`, from the editor or any other pane.
-pub(crate) fn window_cmd(c: char) -> Option<Window> {
+pub(crate) fn window_key(key: Key) -> Option<Window> {
+    let c = match key.k {
+        K::Tab if !key.ctrl && !key.alt => return Some(Window::NextTab),
+        K::BackTab if !key.ctrl && !key.alt => return Some(Window::PrevTab),
+        K::Char(c) => c,
+        K::Left => 'h',
+        K::Right => 'l',
+        K::Up => 'k',
+        K::Down => 'j',
+        _ => return None,
+    };
     use self::Window as W;
     Some(match c {
         'h' => W::Left,

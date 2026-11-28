@@ -100,6 +100,54 @@ fn normal_mode_keys_do_not_type_and_ctrl_keys_follow_vim() {
 }
 
 #[test]
+fn tabedit_tabnew_and_quick_open_add_tabs_to_the_focused_pane() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a file.txt");
+    std::fs::write(&path, "from disk\n").unwrap();
+    let mut app = vim_app("starting buffer");
+    app.explorer.root = dir.path().to_owned();
+    app.enable_preview_tabs = true;
+    let left = app.active_group;
+
+    keys(&mut app, r":tabe a\ file.txt<CR>");
+    assert_eq!(app.active_group, left);
+    assert!(!app.split_active());
+    assert_eq!(app.tabs.len(), 2);
+    assert!(!app.tabs[app.active_tab].preview);
+    app.wait_for_background(std::time::Duration::from_secs(5), |app| {
+        app.editor().is_some_and(|ed| !ed.bg_loading)
+    });
+    assert_eq!(text(&app), "from disk\n");
+    keys(&mut app, ":tabnew<CR>");
+    assert_eq!(app.tabs.len(), 3);
+    assert_eq!(text(&app), "");
+    assert!(!app.split_active());
+
+    keys(&mut app, ":vnew<CR>");
+    let right = app.active_group;
+    assert_ne!(right, left);
+    assert_eq!(app.tabs.len(), 1);
+    keys(&mut app, "<C-p>");
+    app.quick_open_results = vec![path.clone()];
+    keys(&mut app, "<CR>");
+    assert_eq!(app.active_group, left, "plain Enter finds the existing tab");
+
+    app.switch_group(right);
+    keys(&mut app, "<C-p>");
+    app.quick_open_results = vec![path.clone()];
+    keys(&mut app, "<S-CR>");
+    assert!(!app.quick_open_active);
+    assert_eq!(app.active_group, right);
+    assert_eq!(app.editor().unwrap().file_path.as_ref(), Some(&path));
+    assert_eq!(text(&app), "from disk\n");
+    assert_eq!(app.tabs.len(), 2);
+    assert!(!app.tabs[app.active_tab].preview);
+    assert_eq!(app.groups[left].tabs.len(), 3);
+    keys(&mut app, r":tabe a\ file.txt<CR>");
+    assert_eq!(app.tabs.len(), 2, "an existing tab in this pane is reused");
+}
+
+#[test]
 fn ex_commands_reach_the_workbench() {
     let mut app = vim_app("abc");
     let before = app.editor().unwrap().word_wrap;

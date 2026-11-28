@@ -357,7 +357,7 @@ impl App {
         if live && source != Source::Vim(VimLocation::ChangeDirectory) {
             if let Source::Vim(VimLocation::Open(split)) = source {
                 self.push_nav_history();
-                self.open_file_from_vim(&path, split, None);
+                self.open_file_from_current_group(&path, split, None);
                 return;
             }
             if source == Source::PathDialog {
@@ -555,7 +555,7 @@ impl App {
             Ok(Location::File(loaded)) => {
                 if let Source::Vim(VimLocation::Open(split)) = request.source {
                     self.push_nav_history();
-                    self.open_file_from_vim(&request.path, split, Some(loaded));
+                    self.open_file_from_current_group(&request.path, split, Some(loaded));
                     return true;
                 }
                 if request.source == Source::PathDialog {

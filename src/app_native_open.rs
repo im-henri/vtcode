@@ -417,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn case_alias_focuses_the_original_tab_in_another_pane() {
+    fn case_alias_respects_the_selected_open_placement() {
         let directory = tempfile::tempdir().unwrap();
         let original = directory.path().join("Mixed.txt");
         let alias = directory.path().join("mixed.txt");
@@ -427,24 +427,36 @@ mod tests {
         if !alias.exists() {
             return;
         }
-        let mut app = App::test_new();
-        app.open_file(&original);
-        app.open_file(&other);
-        settle(&mut app);
-        app.create_split_group(0);
-        let original_group = app.active_group;
-        let document = app.editor().unwrap().save_identity;
-        app.switch_group(0);
-        app.open_file(&alias);
-        app.editor_mut().unwrap().set_cursor(1, 2);
-        settle(&mut app);
+        for stay_in_group in [false, true] {
+            let mut app = App::test_new();
+            app.open_file(&original);
+            app.open_file(&other);
+            settle(&mut app);
+            let other_group = app.active_group;
+            app.create_split_group(0);
+            let original_group = app.active_group;
+            let document = app.editor().unwrap().save_identity;
+            app.switch_group(other_group);
+            if stay_in_group {
+                app.open_file_from_current_group(&alias, None, None);
+            } else {
+                app.open_file(&alias);
+            }
+            app.editor_mut().unwrap().set_cursor(1, 2);
+            settle(&mut app);
 
-        assert_eq!(app.active_group, original_group);
-        assert_eq!(app.tabs.len(), 1);
-        assert_eq!(app.groups[0].tabs.len(), 1);
-        let editor = app.editor().unwrap();
-        assert_eq!(editor.save_identity, document);
-        assert_eq!((editor.cursor_line, editor.cursor_col), (1, 2));
+            let (selected_group, inactive_group, tabs) = if stay_in_group {
+                (other_group, original_group, 2)
+            } else {
+                (original_group, other_group, 1)
+            };
+            assert_eq!(app.active_group, selected_group);
+            assert_eq!(app.tabs.len(), tabs);
+            assert_eq!(app.groups[inactive_group].tabs.len(), 1);
+            let editor = app.editor().unwrap();
+            assert_eq!(editor.save_identity, document);
+            assert_eq!((editor.cursor_line, editor.cursor_col), (1, 2));
+        }
     }
 
     #[test]

@@ -112,6 +112,9 @@ pub(crate) fn handle_keyboard_event_inner(app: &mut App, key: crossterm::event::
     if crate::ui_performance_details::handle_key(app, key) {
         return false;
     }
+    if handle_tab_navigation_shortcut(app, key) {
+        return false;
+    }
     // Vim mode: `:` and the command line before Commit Details, which
     // otherwise reads every character.
     if let Some(quit) = crate::vim::app_host::early_key(app, key) {
@@ -1093,6 +1096,48 @@ fn dispatch_shortcut(app: &mut App, cmd_id: &str) {
     crate::vim::app_host::focus_revealed_sidebar(app, sidebar);
 }
 
+fn tab_shortcut_direction(command: &str) -> Option<bool> {
+    match command {
+        "next_tab" | "next_tab_page" => Some(false),
+        "prev_tab" | "prev_tab_page" => Some(true),
+        _ => None,
+    }
+}
+
+/// The tab shortcuts also work in views that handle Tab themselves, such as
+/// Agent Chat and the Source Control commit box. Resolve the binding normally
+/// so user overrides and alternate-screen terminal forwarding still apply.
+fn handle_tab_navigation_shortcut(app: &mut App, key: crossterm::event::KeyEvent) -> bool {
+    use crate::vim::app_host;
+    if key.modifiers.is_empty()
+        || app.chord_pending
+        || app.vim_bypass
+        || app.vim.cmdline.is_some()
+        || app.vim_terminal_prefix.is_some()
+        || app.vim_window_prefix
+        || app_host::owns_editor(app)
+        || app_host::popup_open(app)
+        || app.settings_editor_has_focus()
+            && (app.settings_value_editing || app.settings_dropdown_open)
+    {
+        return false;
+    }
+    let Some(command) = app
+        .resolve_shortcut((key.modifiers, key.code), None)
+        .filter(|binding| binding.chord.is_none() && tab_shortcut_direction(binding.id).is_some())
+        .map(|binding| binding.id)
+    else {
+        return false;
+    };
+    if !crate::shortcut_context::Context::new(app).shell_focus()
+        && app.route_custom_editor_shortcut(key.code, key.modifiers)
+    {
+        return true;
+    }
+    dispatch_shortcut(app, command);
+    true
+}
+
 fn dispatch_shortcut_command(app: &mut App, cmd_id: &str) {
     if app.detached_chrome_command(cmd_id) {
         return;
@@ -1169,24 +1214,8 @@ fn dispatch_shortcut_command(app: &mut App, cmd_id: &str) {
         "toggle_problems" => {
             crate::ui_panels::toggle_problems(app);
         }
-        "next_tab" | "prev_tab" | "next_tab_page" | "prev_tab_page" => {
-            if !app.tabs.is_empty() {
-                app.sync_duplicate_file_tabs();
-                app.clear_transient_editor_state();
-                if app.tabs.len() > 1 {
-                    app.auto_save_on_focus_change();
-                }
-                app.active_tab = if matches!(cmd_id, "next_tab" | "next_tab_page") {
-                    (app.active_tab + 1) % app.tabs.len()
-                } else {
-                    app.active_tab.checked_sub(1).unwrap_or(app.tabs.len() - 1)
-                };
-                app.validate_diff_state_for_active_tab();
-                app.touch_tab_mru(app.active_tab);
-                app.refresh_git_line_status_async();
-                app.active_pane = ActivePane::Editor;
-                app.terminal_panel_focused = false;
-            }
+        command if let Some(previous) = tab_shortcut_direction(command) => {
+            crate::vim::app_host::switch_tab(app, previous, 1);
         }
         "clipboard_history" => {
             // Ctrl+Shift+V: cycle paste from clipboard history

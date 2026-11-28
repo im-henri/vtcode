@@ -106,9 +106,10 @@ text box has the cursor (the commit message, a search box), press `<Esc>`
 first, or `:` is typed into it. `:VT ` followed by Tab completes command names, so you don't
 have to remember them.
 
-**Tabs.** Back in the editor (`q` or `<Esc>` leaves any sidebar or list),
-`gt` and `gT` go to the next and previous tab, and `3gt` to the third. `<C-p>`
-finds a file by name; `:e path` opens one.
+**Tabs.** In the editor and browsing views, `gt` and `gT` go to the next
+and previous tab. In a Vim buffer, `3gt` goes to the third. Use `<C-Tab>`
+and `<C-S-Tab>` when a text field or shell has focus. To add a file tab,
+use `:tabe path` or find it with `<C-p>` and press Shift+Enter.
 
 **The bottom panel.** `:copen` opens Problems, and `<C-w>j` from the editor
 moves into the bottom panel. `:terminal` opens a terminal in the right dock.
@@ -258,9 +259,11 @@ To search the whole project, see [Lesson 10](#lesson-10-the-rest-of-the-workbenc
 
 | Keys / command | Does |
 |---|---|
-| `:e path` | open a file or browse a directory in the current pane |
-| `<C-p>` | Quick Open (fuzzy file finder) |
+| `:e path` / `:tabe path` | open a file as a tab in the current pane |
+| `:tabnew` | create an empty tab in the current pane |
+| `<C-p>` then `<S-CR>` | find a file and open it as a tab in the current pane |
 | `gt` / `gT` or `:bn` / `:bp` | next / previous tab |
+| `<C-Tab>` / `<C-S-Tab>` | next / previous tab, including from Agent Chat, Settings search and the regular terminal prompt |
 | `:sp` / `:vs` (or `<C-w>s` / `<C-w>v`) | split horizontally / vertically |
 | `:sp path` / `:vsp path` | open a file or directory in a horizontal / vertical split |
 | `:pwd` / `:cd path` | show or change the working directory for Ex commands |
@@ -271,6 +274,10 @@ To search the whole project, see [Lesson 10](#lesson-10-the-rest-of-the-workbenc
 The cycle includes editor splits, the sidebar, the bottom panel, the terminal
 dock and docked Agent Chat when they are visible. Use `<C-w>h/j/k/l` to move
 by direction, including from terminals.
+
+Quick Open's plain Enter can focus a copy of the file already open in another
+pane. Shift+Enter keeps your current pane, and both `:tabe` and Shift+Enter
+reuse the file's tab if it is already open there.
 
 Press Tab or Shift+Tab to cycle through path completions. For example,
 `:vsp .<Tab>` offers `./` and `../`, and `:vsp ./<Tab>` completes entries
@@ -319,9 +326,11 @@ it. `j`/`k` move, `l` jumps to the problem. `:cnext` / `:cprev` (or `]d` /
 `[d`) step through diagnostics without opening the panel. `:cclose` hides it.
 
 **Terminal.** With **Vim: Use Ctrl Keys** on, `<C-w><C-w>` cycles to the next
-pane from a terminal, and `<C-w>h/j/k/l` moves by direction. Use `<C-w>.` to
-send a literal Ctrl+W to the shell, for example to delete the previous word.
-`<C-\><C-n>` returns to the editor.
+pane from a terminal, and `<C-w>h/j/k/l` moves by direction. Use `<C-w><Tab>`
+or `<C-w><S-Tab>` to cycle tabs, including while a full-screen program is
+running in the terminal. You can also use `<C-Tab>` or `<C-S-Tab>` at the
+regular shell prompt. Plain `gt` and `gT` are typed into the terminal.
+`<C-w>.` sends a literal Ctrl+W to the shell, and `<C-\><C-n>` returns to the editor.
 
 **Agent Chat.** Reach the docked chat with `<C-w>l`. Leave it with
 `<C-\><C-n>` or `<C-w>h`; `<C-w>c` hides it.
@@ -483,12 +492,13 @@ the current values.
 | Edit | `d c y` + motion · `dd yy cc` · `x D C J r` · `p P` · `u <C-r>` · `.` |
 | Objects | `iw aw` · `i" a"` · `i( a(` · `i{ a{` · `it at` · `ip ap` |
 | Search | `/ ?` · `n N` · `* #` · `:%s/a/b/g` · `:noh` |
-| Files | `:w :q :wq :q!` · `:e path` · `<C-p>` · `gt gT` · `:Explore` |
+| Files | `:w :q :wq :q!` · `:e path` · `<C-p>` · `:Explore` |
+| Tabs | `:tabe path` · `:tabnew` · `gt gT` · `<C-Tab>` / `<C-S-Tab>` |
 | Windows | `<C-w>h j k l` · `<C-w>s v` · `<C-w>c o` · `<C-w>w` |
 | Lists and sidebars | `j k` · `l` open · `gg G` · `q` back to the editor |
 | Sidebar views | `:Explore` · `:VT global_search` · `:VT source_control` · `:VT extensions` |
 | Code | `gd gy gr K` · `g.` · `]d [d` · `]c [c` · `gc` comment |
 | Problems | `:copen :cclose` · `:cnext :cprev` |
-| Terminal and chat | `<C-\><C-n>` back to the editor |
+| Terminal and chat | `<C-w><Tab>` / `<C-w><S-Tab>` next / previous tab · `<C-\><C-n>` back to the editor |
 | Macros | `qa` … `q` · `@a` · `@@` |
 | VTCode commands | `:VT {command}` |

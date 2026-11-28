@@ -188,6 +188,7 @@ const WINDOW: Hint = Hint {
     items: &[
         ("h j k l", "move left / down / up / right"),
         ("w W", "next / previous window"),
+        ("Tab S-Tab", "next / previous tab"),
         ("p", "last window"),
         ("t b", "top / bottom window"),
         ("s v", "split / split vertically"),
@@ -216,6 +217,7 @@ const TERMINAL_WINDOW: Hint = Hint {
     items: &[
         ("h j k l", "move left / down / up / right"),
         ("w W", "next / previous window"),
+        ("Tab S-Tab", "next / previous tab"),
         ("p", "last window"),
         ("t b", "top / bottom window"),
         ("c q", "close window"),
@@ -396,7 +398,7 @@ const DIGRAPH: Hint = Hint {
 };
 const EXPLORER_G: Hint = Hint {
     title: "g",
-    items: &[("g", "first item")],
+    items: &[("g", "first item"), ("t T", "next / previous tab")],
 };
 
 /// What may follow the keys typed so far, if they form a prefix.

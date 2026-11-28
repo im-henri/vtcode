@@ -9,7 +9,11 @@ pub(crate) fn handle_quick_open_key(app: &mut App, code: KeyCode, modifiers: Key
         }
         KeyCode::Enter => {
             if let Some(path) = app.quick_open_results.get(app.quick_open_selected).cloned() {
-                app.open_file(&path);
+                if modifiers == KeyModifiers::SHIFT {
+                    app.open_file_from_current_group(&path, None, None);
+                } else {
+                    app.open_file(&path);
+                }
             }
             app.quick_open_active = false;
         }

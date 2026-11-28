@@ -631,13 +631,22 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, kind: Kind) {
         format!("{} / {}", selection + 1, count)
     };
     let count_width = (count_label.width() as u16).min(summary.width);
+    let caption_width = summary.width.saturating_sub(count_width + 2) as usize;
+    let caption = if kind == Kind::Files && count > 0 {
+        let hint = "Shift+Enter Open in this pane";
+        let with_hint = format!("{caption}   {hint}");
+        if with_hint.width() <= caption_width {
+            with_hint
+        } else {
+            hint.into()
+        }
+    } else {
+        caption
+    };
     text(
         f,
         summary,
-        ellipsis(
-            &caption,
-            summary.width.saturating_sub(count_width + 2) as usize,
-        ),
+        ellipsis(&caption, caption_width),
         Style::default().fg(dim).bg(bg),
     );
     text(

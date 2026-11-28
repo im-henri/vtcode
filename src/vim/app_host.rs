@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::keys::{K, Key};
-use super::parse::Window;
+use super::keys::Key;
+use super::parse::{Window, window_key};
 use super::paths;
 use super::text::{Pos, Text};
 use super::{Act, Host, Mode, OpenTarget, VimState, directory, exec};
@@ -347,6 +347,7 @@ pub(crate) fn handle_key(app: &mut App, event: KeyEvent) -> Option<bool> {
         None => {}
     }
     if let Some(index) = terminal {
+        app.vim_explorer_pending = None;
         if key.is_ctrl('w') && app.vim.opts.ctrl_keys {
             app.vim_terminal_prefix = Some(TerminalPrefix::Window {
                 terminal_id: app.terminals[index].find.id,
@@ -381,6 +382,7 @@ pub(crate) fn handle_key(app: &mut App, event: KeyEvent) -> Option<bool> {
         }
         return other_pane_key(app, key, event);
     }
+    app.vim_explorer_pending = None;
     sync_focus(app);
     with_vim(app, |vim, host| {
         vim.feed(host, key);
@@ -419,12 +421,13 @@ pub(crate) fn early_key(app: &mut App, event: KeyEvent) -> Option<bool> {
     use crate::commit_details::Focus;
     let typing = matches!(app.commit_details.focus, Focus::Filter | Focus::Action(14));
     if typing {
+        app.vim_explorer_pending = None;
         return None;
     }
     if key.char() == Some(':') || key.is_ctrl('w') && app.vim.opts.ctrl_keys {
         return handle_key(app, event);
     }
-    commit_details_key(app, key)
+    pane_tab_key(app, key).or_else(|| commit_details_key(app, key))
 }
 
 /// Vim movement in Commit Details: j/k move through the focused list
@@ -505,6 +508,7 @@ fn after_key(vim: &mut VimState, host: &mut AppHost<'_>) {
 
 /// After a mouse event in the editor.
 pub(crate) fn after_mouse(app: &mut App) {
+    app.vim_explorer_pending = None;
     if matches!(app.vim_terminal_prefix, Some(TerminalPrefix::Window { .. })) {
         app.vim_terminal_prefix = None;
     }
@@ -598,18 +602,6 @@ fn clear_yank_flash(app: &mut App) {
 
 // ---------------------------------------------------------------------------
 // Other panes
-
-fn window_key(key: Key) -> Option<Window> {
-    let c = match key.k {
-        K::Char(c) => c,
-        K::Left => 'h',
-        K::Right => 'l',
-        K::Up => 'k',
-        K::Down => 'j',
-        _ => return None,
-    };
-    super::parse::window_cmd(c)
-}
 
 fn run_window_key(app: &mut App, key: Key) {
     match window_key(key) {
@@ -730,6 +722,7 @@ fn other_pane_key(app: &mut App, key: Key, event: KeyEvent) -> Option<bool> {
         return Some(false);
     }
     if app.focused_text_input_id().is_some() && !colon_over_empty_field(app, key) {
+        app.vim_explorer_pending = None;
         // The Extensions filter: Esc leaves it for the list, like leaving Insert mode.
         if key == Key::ESC
             && app.active_pane == ActivePane::Explorer
@@ -807,7 +800,14 @@ fn other_pane_key(app: &mut App, key: Key, event: KeyEvent) -> Option<bool> {
         return None;
     }
     if popup_open(app) {
+        app.vim_explorer_pending = None;
         return None;
+    }
+    if key.char() == Some(':') || key.is_ctrl('w') {
+        app.vim_explorer_pending = None;
+    }
+    if let Some(quit) = pane_tab_key(app, key) {
+        return Some(quit);
     }
     // `:` opens the command line from any pane, as in Vim, where Ex commands
     // work from every window. They act on the editor, which takes focus.
@@ -940,7 +940,39 @@ fn other_pane_key(app: &mut App, key: Key, event: KeyEvent) -> Option<bool> {
             return scroll_view_key(app, key, info);
         }
     }
+    // Native browsing tabs without a Vim scroll handler still have gt/gT.
+    if app.active_pane == ActivePane::Editor
+        && app.tabs.get(app.active_tab).is_some_and(|tab| {
+            !matches!(
+                tab.kind,
+                TabKind::Chat(_) | TabKind::RemoteConnection(_) | TabKind::ExtensionView
+            )
+        })
+        && !(app.settings_editor_has_focus() && app.settings_dropdown_open)
+    {
+        let pending = app.vim_explorer_pending.take();
+        if pending.is_none() && key.char() == Some('g') {
+            app.vim_explorer_pending = Some('g');
+            return Some(false);
+        }
+    } else {
+        app.vim_explorer_pending = None;
+    }
     None
+}
+
+/// Complete gt/gT in browsing views that use g as a prefix for gg.
+fn pane_tab_key(app: &mut App, key: Key) -> Option<bool> {
+    if app.vim_explorer_pending != Some('g') || directory::searching(app) {
+        return None;
+    }
+    let previous = match key.char()? {
+        't' => false,
+        'T' => true,
+        _ => return None,
+    };
+    switch_tab(app, previous, 1);
+    Some(false)
 }
 
 /// Read-only views that scroll (Markdown preview, extension details):
@@ -1412,6 +1444,10 @@ fn directional(app: &App, dx: i32, dy: i32) -> Option<Target> {
 
 pub(crate) fn window(app: &mut App, w: Window, count: usize) -> Result<(), String> {
     match w {
+        Window::NextTab | Window::PrevTab => {
+            switch_tab(app, w == Window::PrevTab, count);
+            Ok(())
+        }
         Window::Left | Window::Right | Window::Up | Window::Down => {
             let (dx, dy) = match w {
                 Window::Left => (-1, 0),
@@ -1597,21 +1633,34 @@ pub(crate) fn window(app: &mut App, w: Window, count: usize) -> Result<(), Strin
 // Tabs and buffers
 
 pub(crate) fn activate_tab(app: &mut App, idx: usize) {
-    if idx >= app.tabs.len() || idx == app.active_tab {
+    if idx >= app.tabs.len() {
         return;
     }
-    app.sync_duplicate_file_tabs();
-    app.clear_transient_editor_state();
-    app.auto_save_on_focus_change();
-    app.active_tab = idx;
-    app.validate_diff_state_for_active_tab();
-    app.touch_tab_mru(app.active_tab);
-    app.refresh_git_line_status_async();
+    app.vim_explorer_pending = None;
+    if idx != app.active_tab {
+        app.sync_duplicate_file_tabs();
+        app.clear_transient_editor_state();
+        app.auto_save_on_focus_change();
+        app.active_tab = idx;
+        app.validate_diff_state_for_active_tab();
+        app.touch_tab_mru(idx);
+        app.refresh_git_line_status_async();
+        app.ensure_active_tab_visible();
+    }
     app.active_pane = ActivePane::Editor;
     app.terminal_panel_focused = false;
-    app.ensure_active_tab_visible();
     // A conversation tab: its input box takes the next key, not the editor.
     crate::ui_chat::focus_editor_chat(app);
+}
+
+pub(crate) fn switch_tab(app: &mut App, previous: bool, count: usize) {
+    let len = app.tabs.len();
+    if len == 0 {
+        return;
+    }
+    let step = count % len;
+    let step = if previous { len - step } else { step };
+    activate_tab(app, (app.active_tab + step) % len);
 }
 
 fn any_modified(app: &App) -> bool {
@@ -1768,7 +1817,7 @@ fn open_ex(app: &mut App, target: OpenTarget, split: Option<TabDropZone>) -> Res
                     }
                     Ok(_) => {
                         app.push_nav_history();
-                        app.open_file_from_vim(&path, split, None);
+                        app.open_file_from_current_group(&path, split, None);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                         new_ex_buffer(app, Some(path), split);
@@ -2355,31 +2404,20 @@ pub(crate) fn act_on(app: &mut App, act: Act) -> Result<(), String> {
         Act::Open { target, split } => open_ex(app, target, split),
         Act::Window(w, count) => window(app, w, count),
         Act::TabNext(n) => {
-            if app.tabs.is_empty() {
-                return Ok(());
+            if let Some(n) = n {
+                let idx = n.saturating_sub(1).min(app.tabs.len().saturating_sub(1));
+                activate_tab(app, idx);
+            } else {
+                switch_tab(app, false, 1);
             }
-            let idx = match n {
-                Some(usize::MAX) => app.tabs.len() - 1,
-                Some(n) => n.saturating_sub(1).min(app.tabs.len() - 1),
-                None => (app.active_tab + 1) % app.tabs.len(),
-            };
-            activate_tab(app, idx);
             Ok(())
         }
         Act::TabPrev(n) => {
-            if app.tabs.is_empty() {
-                return Ok(());
-            }
-            let len = app.tabs.len();
-            let idx = (app.active_tab + len - (n.max(1) % len)) % len;
-            activate_tab(app, idx);
+            switch_tab(app, true, n.max(1));
             Ok(())
         }
         Act::BufferNext(n) => {
-            if app.tabs.is_empty() {
-                return Ok(());
-            }
-            activate_tab(app, (app.active_tab + n) % app.tabs.len());
+            switch_tab(app, false, n);
             Ok(())
         }
         Act::BufferPrev(n) => act_on(app, Act::TabPrev(n)),
@@ -2908,6 +2946,8 @@ pub(crate) fn set_enabled(app: &mut App, on: bool) {
         return;
     }
     app.vim_terminal_prefix = None;
+    app.vim_window_prefix = false;
+    app.vim_explorer_pending = None;
     if !on {
         with_vim(app, |vim, host| vim.reset_to_normal(host));
         for tab in app
