@@ -2183,6 +2183,33 @@ pub(crate) fn act_on(app: &mut App, act: Act) -> Result<(), String> {
                 return Err("E32: No file name".into());
             }
             if ed.file_path.is_none() {
+                if let Some(path) = ed
+                    .vim_buf
+                    .intended_path
+                    .clone()
+                    .filter(|path| !crate::remote::workspace::is_view_key(path))
+                {
+                    if let Some(error) = ed.save_content_error() {
+                        return Err(format!("E212: Can't open file for writing: {error}"));
+                    }
+                    let options = ed.save_options(app.trim_trailing_on_save, true);
+                    let request = crate::editor::BackgroundSaveRequest {
+                        path,
+                        rope: ed.rope.clone(),
+                        encoding: ed.encoding,
+                        line_ending: options.line_ending,
+                        trim_trailing: options.trim_trailing,
+                        insert_final_newline: true,
+                        source_document_id: ed.save_identity,
+                        source_content_version: ed.content_version,
+                        fail_if_exists: !force,
+                        expected_disk: None,
+                        prepared_options: None,
+                    };
+                    crate::editor::write_background_save(&request)
+                        .map_err(|error| format!("E212: Can't open file for writing: {error}"))?;
+                    return act_on(app, Act::Quit { force: true });
+                }
                 act_on(app, Act::Write { path: None, force })?;
                 return Ok(());
             }

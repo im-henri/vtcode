@@ -294,7 +294,17 @@ impl Prepared {
             }
         }
         if let Some(path) = self.target.file {
-            app.open_file(&path);
+            if app.vim.enabled
+                && app.remote_workspace.is_none()
+                && path
+                    .symlink_metadata()
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            {
+                let path = crate::folder_browser::normalized_path(&path);
+                crate::vim::app_host::new_ex_buffer(&mut app, Some(path), None);
+            } else {
+                app.open_file(&path);
+            }
             if let Some(line) = self.target.line
                 && let Some(editor) = app.editor_mut()
             {

@@ -132,6 +132,20 @@ fn quit_with_unsaved_changes_reports_e37() {
 }
 
 #[test]
+fn write_quit_creates_a_new_named_buffer_and_closes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new.txt");
+    let mut app = vim_app("original");
+    super::app_host::new_ex_buffer(&mut app, Some(path.clone()), None);
+
+    keys(&mut app, "ifirst<Esc>:wq<CR>");
+
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "first\n");
+    assert_eq!(app.tabs.len(), 1);
+    assert_eq!(text(&app), "original");
+}
+
+#[test]
 fn visual_selection_is_mirrored_for_rendering_and_commands() {
     let mut app = vim_app("one two\nthree");
     keys(&mut app, "vl");
