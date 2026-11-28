@@ -24,7 +24,7 @@ Fast, portable, written in Rust. Windows and Linux, locally or over SSH.
 - **Feels like VS Code.** Command palette, Quick Open, split panes, minimaps, Source Control, settings UI, VS Code color themes. If you know VS Code, you already know VTCode.
 - **Lives in a terminal.** Works anywhere you have a shell, including a remote server over plain SSH.
 - **Remote editing that stays snappy.** The UI runs locally and a headless VTCode does the work on the server, so typing never waits on the network.
-- **Smart completion with no cloud or GPU.** A built-in 24 MB language model predicts the rest of the line on your CPU, offline.
+- **Smart completion with no cloud or GPU.** A built-in 60 MB language model predicts the rest of the line on your CPU, offline.
 - **Portable.** One folder, no installer. Settings travel with the executable.
 
 ## Features

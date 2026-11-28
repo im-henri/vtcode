@@ -43,8 +43,14 @@ GPU and download nothing:
   `self.right = right;`, and `left_margin` → `right_margin` also turns
   `set_left_edge` into `set_right_edge`), and lets them vote on each next
   token.
-- **A small language model.** A transformer of about 24 million weights
-  (24 MB, one byte per weight) is built into the editor. It was trained on
+- **A small language model.** A transformer of about 60 million weights
+  (60 MB, one byte per weight) is built into the editor. Its feed-forward
+  layers are sparse experts: each layer holds eight, and a router sends
+  every token through the two that suit it, so the model knows more than
+  it computes per token and types as fast as a 24-million-weight model.
+  Part of its training matched a much larger code model's predictions, and
+  places where copying the text in view would be wrong counted extra, so
+  that it writes something new where something new comes. It was trained on
   about 550 open-source projects in some forty languages and on prose. It
   reads and writes text in pieces smaller than words, about 16,000 of them
   learned from that code (`Layout`, `Render`, `ers`, ` self`, `.`, a line end

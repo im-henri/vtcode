@@ -74,6 +74,21 @@ fn doubt_knobs() -> (u8, f32) {
     })
 }
 
+/// How much a token loses that only one of several disagreeing earlier
+/// places backs: `VT_SPLIT=groups,factor` (default 3,0.5; factor 1 turns
+/// it off). Measured on held-out files: fewer stale copies and old words
+/// offered, slightly shorter suggestions.
+fn split_knobs() -> (usize, f32) {
+    static KNOBS: std::sync::OnceLock<(usize, f32)> = std::sync::OnceLock::new();
+    *KNOBS.get_or_init(|| {
+        let text = std::env::var("VT_SPLIT").unwrap_or_default();
+        let mut parts = text.split(',').map(|part| part.trim().parse::<f32>().ok());
+        let groups = parts.next().flatten().unwrap_or(3.) as usize;
+        let factor = parts.next().flatten().unwrap_or(0.5);
+        (groups, factor)
+    })
+}
+
 fn kind(id: u32) -> u32 {
     id >> KIND_SHIFT
 }
@@ -1989,6 +2004,13 @@ impl<'a> Engine<'a> {
                 let (doubted, factor) = doubt_knobs();
                 if neural > 0 && neural <= doubted {
                     step.estimate *= factor;
+                }
+                // The earlier places disagree here and only one of them
+                // backs this token: it is one old variant among several,
+                // and what comes now is as likely another one or new.
+                let (groups, split) = split_knobs();
+                if network.is_some() && votes.groups >= groups && votes.supporters <= 1 {
+                    step.estimate *= split;
                 }
                 step
             };
