@@ -121,17 +121,22 @@ fn palette_shortcuts_work_in_every_view() {
     ] {
         for (view, mut app) in views() {
             draw(&mut app);
+            if name == "F1" && super::app_host::owns_editor(&app) {
+                continue; // F1 opens Vim help in Vim buffers.
+            }
             press(&mut app, stroke.0, stroke.1);
             if !app.palette.active {
                 failed.push(format!("{view}: {name}"));
             }
         }
         // Insert mode too.
-        let mut app = base();
-        keys(&mut app, "i");
-        press(&mut app, stroke.0, stroke.1);
-        if !app.palette.active {
-            failed.push(format!("insert mode: {name}"));
+        if name != "F1" {
+            let mut app = base();
+            keys(&mut app, "i");
+            press(&mut app, stroke.0, stroke.1);
+            if !app.palette.active {
+                failed.push(format!("insert mode: {name}"));
+            }
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
@@ -439,14 +444,14 @@ fn fingerprint(app: &App) -> String {
 }
 
 /// Vim mode must not change what workbench shortcuts do outside the Vim
-/// buffer, and Ctrl+Shift / F-key shortcuts must work the same in it too.
+/// buffer, and unclaimed shortcuts must work the same in it too.
 #[test]
 fn workbench_shortcuts_match_plain_mode_outside_the_vim_buffer() {
     let c = KeyModifiers::CONTROL;
     let cs = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
     let strokes = [
         ("Ctrl+Shift+P", KeyCode::Char('P'), cs, true),
-        ("F1", KeyCode::F(1), KeyModifiers::NONE, true),
+        ("F1", KeyCode::F(1), KeyModifiers::NONE, false),
         ("Ctrl+Shift+G", KeyCode::Char('G'), cs, true),
         ("Ctrl+Shift+F", KeyCode::Char('F'), cs, true),
         ("Ctrl+Shift+X", KeyCode::Char('X'), cs, true),

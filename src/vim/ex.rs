@@ -1482,7 +1482,10 @@ fn run_one(vim: &mut VimState, host: &mut dyn Host, text: &str) -> R<()> {
                     host.act(Act::Window(super::parse::Window::VSplit, 1))?;
                     run(vim, host, &format!("buffer{}", &rest[word.len()..]))
                 }
-                ("vertical", Some("help" | "terminal")) => run(vim, host, rest),
+                ("vertical", Some("help")) => {
+                    super::help::open(vim, host, rest[word.len()..].trim(), true)
+                }
+                ("vertical", Some("terminal")) => run(vim, host, rest),
                 _ => run(vim, host, rest),
             }
         }
@@ -1597,17 +1600,7 @@ fn run_one(vim: &mut VimState, host: &mut dyn Host, text: &str) -> R<()> {
             }
             run(vim, host, &parts.join(" "))
         }
-        "help" => {
-            vim.set_message(format!(
-                "Vim help is not bundled; see :h {} at vimhelp.org",
-                if arg_trim.is_empty() {
-                    "index"
-                } else {
-                    arg_trim
-                }
-            ));
-            Ok(())
-        }
+        "help" => super::help::open(vim, host, arg_trim, false),
         "version" => {
             vim.set_message(
                 "VTCode Vim mode (Vim 9 compatible normal, visual, insert and ex commands)",
@@ -1858,7 +1851,8 @@ fn run_without_buffer(vim: &mut VimState, host: &mut dyn Host, text: &str) -> R<
                 split: None,
             })
         }
-        "help" | "version" | "map" => Ok(()),
+        "help" => super::help::open(vim, host, arg, false),
+        "version" | "map" => Ok(()),
         "vtcode" | "VT" => host.act(Act::Command(arg.into())),
         "copen" | "cwindow" | "clist" if !vim.qf.is_empty() => {
             qf_list(vim, false);
@@ -5261,6 +5255,7 @@ pub(crate) fn completions(vim: &VimState, host: &mut dyn Host, before: &str) -> 
             items.sort();
             (arg_start, Matches::Ready(items))
         }
+        "help" => (arg_start, Matches::Ready(super::help::completions(&arg))),
         "edit" | "write" | "update" | "wq" | "xit" | "exit" | "saveas" | "split" | "vsplit"
         | "new" | "vnew" | "tabedit" | "tabnew" | "read" | "source"
             if !arg.starts_with('!') =>

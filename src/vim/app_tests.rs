@@ -197,6 +197,22 @@ fn read_loads_lines_into_an_empty_buffer_without_a_leading_blank() {
 }
 
 #[test]
+fn help_and_f1_open_a_read_only_split_that_quit_can_close() {
+    let mut app = vim_app("original");
+    for open in [":help<CR>", "<F1>"] {
+        keys(&mut app, open);
+        let ed = app.editor().unwrap();
+        assert!(ed.vim_buf.help_window && ed.read_only);
+        assert!(!ed.modified);
+        let help = text(&app);
+        keys(&mut app, "x");
+        assert_eq!(text(&app), help);
+        keys(&mut app, ":q<CR>");
+        assert_eq!(text(&app), "original");
+    }
+}
+
+#[test]
 fn visual_selection_is_mirrored_for_rendering_and_commands() {
     let mut app = vim_app("one two\nthree");
     keys(&mut app, "vl");

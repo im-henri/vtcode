@@ -168,7 +168,12 @@ impl Host for AppHost<'_> {
 
     fn file_name(&self) -> Option<String> {
         let ed = self.app.editor()?;
-        let path = ed.file_path.as_ref()?;
+        let Some(path) = ed.file_path.as_ref().or(ed.vim_buf.intended_path.as_ref()) else {
+            return ed
+                .vim_buf
+                .help_window
+                .then(|| ed.display_name().to_string());
+        };
         Some(paths::label(
             self.app,
             crate::native_paths::strip_prefix(path, vim_cwd(self.app)).unwrap_or(path),
@@ -1423,8 +1428,25 @@ pub(crate) fn window(app: &mut App, w: Window, count: usize) -> Result<(), Strin
             Ok(())
         }
         Window::Next | Window::Prev => {
-            let targets = visible_targets(app);
+            let mut targets = visible_targets(app);
             let current = current_target(app);
+            // In a help split, Ctrl-W Ctrl-W switches between the editor windows.
+            let help_visible = targets.iter().any(|(target, _)| {
+                let Target::Group(group) = *target else {
+                    return false;
+                };
+                let tab = if group == app.active_group {
+                    app.tabs.get(app.active_tab)
+                } else {
+                    app.groups
+                        .get(group)
+                        .and_then(|group| group.tabs.get(group.active_tab))
+                };
+                tab.is_some_and(|tab| tab.editor.vim_buf.help_window)
+            });
+            if help_visible && matches!(current, Target::Group(_)) {
+                targets.retain(|(target, _)| matches!(target, Target::Group(_)));
+            }
             let position = targets.iter().position(|(target, _)| *target == current);
             let next = match (w, position) {
                 (Window::Next, Some(i)) => (i + 1) % targets.len(),

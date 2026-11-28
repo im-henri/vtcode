@@ -1443,7 +1443,11 @@ pub(crate) fn simple(
         Simple::PrevTab => {
             let _ = host.act(Act::TabPrev(count));
         }
-        Simple::Definition => cmd_act(vim, host, "go_to_definition"),
+        Simple::Definition => {
+            if !super::help::follow_link(vim, host) {
+                cmd_act(vim, host, "go_to_definition");
+            }
+        }
         Simple::Declaration => cmd_act(vim, host, "go_to_declaration"),
         Simple::TypeDefinition => cmd_act(vim, host, "go_to_type_definition"),
         Simple::References => cmd_act(vim, host, "find_references"),

@@ -379,7 +379,11 @@ Supported beyond the basics include:
 - `<C-a>` / `<C-x>` on decimal, hex and binary numbers.
 - `gn`/`gN`, `g;`/`g,`, `]p`, forced motions (`dv`, `dV`, `d<C-v>`).
 - Digraphs with `<C-k>`.
-- Command-line history (Up/Down filter by prefix) and Tab completion.
+- Command-line history (Up/Down filter by prefix), Ctrl+D to list completions,
+  and Tab to select a match.
+- `:help` and F1 in a Vim buffer open a read-only help split. Topic lookup
+  uses the installed Vim runtime, including one specified by `$VIMRUNTIME`.
+  Without a Vim runtime, `:help` opens this guide.
 
 ### Differences from Vim
 
@@ -392,7 +396,8 @@ Supported beyond the basics include:
 - **Ctrl keys.** **Vim: Use Ctrl Keys** (on by default) gives Vim the Ctrl
   keys it defines: `<C-d>`, `<C-u>`, `<C-v>`, `<C-w>`, `<C-r>` and so on. Turn
   it off to keep VTCode's Ctrl shortcuts for those. Ctrl keys Vim does not use
-  (`Ctrl+S`, `Ctrl+Shift+P`...), Alt keys and function keys always reach VTCode.
+  (`Ctrl+S`, `Ctrl+Shift+P`...), Alt keys and function keys other than F1
+  still reach VTCode.
 - **No Vimscript or plugins.** Option settings, mappings and `:` commands work;
   functions, `autocmd` and plugin managers are skipped quietly.
 - **`:cd` changes where relative paths start, not the open folder.** As in

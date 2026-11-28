@@ -18,6 +18,7 @@ pub(crate) mod eval;
 pub(crate) mod ex;
 pub(crate) mod exec;
 pub(crate) mod feedback;
+mod help;
 pub(crate) mod insert;
 pub(crate) mod keys;
 pub(crate) mod map;
@@ -85,6 +86,7 @@ pub(crate) struct BufState {
     pub(crate) change_idx: usize,
     /// `U`: the line and its text before the latest run of changes on it.
     pub(crate) line_undo: Option<(Pos, String)>,
+    pub(crate) help_window: bool,
     /// Lines still to visit for `:global` and `:normal` with a range.
     pub(crate) global_lines: Vec<usize>,
     /// Incremented whenever line shifts are applied.
@@ -598,6 +600,7 @@ pub(crate) struct VimState {
     pub(crate) qf_idx: usize,
     /// The quickfix window's view, when open.
     pub(crate) qf_window: Option<u64>,
+    pub(crate) help_window: Option<u64>,
     /// Options kept only for queries (`grepprg`, `makeprg`, `path`...).
     pub(crate) other_opts: BTreeMap<String, String>,
     /// Insert-mode `<C-n>`/`<C-p>` completion in progress.
@@ -669,6 +672,7 @@ impl Default for VimState {
             qf: Vec::new(),
             qf_idx: 0,
             qf_window: None,
+            help_window: None,
             other_opts: BTreeMap::new(),
             ins_complete: None,
             abbrev_block: 0,
@@ -998,6 +1002,13 @@ impl VimState {
     pub(crate) fn process(&mut self, host: &mut dyn Host, key: Key) {
         if self.confirm.is_some() {
             ex::confirm_key(self, host, key);
+            return;
+        }
+        if key == Key::plain(K::F(1)) && self.mode != Mode::Cmdline {
+            self.reset_to_normal(host);
+            if let Err(error) = help::open(self, host, "", false) {
+                self.set_error(error);
+            }
             return;
         }
         // A `<C-o>` one-shot waiting before this key (also through `:`).
