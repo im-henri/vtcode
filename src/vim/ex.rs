@@ -790,27 +790,27 @@ fn run_one(vim: &mut VimState, host: &mut dyn Host, text: &str) -> R<()> {
                 return Ok(());
             }
             let quit = full != "write" && full != "update";
+            if range.given > 0
+                && let Some(ed) = host.ed_ref()
+                && (range.start > 0
+                    || range.end < Text::of(&ed.rope, ed.vim_buf.trailing_empty).last_line())
+            {
+                host.act(Act::WriteRange {
+                    path,
+                    force: bang,
+                    lines: range.start..=range.end,
+                })?;
+                if quit {
+                    host.act(Act::Quit { force: bang })?;
+                }
+                return Ok(());
+            }
             if write && quit && path.is_none() {
                 // Saved and closed together: the save is synchronous, so a
                 // failed save keeps the window open.
                 return host.act(Act::WriteQuit { force: bang });
             }
             if write {
-                if range.given > 0
-                    && path.is_some()
-                    && !(range.start == 0
-                        && range.end
-                            == Text::of(
-                                &host.ed_ref().unwrap().rope,
-                                host.ed_ref().unwrap().vim_buf.trailing_empty,
-                            )
-                            .last_line())
-                {
-                    return Err(
-                        "E140: Writing part of a file is not supported; use :'<,'>w !cat > file"
-                            .into(),
-                    );
-                }
                 host.act(Act::Write {
                     path,
                     force: bang,

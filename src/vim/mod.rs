@@ -297,6 +297,11 @@ pub(crate) enum Act {
         force: bool,
         rename: bool,
     },
+    WriteRange {
+        path: Option<String>,
+        force: bool,
+        lines: std::ops::RangeInclusive<usize>,
+    },
     WriteAll,
     Quit {
         force: bool,

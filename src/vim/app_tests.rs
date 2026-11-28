@@ -165,6 +165,23 @@ fn write_to_another_path_keeps_the_original_file_and_modified_flag() {
 }
 
 #[test]
+fn visual_write_exports_complete_lines_in_the_document_line_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = vim_app("one\r\ntwo\r\nthree\r\nfour");
+    app.explorer.root = dir.path().to_owned();
+    let original = dir.path().join("original.txt");
+    app.editor_mut().unwrap().file_path = Some(original.clone());
+    keys(&mut app, "jlvj:w selected.txt<CR>");
+
+    assert_eq!(
+        std::fs::read(dir.path().join("selected.txt")).unwrap(),
+        b"two\r\nthree\r\n"
+    );
+    assert_eq!(app.editor().unwrap().file_path.as_ref(), Some(&original));
+    assert_eq!(text(&app), "one\r\ntwo\r\nthree\r\nfour");
+}
+
+#[test]
 fn visual_selection_is_mirrored_for_rendering_and_commands() {
     let mut app = vim_app("one two\nthree");
     keys(&mut app, "vl");

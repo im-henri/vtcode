@@ -2194,6 +2194,25 @@ pub(crate) fn act_on(app: &mut App, act: Act) -> Result<(), String> {
                 }
             }
         }
+        Act::WriteRange { path, force, lines } => {
+            let ed = app.editor().ok_or("E32: No file name")?;
+            let current = ed.file_path.as_ref().or(ed.vim_buf.intended_path.as_ref());
+            let target = match path {
+                Some(path) => open_path(app, &path)?,
+                None => current.cloned().ok_or("E32: No file name")?,
+            };
+            if !force && current.is_some_and(|current| App::same_open_path(current, &target)) {
+                return Err("E140: Use ! to write partial buffer".into());
+            }
+            let text = Text::of(&ed.rope, ed.vim_buf.trailing_empty);
+            let start = text.line_start(*lines.start());
+            let end = text.line_end(*lines.end());
+            let mut rope = ropey::Rope::from(ed.rope.slice(start..end));
+            // Including the last selected line's terminator also handles an
+            // empty selected line and files whose last line has no terminator.
+            rope.insert(rope.len_chars(), exec::doc_eol(ed));
+            write_snapshot(app, target, rope, force)
+        }
         Act::WriteAll => {
             app.execute_palette_command("save_all");
             Ok(())
