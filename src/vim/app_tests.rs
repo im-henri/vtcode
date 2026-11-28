@@ -182,6 +182,21 @@ fn visual_write_exports_complete_lines_in_the_document_line_format() {
 }
 
 #[test]
+fn read_loads_lines_into_an_empty_buffer_without_a_leading_blank() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("data.txt"), "  one\ntwo\n").unwrap();
+    std::fs::write(dir.path().join("empty.txt"), "").unwrap();
+    let mut app = vim_app("");
+    app.explorer.root = dir.path().to_owned();
+    keys(&mut app, ":r data.txt<CR>");
+    assert_eq!(text(&app), "  one\ntwo\n");
+    assert_eq!(cursor(&app), (0, 2));
+    keys(&mut app, ":r empty.txt<CR>");
+    assert_eq!(text(&app), "  one\ntwo\n");
+    assert_eq!(cursor(&app), (0, 2));
+}
+
+#[test]
 fn visual_selection_is_mirrored_for_rendering_and_commands() {
     let mut app = vim_app("one two\nthree");
     keys(&mut app, "vl");

@@ -81,6 +81,14 @@ fn split_bar(line: &str) -> Vec<String> {
     ]
     .contains(&name.as_str())
         || trimmed.contains('!') && name.is_empty()
+        || matches!(
+            name.as_str(),
+            "r" | "re" | "rea" | "read" | "w" | "wr" | "wri" | "writ" | "write"
+        ) && trimmed
+            .get(trimmed.find(&name).unwrap_or(0) + name.len()..)
+            .is_some_and(|arg| {
+                arg.starts_with(char::is_whitespace) && arg.trim_start().starts_with('!')
+            })
     {
         return vec![line.to_string()];
     }
@@ -1275,39 +1283,38 @@ fn run_one(vim: &mut VimState, host: &mut dyn Host, text: &str) -> R<()> {
             }
         }
         "read" => {
-            let Some(ed) = host.ed() else {
-                return Ok(());
-            };
-            let line = if range.given > 0 {
-                range.end
-            } else {
-                ed.cursor_line
-            };
-            let _ = ed;
-            let text = if let Some(cmd) = arg_trim.strip_prefix('!') {
+            if read_only(host) {
+                return Err("E21: Cannot make changes, 'modifiable' is off".into());
+            }
+            let command = arg_trim.strip_prefix('!').or(bang.then_some(arg_trim));
+            let value = if let Some(cmd) = command {
                 shell(host, cmd.trim(), None)?
             } else {
-                let path = expand_path(host, &arg);
+                let path = expand_path(host, if arg_trim.is_empty() { "%" } else { &arg });
                 std::fs::read_to_string(&path)
-                    .map_err(|e| format!("E484: Can't open file {arg_trim}: {e}"))?
+                    .map_err(|e| format!("E484: Can't open file {}: {e}", path.display()))?
             };
+            if value.is_empty() {
+                return Ok(());
+            }
             let Some(ed) = host.ed() else {
                 return Ok(());
             };
-            ed.cursor_line = line;
-            let mut text = exec::plain(&text);
-            if !text.ends_with('\n') {
-                text.push('\n');
+            if range.given > 0 {
+                ed.cursor_line = range.end;
             }
+            let above = (range.given > 0 && s_starts_zero(text))
+                || (command.is_none() && ed.rope.len_chars() == 0);
             super::ops::put_value(
                 vim,
                 ed,
-                &Reg::new(text, RegKind::Line),
-                false,
+                &Reg::new(exec::plain(&value), RegKind::Line),
+                above,
                 false,
                 false,
                 1,
             );
+            update_curswant(vim, ed);
             Ok(())
         }
         "=" => {
