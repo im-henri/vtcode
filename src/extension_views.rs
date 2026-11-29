@@ -1135,7 +1135,7 @@ pub(crate) fn draw_active_view(f: &mut Frame, app: &mut App, area: Rect) -> bool
             payload,
         );
     }
-    crate::extension_surface::render_frame(f.buffer_mut(), area, &frame, &app.colors);
+    crate::extension_surface::draw(f, app, area, &frame);
     if !app.rendering_inactive_editor
         && app.active_pane == crate::app::ActivePane::Editor
         && let Some((column, row)) = frame

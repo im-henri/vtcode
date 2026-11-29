@@ -827,6 +827,8 @@ pub enum BackgroundResult {
     },
     /// A file's lines were matched to a reviewed revision.
     CommentLines(Box<crate::extension_comments::Mapped>),
+    /// Code in an extension's view was colored.
+    ExtensionSyntax(Box<crate::extension_surface::Colored>),
     /// New credentials were checked with their server.
     ExtensionSignIn {
         prompt: u64,

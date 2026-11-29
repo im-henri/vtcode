@@ -295,7 +295,11 @@ fn background_work_cannot_change_anything_or_open_dialogs() {
     );
     assert!(idle(&context));
     wait(&context.request(request("PUT", "/items/1"), true).unwrap()).unwrap();
-    assert_eq!(lock(&server.seen).len(), 2);
+    let seen = lock(&server.seen).clone();
+    assert_eq!(seen.len(), 2);
+    let put = seen[1].to_ascii_lowercase();
+    assert!(put.starts_with("put ") && put.lines().any(|line| line == "content-length: 0"));
+    assert!(!put.contains("transfer-encoding"), "{put}");
     context.sign_out(0).unwrap();
 }
 

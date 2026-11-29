@@ -224,9 +224,16 @@ impl Rig {
                 .extension_manager
                 .get_view(&view.extension_id, &view.view_id)
                 .unwrap();
-            let focused = view.frame.unwrap().lines.iter().flatten().any(|span| {
-                matches!(span.background.as_str(), "buttonPrimaryHover" | "selection")
-                    && span.text.contains(label)
+            let focused = view.frame.unwrap().lines.iter().any(|line| {
+                // Text boxes light up their border, buttons get brackets and
+                // rows, which have several parts, change color.
+                let lit = line
+                    .iter()
+                    .any(|span| span.role == "accent" && span.background == "input");
+                line.iter().any(|span| {
+                    (lit || span.background == "listActive" || span.text.contains("[ "))
+                        && span.text.contains(label)
+                })
             });
             if focused {
                 return self.key(KeyCode::Enter);
@@ -318,9 +325,9 @@ fn gerrit_wasm_shows_comments_and_publishes_only_confirmed_reviews() {
     });
     rig.choose("Review…");
     rig.wait("the review", |_, screen| {
-        screen.contains("Drafts to publish: 1")
+        screen.contains("Drafts to publish (1)")
     });
-    rig.choose("[ + ]");
+    rig.choose("+1");
     rig.choose("Send review…");
     let confirm = |app: &App, screen: &str| {
         app.service_prompt.is_some()
@@ -378,7 +385,7 @@ fn gerrit_wasm_stays_within_fuel_and_forgets_everything_on_sign_out() {
     rig.wait("the change", |_, screen| {
         screen.contains("Check each step.")
     });
-    rig.choose("src/a.rs");
+    rig.choose("a.rs");
     rig.wait("the large diff", |_, screen| {
         screen.contains("let value_5 = compute(5);")
     });

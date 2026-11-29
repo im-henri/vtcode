@@ -141,6 +141,14 @@ pub struct Span {
     pub bold: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub underline: bool,
+    /// Color the text as code from a file with this name, such as `src/a.rs`.
+    /// It replaces the role's color as soon as it is ready.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub syntax: String,
+    /// Draw the workbench's icon for a file with this name over the span.
+    /// Use two spaces as its text.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
 }
 
 impl Span {
@@ -158,6 +166,19 @@ impl Span {
     pub fn bold(mut self) -> Self {
         self.bold = true;
         self
+    }
+    /// Color this text like code in `file`. Only the name is used.
+    pub fn code(mut self, file: &str) -> Self {
+        self.syntax = file.into();
+        self
+    }
+    /// The icon of `file`, two columns wide. Only the name is used.
+    pub fn icon(file: &str) -> Self {
+        Self {
+            text: "  ".into(),
+            icon: file.into(),
+            ..Self::default()
+        }
     }
 }
 

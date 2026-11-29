@@ -605,23 +605,36 @@ fn clip(text: &str, width: usize) -> String {
     out
 }
 
-fn summary(items: &[&Placed]) -> (String, bool) {
+/// Below this, the message matters more than who wrote it.
+const ROOM_FOR_AUTHOR: usize = 40;
+
+fn summary(items: &[&Placed], room: usize) -> String {
     let unresolved = items.iter().any(|item| item.thread().unresolved);
     let shown = items
         .iter()
         .find(|item| item.thread().unresolved == unresolved)
         .expect("a row with comments");
     let thread = shown.thread();
-    let last = thread.comments.last().expect("threads are never empty");
-    let mut text = format!(
-        "◆ {}: {}",
-        last.author,
-        last.text.lines().next().unwrap_or("")
-    );
-    if last.draft {
-        text = format!("◆ Draft: {}", last.text.lines().next().unwrap_or(""));
-    }
+    // An unsent answer must not hide the comment it answers.
+    let last = thread
+        .comments
+        .iter()
+        .rfind(|comment| !comment.draft)
+        .or(thread.comments.last())
+        .expect("threads are never empty");
+    let first = last.text.lines().next().unwrap_or("");
+    let mut text = if last.draft {
+        format!("◆ Draft: {first}")
+    } else if room < ROOM_FOR_AUTHOR {
+        format!("◆ {first}")
+    } else {
+        format!("◆ {}: {first}", last.author)
+    };
     let mut notes = Vec::new();
+    let drafts = items.iter().flat_map(|item| &item.thread().comments);
+    if !last.draft && drafts.into_iter().any(|comment| comment.draft) {
+        notes.push("draft".into());
+    }
     let others: usize = items
         .iter()
         .map(|item| item.thread().comments.len())
@@ -640,7 +653,7 @@ fn summary(items: &[&Placed]) -> (String, bool) {
         // Counts survive clipping because they come before the message.
         text = text.replacen('◆', &format!("◆ ({})", notes.join(", ")), 1);
     }
-    (text, unresolved)
+    text
 }
 
 /// Summaries go only into empty cells, so they never hide code, blame text
@@ -695,7 +708,7 @@ fn draw_summaries(f: &mut Frame, app: &mut App) {
             if here.is_empty() {
                 continue;
             }
-            let (text, unresolved) = summary(&here);
+            let unresolved = here.iter().any(|item| item.thread().unresolved);
             let y = code.y + row as u16;
             let buffer = f.buffer_mut();
             let used = (code.left()..code.right())
@@ -735,7 +748,7 @@ fn draw_summaries(f: &mut Frame, app: &mut App) {
             if room < 3 {
                 continue;
             }
-            let text = clip(&text, room);
+            let text = clip(&summary(&here, room), room);
             let area = Rect::new(used, y, text.width() as u16, 1);
             let background = buffer[(used, y)].bg;
             buffer.set_stringn(used, y, &text, room, Style::default().fg(color(background)));

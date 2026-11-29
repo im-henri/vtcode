@@ -632,7 +632,13 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     dialog.hits.clear();
     dialog.readable = false;
 
-    let intro = wrap(&intro(dialog), inner_width);
+    let intro = intro(dialog);
+    // Where the extension came from is secondary, except when it changed.
+    let source = match dialog.kind {
+        Kind::Approve { .. } => 0,
+        _ => wrap(intro.lines().next().unwrap_or(""), inner_width).len(),
+    };
+    let intro = wrap(&intro, inner_width);
     let error = dialog
         .error
         .as_ref()
@@ -687,7 +693,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     let mut y = area.y + 1;
     let row = |y: u16| Rect::new(x, y, inner_width as u16, 1);
     for (index, line) in intro.iter().enumerate() {
-        let style = if index == 0 { muted } else { text };
+        let style = if index < source { muted } else { text };
         f.render_widget(Paragraph::new(line.as_str()).style(style), row(y));
         y += 1;
     }

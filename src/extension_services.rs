@@ -619,6 +619,12 @@ fn perform(
             .body(serde_json::to_vec(body).map_err(|error| error.to_string())?)
             .map_err(|_| "Invalid request")
             .map(|request| agent().run(request)),
+        // Without this, ureq sends an empty chunked body, which some servers
+        // refuse. This sends the usual `Content-Length: 0`.
+        None if matches!(method, Method::Put | Method::Post) => builder
+            .body(Vec::new())
+            .map_err(|_| "Invalid request")
+            .map(|request| agent().run(request)),
         None => builder
             .body(())
             .map_err(|_| "Invalid request")

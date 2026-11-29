@@ -191,9 +191,19 @@ Foreground roles: `text`, `muted`, `accent`, `offset`, `changed`, `warning`,
 `selection`, `cursor`, `match`, `hover`. Controls use the workbench's own
 colors: `button`, `buttonHover`, `buttonPrimary`, `buttonPrimaryHover` and
 `input` (text on them defaults to the control's foreground; other foreground
-roles still apply). Scrollbars use `scrollbar` for the track and
+roles still apply). To match panels such as Source Control, draw on `panel`, use
+`section` for full-width section headers, `listHover`, `listActive` and
+`listInactive` for hovered, focused and otherwise selected rows, and `badge` for
+badges. `added` and `removed` are the diff editor's line colors. `gitAdded`,
+`gitModified`, `gitDeleted` and `gitRenamed` are status text colors, `border` is
+for lines and boxes, and `placeholder` is for hints in empty inputs.
+`Span::code(file)` colors a line like code in that file, and `Span::icon(file)`
+draws its file icon. They only use the file's name and never open it. Each line
+is colored on its own, so text inside a multi-line comment may look like code.
+Scrollbars use `scrollbar` for the track and
 `scrollbarThumb`, `scrollbarThumbHover`, `scrollbarThumbActive` for the thumb;
-draw them as spaces. Older hosts render these as the editor background, so keep
+draw them as spaces, or use the same names as
+text roles for slim `▐` scrollbars. Older hosts render these as the editor background, so keep
 a visible label such as brackets if that matters. Unknown roles use the editor defaults. Bold and
 underline are supported. The host uses the active theme's colors and clips drawing
 to the viewport. Control characters in span text are rejected. Use Unicode
