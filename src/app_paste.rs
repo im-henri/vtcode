@@ -20,6 +20,8 @@ struct Focus {
     document: Option<u64>,
     input: Option<crate::text_input::TextInputId>,
     terminal: Option<usize>,
+    /// A token pasted into a dialog must not land in a file if it closes.
+    prompt: Option<u64>,
 }
 
 impl Focus {
@@ -36,6 +38,7 @@ impl Focus {
             .flatten(),
             input,
             terminal,
+            prompt: crate::ui_service_prompt::open_id(app),
         }
     }
 }

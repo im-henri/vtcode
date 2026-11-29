@@ -48,6 +48,8 @@ fn next_wait_at(app: &App, now: Instant) -> Option<Duration> {
 }
 
 pub(crate) fn dispatch(app: &mut App) {
+    app.extension_manager
+        .dispatch_comment_events(&mut app.background);
     let mut due: rustc_hash::FxHashMap<String, Vec<String>> = rustc_hash::FxHashMap::default();
     let now = Instant::now();
     for (id, handler) in handlers(app) {

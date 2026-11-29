@@ -825,6 +825,13 @@ pub enum BackgroundResult {
         result: Result<(), String>,
         runtime: crate::extensions::ExtensionRuntimeBox,
     },
+    /// A file's lines were matched to a reviewed revision.
+    CommentLines(Box<crate::extension_comments::Mapped>),
+    /// New credentials were checked with their server.
+    ExtensionSignIn {
+        prompt: u64,
+        result: Result<crate::extension_services::Verified, String>,
+    },
     /// Periodic extension discovery completed outside the event loop.
     ExtensionsDiscovered {
         generation: u64,

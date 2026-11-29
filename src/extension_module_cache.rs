@@ -56,17 +56,16 @@ pub(crate) fn warm(discovered: &[crate::extension_manifest::DiscoveredExtension]
 }
 
 #[cfg(not(test))]
-pub(crate) fn load(engine: &Engine, wasm: &Path) -> wasmtime::Result<Module> {
+pub(crate) fn load(engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Module> {
     load_in(
         &crate::portable::data_dir().join("wasm-cache"),
         engine,
-        wasm,
+        bytes,
     )
 }
 
-fn load_in(dir: &Path, engine: &Engine, wasm: &Path) -> wasmtime::Result<Module> {
-    let bytes = std::fs::read(wasm)?;
-    let path = dir.join(entry_name(engine, &bytes));
+fn load_in(dir: &Path, engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Module> {
+    let path = dir.join(entry_name(engine, bytes));
     // SAFETY: only this module writes the cache directory, which is the
     // user's own data directory, and each file is renamed into place after
     // it was fully written. Wasmtime still rejects an artifact built by an
@@ -74,7 +73,7 @@ fn load_in(dir: &Path, engine: &Engine, wasm: &Path) -> wasmtime::Result<Module>
     if let Ok(module) = unsafe { Module::deserialize_file(engine, &path) } {
         return Ok(module);
     }
-    let compiled = compile(engine, &bytes)?;
+    let compiled = compile(engine, bytes)?;
     store(dir, &path, &compiled);
     // SAFETY: `compiled` was just produced by this engine.
     unsafe { Module::deserialize(engine, &compiled) }
@@ -149,7 +148,7 @@ mod tests {
             .stack_size(512 * 1024)
             .spawn(move || {
                 let engine = crate::extensions::new_extension_engine();
-                load_in(&cache, &engine, &wasm).map(drop)
+                load_in(&cache, &engine, &std::fs::read(&wasm)?).map(drop)
             })
             .unwrap()
             .join()
@@ -165,14 +164,14 @@ mod tests {
         std::fs::write(&wasm, WAT).unwrap();
         let engine = crate::extensions::new_extension_engine();
 
-        let first = load_in(&cache, &engine, &wasm).unwrap();
+        let first = load_in(&cache, &engine, &std::fs::read(&wasm).unwrap()).unwrap();
         assert!(first.get_export("vtcode_activate").is_some());
         let cached: Vec<_> = std::fs::read_dir(&cache).unwrap().flatten().collect();
         assert_eq!(cached.len(), 1, "one artifact, no partial file left");
         let artifact = cached[0].path();
         let written = std::fs::metadata(&artifact).unwrap().modified().unwrap();
 
-        load_in(&cache, &engine, &wasm).unwrap();
+        load_in(&cache, &engine, &std::fs::read(&wasm).unwrap()).unwrap();
         assert_eq!(
             std::fs::metadata(&artifact).unwrap().modified().unwrap(),
             written,
@@ -181,13 +180,13 @@ mod tests {
 
         // A damaged artifact is replaced instead of failing activation.
         std::fs::write(&artifact, b"not a module").unwrap();
-        assert!(load_in(&cache, &engine, &wasm).is_ok());
+        assert!(load_in(&cache, &engine, &std::fs::read(&wasm).unwrap()).is_ok());
         assert!(unsafe { Module::deserialize_file(&engine, &artifact) }.is_ok());
 
         // A changed extension build gets its own artifact.
         let changed = WAT.replace("i32.const 0", "i32.const 1");
         std::fs::write(&wasm, changed).unwrap();
-        load_in(&cache, &engine, &wasm).unwrap();
+        load_in(&cache, &engine, &std::fs::read(&wasm).unwrap()).unwrap();
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 2);
     }
 
@@ -197,6 +196,6 @@ mod tests {
         let wasm = dir.path().join("bad.wasm");
         std::fs::write(&wasm, b"\0asm garbage").unwrap();
         let engine = crate::extensions::new_extension_engine();
-        assert!(load_in(&dir.path().join("cache"), &engine, &wasm).is_err());
+        assert!(load_in(&dir.path().join("cache"), &engine, b"\0asm garbage").is_err());
     }
 }

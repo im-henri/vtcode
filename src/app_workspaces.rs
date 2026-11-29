@@ -1001,6 +1001,22 @@ impl App {
                 Service::Extensions => {
                     changed |= app.apply_extension_text_edits();
                     crate::extension_scheduler::dispatch(app);
+                    for page in app.extension_manager.take_requested_pages() {
+                        app.open_external(crate::external_open::Request::Url(page));
+                    }
+                    for (notice, failed) in app.extension_manager.take_notices() {
+                        if failed {
+                            app.notify_error(notice);
+                        } else {
+                            app.notify(notice);
+                        }
+                        changed = true;
+                    }
+                    changed |= crate::extension_comments::poll(app);
+                    // Dialogs open only in the workspace the user is looking at.
+                    if app.workspace_is_displayed() {
+                        changed |= crate::ui_service_prompt::poll(app);
+                    }
                 }
             }
             let displayed = changed && app.workspace_is_displayed();

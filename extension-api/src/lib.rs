@@ -1,5 +1,6 @@
 pub const API_VERSION: &str = "2";
 pub mod editor;
+pub mod review;
 
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "vtcode")]

@@ -37,6 +37,14 @@ fn validate_manifest_source(
     manifest: &crate::extension_manifest::ExtensionManifest,
     require_repository: bool,
 ) -> Result<(), String> {
+    crate::extension_service_policy::validate(&manifest.services)?;
+    if let Some(unknown) = manifest
+        .permissions
+        .iter()
+        .find(|permission| *permission != "repository")
+    {
+        return Err(format!("Unknown permission `{unknown}`"));
+    }
     let id = manifest.id.as_str();
     if id.is_empty()
         || id.len() > 100

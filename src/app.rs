@@ -801,6 +801,9 @@ pub(crate) struct App {
     pub hunk_popup_line: usize,
     pub hunk_popup_status: char,
     pub(crate) hunk_peek: Option<crate::ui_hunk_peek::HunkPeek>,
+    pub(crate) comment_maps: crate::extension_comments::Maps,
+    pub(crate) comment_peek: Option<crate::ui_comment_peek::Peek>,
+    pub(crate) service_prompt: Option<Box<crate::ui_service_prompt::Dialog>>,
     pub(crate) hunk_preview_feedback: Option<crate::hunk_preview::Feedback>,
     pub(crate) hunk_popup_generation: u64,
     pub(crate) hunk_preview_continuation: Option<crate::hunk_preview::Continuation>,
@@ -1865,6 +1868,9 @@ impl App {
             hunk_popup_line: 0,
             hunk_popup_status: ' ',
             hunk_peek: None,
+            comment_maps: Default::default(),
+            comment_peek: None,
+            service_prompt: None,
             hunk_preview_feedback: None,
             hunk_popup_generation: 0,
             hunk_preview_continuation: None,
@@ -2219,6 +2225,8 @@ impl App {
                     | crate::background::BackgroundResult::ExtensionsInitialized { .. }
                     | crate::background::BackgroundResult::ExtensionViewEventDone { .. }
                     | crate::background::BackgroundResult::ExtensionTickDone { .. }
+                    | crate::background::BackgroundResult::CommentLines(_)
+                    | crate::background::BackgroundResult::ExtensionSignIn { .. }
                     | crate::background::BackgroundResult::ExternalThemesLoaded(_)
                     | crate::background::BackgroundResult::SyntaxAssetsLoaded { .. }
                     | crate::background::BackgroundResult::GitLineDiff { .. }
@@ -4027,6 +4035,14 @@ impl App {
                     }
                     self.refresh_open_extension_view_tabs();
                     self.resume_pending_extension_scan();
+                }
+                crate::background::BackgroundResult::CommentLines(mapped) => {
+                    self.comment_maps.finish(*mapped);
+                    has_visual_changes = true;
+                }
+                crate::background::BackgroundResult::ExtensionSignIn { prompt, result } => {
+                    crate::ui_service_prompt::finish_sign_in(self, prompt, result);
+                    has_visual_changes = true;
                 }
                 crate::background::BackgroundResult::ExtensionsDiscovered {
                     generation,

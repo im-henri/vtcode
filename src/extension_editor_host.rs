@@ -18,12 +18,17 @@ pub(crate) fn check_text_conflict(host: &HostState, path: &std::path::Path) -> R
     Ok(())
 }
 
-fn fail(host: &mut HostState, error: impl ToString) -> i32 {
+pub(crate) fn fail(host: &mut HostState, error: impl ToString) -> i32 {
     host.last_host_error = error.to_string();
     -1
 }
 
-fn write_payload(caller: &mut Caller<'_, HostState>, ptr: i32, max: i32, bytes: &[u8]) -> i32 {
+pub(crate) fn write_payload(
+    caller: &mut Caller<'_, HostState>,
+    ptr: i32,
+    max: i32,
+    bytes: &[u8],
+) -> i32 {
     if ptr < 0 || max < 0 {
         return fail(caller.data_mut(), "Invalid guest memory range");
     }

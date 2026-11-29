@@ -226,7 +226,19 @@ impl ExtensionManager {
             .retain(|(owner, _), _| owner != &id);
         self.tick_yield_to_input.remove(&id);
         drop(staging); // Deletes the moved files.
+        Self::sign_out_removed(&id, managed)?;
         self.remember_disabled(&id, false, Ok(format!("Removed extension: {name}")))
+    }
+
+    /// Uninstalling ends the extension's access. A copy inside an opened
+    /// folder never had any, so removing one must not touch the real account.
+    fn sign_out_removed(id: &str, managed: bool) -> Result<(), String> {
+        if !managed {
+            return Ok(());
+        }
+        crate::extension_services::forget_extension(id).map_err(|error| {
+            format!("The extension was removed, but signing it out failed: {error}")
+        })
     }
 
     /// Remove a linked-in extension: the link goes, its target is untouched.
@@ -281,6 +293,11 @@ impl ExtensionManager {
 
     pub(crate) fn set_record_error(record: &mut ExtensionRecord, error: &str, status: &str) {
         record.runtime = None;
+        record.services = None;
+        record.comments = None;
+        record.event_handler = None;
+        record.requested_page = None;
+        record.notice = None;
         record.commands.clear();
         record.views.clear();
         record.overlays.clear();
@@ -367,12 +384,20 @@ impl ExtensionManager {
                 crate::extensions::test_extension_engine().clone()
             }
         });
+        // Service approval covers these exact bytes, so hash what is compiled
+        // rather than reading the file again after it could have changed.
+        let bytes = std::fs::read(&record.wasm_path)
+            .map_err(|error| format!("Failed reading module: {error}"))?;
+        let services = crate::extension_services::Context::new(
+            &record.manifest,
+            &record.manifest_path,
+            crate::extension_service_policy::hex(&<sha2::Sha256 as sha2::Digest>::digest(&bytes)),
+            &crate::portable::data_dir().join("extensions"),
+        );
         #[cfg(not(test))]
-        let module = crate::extension_module_cache::load(engine, &record.wasm_path);
+        let module = crate::extension_module_cache::load(engine, &bytes);
         #[cfg(test)]
-        let module = std::fs::read(&record.wasm_path)
-            .map_err(wasmtime::Error::from)
-            .and_then(|bytes| crate::extensions::test_extension_module(engine, &bytes));
+        let module = crate::extensions::test_extension_module(engine, &bytes);
         let module = module.map_err(|err| format!("Failed compiling module: {err}"))?;
         let mut linker = Linker::new(engine);
         crate::extension_host::define_host_functions(&mut linker)?;
@@ -382,6 +407,12 @@ impl ExtensionManager {
             HostState {
                 extension_id: record.manifest.id.clone(),
                 settings_file_path: Some(settings_file.to_path_buf()),
+                services: services.clone(),
+                repository_access: record
+                    .manifest
+                    .permissions
+                    .iter()
+                    .any(|permission| permission == "repository"),
                 ..Default::default()
             },
         );
@@ -425,6 +456,7 @@ impl ExtensionManager {
             .status
             .clone()
             .unwrap_or_else(|| "Loaded".to_string());
+        record.services = services;
         record.runtime = Some(ExtensionRuntime { store, instance });
         Self::pull_runtime_state(record);
         Ok(())
@@ -445,6 +477,11 @@ impl ExtensionManager {
             record.status_text = "Unloaded".to_string();
         }
         record.runtime = None;
+        record.services = None;
+        record.comments = None;
+        record.event_handler = None;
+        record.requested_page = None;
+        record.notice = None;
         record.commands.clear();
         record.views.clear();
         record.overlays.clear();
@@ -512,6 +549,10 @@ impl ExtensionManager {
             let ext_diags: Vec<ExtensionDiagnostic> =
                 host.extension_diagnostics.drain(..).collect();
             let clear_diag_files: Vec<String> = host.clear_diagnostics_files.drain(..).collect();
+            record.comments = host.comments.clone();
+            record.event_handler = host.event_handler.clone();
+            record.requested_page = host.requested_page.take();
+            record.notice = host.notice.take();
             clear_invocation_context(host);
             (
                 status,

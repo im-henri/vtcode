@@ -3356,6 +3356,11 @@ fn extension_list_app() -> App {
             text_edit_requests: vec![],
             published_diagnostics: Default::default(),
             diagnostics_version: 0,
+            services: None,
+            comments: None,
+            event_handler: None,
+            requested_page: None,
+            notice: None,
         })
         .collect();
     app

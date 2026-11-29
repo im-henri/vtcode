@@ -403,6 +403,26 @@ impl App {
             },
             None,
         ));
+        // Always available: it must work when an extension is broken or gone.
+        for (name, id) in [
+            (
+                "Extensions: Sign Out of All Accounts",
+                "extensions_sign_out_all",
+            ),
+            ("Comments: Open Comments on This Line", "comments_open"),
+            ("Comments: Add Comment", "comments_add"),
+            ("Comments: Go to Next Comment", "comments_next"),
+            ("Comments: Go to Previous Comment", "comments_prev"),
+        ] {
+            commands.push((
+                PaletteCommand {
+                    name: name.to_string(),
+                    shortcut: String::new(),
+                    id: std::borrow::Cow::Borrowed(id),
+                },
+                None,
+            ));
+        }
         if self.extension_manager.is_empty() {
             return commands;
         }

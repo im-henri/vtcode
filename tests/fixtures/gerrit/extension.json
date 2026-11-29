@@ -1,0 +1,34 @@
+{
+  "id": "vtcode.gerrit",
+  "name": "Gerrit",
+  "version": "0.1.0",
+  "description": "Review Gerrit changes: comments beside your code, a change dashboard, diffs, drafts and votes.",
+  "apiVersion": "2",
+  "main": "gerrit.wasm",
+  "permissions": ["repository"],
+  "buttons": [
+    { "command": "gerrit.open", "title": "Open" },
+    { "command": "gerrit.account", "title": "Account" }
+  ],
+  "services": [
+    {
+      "id": "gerrit",
+      "title": "Gerrit",
+      "verify": "/a/accounts/self",
+      "requests": [
+        { "method": "GET", "path": "/a/changes/", "query": ["q", "n", "o"] },
+        { "method": "GET", "path": "/a/changes/{}/detail", "query": ["o"] },
+        { "method": "GET", "path": "/a/changes/{}/comments" },
+        { "method": "GET", "path": "/a/changes/{}/drafts" },
+        { "method": "GET", "path": "/a/changes/{}/revisions/{}/ported_comments" },
+        { "method": "GET", "path": "/a/changes/{}/revisions/{}/ported_drafts" },
+        { "method": "GET", "path": "/a/changes/{}/revisions/{}/files/{}/diff", "query": ["context"] },
+        { "method": "PUT", "path": "/a/changes/{}/revisions/{}/drafts" },
+        { "method": "PUT", "path": "/a/changes/{}/revisions/{}/drafts/{}" },
+        { "method": "DELETE", "path": "/a/changes/{}/revisions/{}/drafts/{}" },
+        { "method": "POST", "path": "/a/changes/{}/revisions/{}/review", "confirm": true }
+      ],
+      "browse": ["/c/{}"]
+    }
+  ]
+}

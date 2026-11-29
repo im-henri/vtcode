@@ -23,6 +23,11 @@ fn start_shortcut_chord(app: &mut App, stroke: crate::app_shortcuts::Stroke) {
 
 /// Handle a keyboard event. Returns `true` when the application should exit.
 pub(crate) fn handle_keyboard_event(app: &mut App, key: crossterm::event::KeyEvent) -> bool {
+    // Real keys went to the trusted dialog already. Anything that gets here
+    // is replayed, and a recorded Enter must not approve a request.
+    if app.service_prompt.is_some() {
+        return false;
+    }
     app.update_link_hover_key(key);
     if matches!(key.code, KeyCode::Modifier(_))
         || key.kind == crossterm::event::KeyEventKind::Release
@@ -66,6 +71,9 @@ pub(crate) fn handle_keyboard_event_inner(app: &mut App, key: crossterm::event::
         return false;
     }
     if app.handle_shortcut_editor_key(key) {
+        return false;
+    }
+    if crate::ui_comment_peek::handle_key(app, key) {
         return false;
     }
     // The visible read-only preview owns clipboard and editing shortcuts

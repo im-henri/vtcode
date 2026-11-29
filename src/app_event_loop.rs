@@ -716,6 +716,18 @@ pub(crate) fn handle_paste_input(app: &mut App, text: &str) {
 }
 
 fn handle_paste_input_value(app: &mut App, value: std::borrow::Cow<'_, str>) {
+    if app.service_prompt.is_some() {
+        if app.accept_terminal_paste() {
+            crate::ui_service_prompt::paste(app, value.as_ref());
+        }
+        return;
+    }
+    if crate::ui_comment_peek::captures(app) {
+        if app.accept_terminal_paste() {
+            crate::ui_comment_peek::paste(app, value.as_ref());
+        }
+        return;
+    }
     if crate::ui_status::gptcomplete_menu_open(app) {
         return;
     }
@@ -800,6 +812,12 @@ pub(crate) fn handle_keyboard_input(
     mut key: crossterm::event::KeyEvent,
 ) -> bool {
     app.cancel_wheel_scroll();
+    // A trusted dialog may hold a secret. It reads input before macros, the
+    // screencast overlay, shortcuts or Vim can record or react to it.
+    if crate::ui_service_prompt::handle_key(app, key) {
+        note_user_activity(app);
+        return false;
+    }
     let _foreground = app.vtcomplete_worker.activity().enter();
     let _input_priority = crate::worker_priority::InputPriority::new(
         app.terminal_has_focus && key.kind != crossterm::event::KeyEventKind::Release,
@@ -894,6 +912,9 @@ pub(crate) fn handle_mouse_input(
 ) -> bool {
     let _foreground = app.vtcomplete_worker.activity().enter();
     use crossterm::event::MouseEventKind;
+    if crate::ui_service_prompt::handle_mouse(app, mouse) {
+        return true;
+    }
     let _input_priority = crate::worker_priority::InputPriority::new(
         app.terminal_has_focus && mouse.kind != MouseEventKind::Moved,
     );

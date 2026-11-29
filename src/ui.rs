@@ -445,6 +445,8 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         crate::ui_modal::draw_active(f, app);
         app.draw_text_input_context_menu(f);
         crate::ui_loading::finish_frame(app, std::time::Instant::now());
+        // Last, so nothing an extension draws can cover a trusted dialog.
+        crate::ui_service_prompt::draw(f, app);
         return;
     }
     app.folder_browser_area = None;
@@ -780,6 +782,7 @@ fn draw_workbench(f: &mut Frame, app: &mut App, pending_diff: bool) {
 }
 
 fn draw_overlays(f: &mut Frame, app: &mut App) {
+    crate::ui_comment_peek::draw(f, app);
     app.dismiss_moved_activity_overflow();
     if app.sidebar_is_visible() && app.sidebar_view == crate::app::SidebarView::Search {
         crate::ui_search_controls::draw_tooltip(
@@ -1198,6 +1201,8 @@ fn draw_overlays(f: &mut Frame, app: &mut App) {
     crate::app_shortcuts::draw_editor(f, app);
     app.draw_text_input_context_menu(f);
     crate::ui_loading::finish_frame(app, std::time::Instant::now());
+    // Last, so nothing an extension draws can cover a trusted dialog.
+    crate::ui_service_prompt::draw(f, app);
 }
 
 #[path = "ui_background_window.rs"]

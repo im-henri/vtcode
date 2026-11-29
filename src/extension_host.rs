@@ -16,6 +16,7 @@ fn len_as_i32(len: usize) -> i32 {
 }
 pub(crate) fn define_host_functions(linker: &mut Linker<HostState>) -> Result<(), String> {
     crate::extension_editor_host::define(linker)?;
+    crate::extension_service_host::define(linker)?;
     linker
         .func_wrap(
             "vtcode",

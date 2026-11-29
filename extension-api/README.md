@@ -282,7 +282,8 @@ The field is optional; older hosts ignore it.
 tools can flush their last accepted state on reload/unload. Reload/unload waits
 for views with staged input (`set_input_pending`) to settle first.
 Clipboard reads are supplied for paste events, and writes return through the
-UI thread. The guest has no WASI filesystem, process, or network capabilities.
+UI thread. The guest has no WASI filesystem, process, or direct network access.
+Authenticated requests go through declared services (below).
 
 For incremental work, call `editor::register_task_handler(export, interval_ms)`.
 These handlers continue while the terminal is idle or unfocused, unlike
@@ -302,6 +303,95 @@ units remain, and always returns true outside a registered background task.
 Return normally, preserving progress for the next callback. This is cooperative:
 the host still enforces the hard fuel limit, and each unit of work must be
 bounded. The clock and fuel checks are host-owned; guests need no WASI clock.
+
+## Authenticated services
+
+An extension can use a web service the user signs in to, without ever handling
+the credential. VTCode owns the sign-in dialog, the stored credential and every
+request. Declare each service in `extension.json`:
+
+```json
+"services": [{
+  "id": "review",
+  "title": "Review server",
+  "verify": "/api/me",
+  "requests": [
+    { "method": "GET", "path": "/api/items/", "query": ["q"] },
+    { "method": "PUT", "path": "/api/items/{}/draft" },
+    { "method": "POST", "path": "/api/items/{}/publish", "confirm": true }
+  ],
+  "browse": ["/items/{}"]
+}]
+```
+
+- `requests` is an allowlist, shown to the user. `{}` matches exactly one path
+  segment. Undeclared methods, paths and query names are refused, as are paths
+  that a server or proxy could decode differently (`..`, `%2e`, `%25`, `;`, `\`).
+  Unknown keys are errors, so a typo cannot silently remove a restriction.
+- `confirm` shows the user the exact request and waits for approval every time.
+  Use it for anything other people can see or that cannot be undone.
+- `verify` is a read-only path that succeeds only with valid credentials. New
+  credentials are stored only after it returns status 200.
+- `browse` lists pages that may be opened in the browser on the same server.
+- **List as little as possible.** Many services can create passwords or keys
+  with ordinary requests. Never use a pattern that could match those.
+
+The user enters the server. Extensions and opened folders cannot set or suggest
+it. Only HTTPS with system certificate trust works, redirects are refused, and
+extensions cannot set headers. Sign-in uses HTTP Basic authentication.
+
+Approval covers the server, the exact Wasm bytes and the exact service
+declaration. If the code or declaration changes, `review::account` returns
+`NeedsApproval` and requests fail until the user allows it. Only extensions in
+the user's own extensions folder can use services, never copies in an opened
+folder. Uninstalling an extension signs it out. Credentials are kept in Windows
+Credential Manager, or in memory until VTCode closes on other systems.
+
+With the `review` module:
+
+- `account(service)` returns the state. The server and user name are only
+  included when it is `Ready`.
+- `manage_account(service)` opens VTCode's dialog to sign in, allow a new
+  version or sign out. **Never ask for a password or token in your own view.**
+- `send(&request)` returns an id. `poll(id)` returns `None` while it runs, then
+  the result once. Check from a task handler while requests are running.
+  `cancel(id)` forgets a request. One awaiting approval is then never sent.
+- HTTP error statuses are ordinary responses, except 401 and redirects, which
+  are errors. If the user declines a request, the error is exactly `Cancelled`.
+- `open_page(service, path)` opens a declared page.
+
+Background tasks can only send `GET` requests. Changes, dialogs and pages need
+a **user action**: a command, a key, mouse or context-menu event in the view, or
+a comment edit. The permission ends when that callback returns. Limits are 8
+requests at a time, 16 unreleased requests, 240 per minute, 256 KiB per request
+body and 8 MiB per response. Requests time out after 45 seconds.
+
+## Review comments
+
+`publish_comments` shows threads beside the code, with their own view for
+reading and writing. Each call replaces the previous set, and `None` removes it.
+Lines refer to `revision`, a full commit hash. VTCode compares that version with
+the open file, so threads follow local edits. If the clone does not have the
+commit, lines are approximate and new comments are not offered. Remote folders
+are not supported. A set can be 4 MiB, with up to 5000 threads and 20,000
+comments. Paths are relative to the repository, and line 0 means the whole file.
+
+`register_event_handler(export)` sets the callback for edits and account
+changes. Read it with `event()`. VTCode closes its editor when the event is
+delivered, **so if saving fails, keep the text and let the user recover it**.
+`AccountChanged` is not a user action: use it to reload or clear data.
+
+`notify(text, failed)` shows a short message labelled with the extension's name.
+
+With `"permissions": ["repository"]`, `repository()` returns the current
+commit, branch, message and remotes. Remotes contain only a name, host and path,
+because their URLs can include passwords.
+
+VTCode replaces control, invisible and text-reversing characters in comments,
+dialogs and notifications. Extensions should do the same in their own views,
+since frames containing control characters are refused.
+
+The Gerrit extension is a complete example.
 
 [Hex Editor](https://github.com/im-henri/vtcode-ext-hex-editor) is a complete working
 example with native behavior tests. VTCode keeps real-Wasm workbench integration

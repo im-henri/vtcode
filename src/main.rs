@@ -137,11 +137,14 @@ mod explorer;
 mod explorer_find;
 mod extension_buffer;
 mod extension_catalog;
+mod extension_comments;
 mod extension_documents;
 mod extension_editor_host;
 #[cfg(test)]
 mod extension_engineer_tests;
 mod extension_handlers;
+#[cfg(test)]
+mod extension_gerrit_tests;
 #[cfg(test)]
 mod extension_hex_tests;
 mod extension_host;
@@ -152,6 +155,10 @@ mod extension_module_cache;
 mod extension_recovery;
 mod extension_release_source;
 mod extension_scheduler;
+mod extension_service_host;
+mod extension_service_policy;
+mod extension_service_vault;
+mod extension_services;
 mod extension_state;
 mod extension_surface;
 #[cfg(test)]
@@ -314,7 +321,9 @@ mod ui_git_amend;
 mod ui_git_branches;
 mod ui_git_operation;
 mod ui_helpers;
+mod ui_comment_peek;
 mod ui_hunk_peek;
+mod ui_service_prompt;
 mod ui_inline_blame;
 mod ui_loading;
 mod ui_logs;

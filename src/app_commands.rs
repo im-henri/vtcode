@@ -703,6 +703,18 @@ impl App {
                     self.open_extensions_sidebar();
                 }
             }
+            "extensions_sign_out_all" => {
+                match crate::extension_services::forget_all(None) {
+                    Ok(0) => self.notify("No extension is signed in"),
+                    Ok(count) => self.notify(format!("Signed out of {count} account(s)")),
+                    Err(error) => self.notify_error(error),
+                }
+                crate::ui_service_prompt::tell_all_accounts_changed(self);
+            }
+            "comments_open" => crate::ui_comment_peek::open_at_cursor(self),
+            "comments_add" => crate::ui_comment_peek::add_at_cursor(self),
+            "comments_next" => crate::ui_comment_peek::go(self, true),
+            "comments_prev" => crate::ui_comment_peek::go(self, false),
             "extensions_rescan" => {
                 self.extensions_rescan();
             }

@@ -103,6 +103,17 @@ pub(crate) struct HostState {
     pub(crate) clear_diagnostics_files: Vec<String>,
     pub(crate) extension_id: String,
     pub(crate) settings_file_path: Option<PathBuf>,
+    /// This call answers a key, click or command from the user.
+    pub(crate) user_action: bool,
+    pub(crate) services: Option<std::sync::Arc<crate::extension_services::Context>>,
+    pub(crate) service_requests: crate::extension_service_host::Requests,
+    pub(crate) requested_page: Option<String>,
+    /// Text to show the user, and whether it reports a failure.
+    pub(crate) notice: Option<(String, bool)>,
+    pub(crate) repository_access: bool,
+    pub(crate) repository_info: Option<Vec<u8>>,
+    pub(crate) comments: Option<std::sync::Arc<crate::extension_comments::CommentSet>>,
+    pub(crate) event_handler: Option<String>,
 }
 
 impl Default for HostState {
@@ -155,6 +166,15 @@ impl Default for HostState {
             clear_diagnostics_files: Vec::new(),
             extension_id: String::new(),
             settings_file_path: None,
+            user_action: false,
+            services: None,
+            service_requests: Default::default(),
+            requested_page: None,
+            notice: None,
+            repository_access: false,
+            repository_info: None,
+            comments: None,
+            event_handler: None,
         }
     }
 }
@@ -179,6 +199,8 @@ pub(crate) fn clear_invocation_context(host: &mut HostState) {
     host.requested_open_view = None;
     host.current_view_event = None;
     host.current_view_event_text = None;
+    host.user_action = false;
+    host.repository_info = None;
 }
 
 pub(crate) fn apply_invocation_context(
@@ -311,6 +333,11 @@ pub(crate) struct ExtensionRecord {
     pub(crate) text_edit_requests: Vec<TextEditRequest>,
     pub(crate) published_diagnostics: HashMap<String, Vec<ExtensionDiagnostic>>,
     pub(crate) diagnostics_version: u64,
+    pub(crate) services: Option<std::sync::Arc<crate::extension_services::Context>>,
+    pub(crate) comments: Option<std::sync::Arc<crate::extension_comments::CommentSet>>,
+    pub(crate) event_handler: Option<String>,
+    pub(crate) requested_page: Option<String>,
+    pub(crate) notice: Option<(String, bool)>,
 }
 
 pub(crate) fn sanitize_contributed_views(

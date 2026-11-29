@@ -53,6 +53,12 @@ pub(crate) struct ExtensionManifest {
     /// Commands shown as buttons on the extension's page in the Extensions tab.
     #[serde(default)]
     pub buttons: Vec<ManifestButton>,
+    /// Authenticated services the user can sign in to for this extension.
+    #[serde(default)]
+    pub services: Vec<crate::extension_service_policy::Service>,
+    /// Extra capabilities. `repository` reads the current commit and remotes.
+    #[serde(default)]
+    pub permissions: Vec<String>,
 }
 
 /// A manifest-declared shortcut to one of the extension's registered commands.
@@ -536,6 +542,8 @@ mod tests {
             lsp: None,
             bundle: None,
             buttons: Vec::new(),
+            services: Vec::new(),
+            permissions: Vec::new(),
         }
     }
 

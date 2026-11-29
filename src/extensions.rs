@@ -84,6 +84,12 @@ pub(crate) struct ExtensionManager {
     pub(crate) busy_extension_ids: HashSet<String>,
     pub(crate) pending_view_events:
         std::collections::VecDeque<crate::extension_handlers::PendingViewEvent>,
+    pub(crate) pending_comment_events: std::collections::VecDeque<(
+        String,
+        Vec<u8>,
+        bool,
+        extension_manifest::EditorContextSnapshot,
+    )>,
     pub(crate) view_resize_requests: HashMap<(String, String), (u64, u64)>,
     pub(crate) tick_yield_to_input: HashSet<String>,
 }
@@ -130,6 +136,7 @@ impl ExtensionManager {
             disabled_ids,
             busy_extension_ids: HashSet::new(),
             pending_view_events: std::collections::VecDeque::new(),
+            pending_comment_events: Default::default(),
             view_resize_requests: HashMap::new(),
             tick_yield_to_input: HashSet::new(),
         }
@@ -266,6 +273,11 @@ impl ExtensionManager {
                     text_edit_requests: Vec::new(),
                     published_diagnostics: HashMap::new(),
                     diagnostics_version: 0,
+                    services: None,
+                    comments: None,
+                    event_handler: None,
+                    requested_page: None,
+                    notice: None,
                 };
                 if record.manifest.enabled && self.disabled_ids.contains(&record.manifest.id) {
                     record.user_unloaded = true;
@@ -1131,6 +1143,8 @@ mod tests {
                 lsp: None,
                 bundle: None,
                 buttons: Vec::new(),
+                services: Vec::new(),
+                permissions: Vec::new(),
             },
             manifest_path: project_root
                 .join("extensions")
@@ -1163,6 +1177,11 @@ mod tests {
             text_edit_requests: Vec::new(),
             published_diagnostics: HashMap::new(),
             diagnostics_version: 0,
+            services: None,
+            comments: None,
+            event_handler: None,
+            requested_page: None,
+            notice: None,
         });
         manager.rebuild_index();
 

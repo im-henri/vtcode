@@ -218,6 +218,14 @@ impl ExtensionManager {
                     None,
                     Some(event.context.into_context()),
                 );
+                // Moving, scrolling, resizing and closing are not decisions.
+                guest.store.data_mut().user_action = event.document_action.is_none()
+                    && matches!(
+                        event.kind,
+                        ViewEventHandlerKind::Key
+                            | ViewEventHandlerKind::Mouse
+                            | ViewEventHandlerKind::ContextMenu
+                    );
                 guest.store.data_mut().current_view_event = Some(event.payload.into_bytes());
                 guest.store.data_mut().clipboard_text = event.clipboard;
                 let mut close_view = None;
@@ -348,6 +356,131 @@ impl ExtensionManager {
                         exit_action,
                     },
                 );
+            });
+        }
+    }
+
+    /// Comments from every loaded extension.
+    pub(crate) fn comment_sets(
+        &self,
+    ) -> impl Iterator<Item = (&str, &Arc<crate::extension_comments::CommentSet>)> {
+        self.records
+            .iter()
+            .filter_map(|record| Some((record.manifest.id.as_str(), record.comments.as_ref()?)))
+    }
+
+    pub(crate) fn take_requested_pages(&mut self) -> Vec<String> {
+        self.records
+            .iter_mut()
+            .filter_map(|record| record.requested_page.take())
+            .collect()
+    }
+
+    /// Messages to show, always labelled with their extension's name so
+    /// that none can pass for one of the editor's own.
+    pub(crate) fn take_notices(&mut self) -> Vec<(String, bool)> {
+        self.records
+            .iter_mut()
+            .filter_map(|record| {
+                let (text, failed) = record.notice.take()?;
+                let name = crate::extension_services::clean_line(&record.manifest.name);
+                Some((format!("{name}: {text}"), failed))
+            })
+            .collect()
+    }
+
+    /// The next account or confirmation dialog an extension asked for.
+    pub(crate) fn take_service_prompt(
+        &self,
+    ) -> Option<(
+        Arc<crate::extension_services::Context>,
+        crate::extension_services::Prompt,
+    )> {
+        self.records.iter().find_map(|record| {
+            let context = record.services.as_ref()?;
+            Some((context.clone(), context.take_prompt()?))
+        })
+    }
+
+    /// Whether this exact loaded copy still owns an open dialog.
+    pub(crate) fn owns_services(&self, context: &Arc<crate::extension_services::Context>) -> bool {
+        self.records.iter().any(|record| {
+            record
+                .services
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, context))
+        })
+    }
+
+    pub(crate) fn queue_comment_event(
+        &mut self,
+        extension_id: &str,
+        event: &crate::extension_comments::Event,
+        context: EditorContextSnapshot,
+    ) -> Result<(), String> {
+        let handled = self
+            .index_by_id
+            .get(extension_id)
+            .and_then(|&index| self.records.get(index))
+            .is_some_and(|record| record.event_handler.is_some());
+        if !handled {
+            return Err("The extension is no longer running".into());
+        }
+        let payload = serde_json::to_vec(event).map_err(|error| error.to_string())?;
+        self.pending_comment_events.push_back((
+            extension_id.to_owned(),
+            payload,
+            event.user_action(),
+            context,
+        ));
+        Ok(())
+    }
+
+    pub(crate) fn dispatch_comment_events(
+        &mut self,
+        background: &mut crate::background::BackgroundWorkers,
+    ) {
+        for _ in 0..self.pending_comment_events.len() {
+            let Some((id, payload, user_action, context)) = self.pending_comment_events.pop_front()
+            else {
+                break;
+            };
+            let Some(&index) = self.index_by_id.get(&id) else {
+                continue;
+            };
+            if self.busy_extension_ids.contains(&id) {
+                self.pending_comment_events
+                    .push_back((id, payload, user_action, context));
+                continue;
+            }
+            let Some(record) = self.records.get_mut(index) else {
+                continue;
+            };
+            let Some(handler) = record.event_handler.clone() else {
+                continue;
+            };
+            let Some(runtime) = record.runtime.take() else {
+                continue;
+            };
+            self.busy_extension_ids.insert(id);
+            let sender = background.sender.clone();
+            background.spawn("extension-comment", move || {
+                let mut runtime = ExtensionRuntimeBox::new(runtime);
+                let guest = runtime.0.as_mut().expect("owned extension runtime");
+                let host = guest.store.data_mut();
+                apply_invocation_context(host, None, None, Some(context.into_context()));
+                host.user_action = user_action;
+                host.current_view_event = Some(payload);
+                let result = call_noarg_export(&mut guest.store, &guest.instance, &handler, true)
+                    .and_then(|code| match code {
+                        Some(0 | 1) | None => Ok(()),
+                        Some(code) => Err(format!("Comment handler returned {code}")),
+                    });
+                let _ = sender.send(crate::background::BackgroundResult::ExtensionTickDone {
+                    extension_index: index,
+                    result,
+                    runtime,
+                });
             });
         }
     }
@@ -647,6 +780,7 @@ impl ExtensionManager {
                         editor_context.map(EditorContextSnapshot::into_context),
                     );
                     host.current_command_id = Some(command.id.clone());
+                    host.user_action = true;
                 }
                 match call_i32_arg_export(
                     &mut rt.store,
@@ -790,7 +924,14 @@ impl ExtensionManager {
                     || !host.requested_close_overlays.is_empty()
                     || host.requested_open_view.is_some()
                     || !host.text_edit_requests.is_empty()
-                    || host.clipboard_write.is_some();
+                    || host.clipboard_write.is_some()
+                    || host.requested_page.is_some()
+                    || host.notice.is_some()
+                    || match (&record.comments, &host.comments) {
+                        (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
+                        (None, None) => false,
+                        _ => true,
+                    };
                 Self::pull_runtime_state_from_runtime(record, rt);
                 return changed;
             }
@@ -819,6 +960,10 @@ impl ExtensionManager {
         record.binary_open_commands = host.binary_open_commands.clone();
         record.file_open_commands = host.file_open_commands.clone();
         record.requested_open_view = host.requested_open_view.take();
+        record.comments = host.comments.clone();
+        record.event_handler = host.event_handler.clone();
+        record.requested_page = host.requested_page.take();
+        record.notice = host.notice.take().or(record.notice.take());
         if !host.text_edit_requests.is_empty() {
             record
                 .text_edit_requests
@@ -923,6 +1068,8 @@ mod tests {
             lsp: None,
             bundle: None,
             buttons: Vec::new(),
+            services: Vec::new(),
+            permissions: Vec::new(),
         }
     }
 
@@ -950,6 +1097,11 @@ mod tests {
             text_edit_requests: Vec::new(),
             published_diagnostics: HashMap::new(),
             diagnostics_version: 0,
+            services: None,
+            comments: None,
+            event_handler: None,
+            requested_page: None,
+            notice: None,
         }
     }
 
@@ -969,6 +1121,7 @@ mod tests {
             disabled_ids: std::collections::HashSet::new(),
             busy_extension_ids: std::collections::HashSet::new(),
             pending_view_events: std::collections::VecDeque::new(),
+            pending_comment_events: Default::default(),
             view_resize_requests: HashMap::new(),
             tick_yield_to_input: std::collections::HashSet::new(),
         }
