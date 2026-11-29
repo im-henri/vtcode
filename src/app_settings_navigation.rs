@@ -55,9 +55,9 @@ impl App {
     pub(crate) fn settings_section_for_id(id: &str) -> Option<&'static str> {
         if let Some(field) = crate::app_vtcomplete_settings::field(id) {
             return Some(match field.0 {
-                "vtcomplete_inline_predictions" | "vtcomplete_inline_eagerness" => {
-                    GPTCOMPLETE_SECTION
-                }
+                "vtcomplete_inline_predictions"
+                | "vtcomplete_inline_eagerness"
+                | "vtcomplete_inline_candidates" => GPTCOMPLETE_SECTION,
                 _ => VTCOMPLETE_SECTION,
             });
         }

@@ -47,6 +47,46 @@ fn rank_knobs() -> (usize, f32, usize, bool) {
     })
 }
 
+/// Settings of the beam of lines (`VT_BEAM=alone,lead,rounds,rounds_below,blocks`
+/// for measuring): whether lines without text below are weighed by their
+/// own likelihood, among how many first tokens a doubtful one is sought,
+/// how many doubtful tokens are tried in turn (without and with text
+/// below), and whether lines written on into a block are weighed too.
+#[derive(Clone, Copy)]
+struct BeamKnobs {
+    alone: bool,
+    lead: usize,
+    rounds: usize,
+    rounds_below: usize,
+    blocks: bool,
+}
+
+fn beam_knobs() -> BeamKnobs {
+    static KNOBS: std::sync::OnceLock<BeamKnobs> = std::sync::OnceLock::new();
+    *KNOBS.get_or_init(|| {
+        let text = std::env::var("VT_BEAM").unwrap_or_default();
+        let mut parts = text.split(',').map(|part| part.trim().parse::<f32>().ok());
+        let mut next = |default: f32| parts.next().flatten().unwrap_or(default);
+        BeamKnobs {
+            alone: next(1.) > 0.,
+            lead: next(4.) as usize,
+            rounds: (next(1.) as usize).max(1),
+            rounds_below: (next(1.) as usize).max(1),
+            blocks: next(0.) > 0.,
+        }
+    })
+}
+
+/// What one step of the beam came to.
+enum Branched {
+    /// The kept line stays.
+    Kept,
+    /// Another line is better.
+    Line(Written),
+    /// Time ran out.
+    Stopped,
+}
+
 thread_local! {
     /// While recording: the latest line weighed against the text below, as
     /// typed bytes, the greedy line and the line chosen.
@@ -1655,14 +1695,22 @@ impl<'weights> Network<'weights> {
         self.write_from(session, typed, on, open, None, stop)
     }
 
-    /// Write like `write_block`, then weigh the line against the text that
-    /// follows it. Where the line's first tokens hold a doubtful choice, the
-    /// few likeliest choices there are each written out to the end of their
-    /// line, and each line is scored by how likely the model finds it and
-    /// then the text `below` it (the lines after the caret line, as tokens
-    /// starting with the line end). By Bayes' rule this is how likely each
-    /// choice is given the text on both sides: the line that leads into
-    /// the code below wins, and the chosen token's probability becomes that.
+    /// Write like `write_block`, then weigh the line against other lines
+    /// the model could have written: a small beam of `width` lines (1 is
+    /// plain writing, up to 4). Where the line holds a doubtful choice among
+    /// its first tokens, the likeliest choices there are each written out to
+    /// the end of their line and the best line is kept; this repeats at the
+    /// next doubtful choice of the kept line, a few times (`VT_BEAM`).
+    ///
+    /// With text `below` (the lines after the caret line, as tokens starting
+    /// with the line end), a line is scored by how likely the model finds
+    /// its first choice and then the text below it. By Bayes' rule this is
+    /// how likely each choice is given the text on both sides: the line that
+    /// leads into the code below wins, and the chosen token's probability
+    /// becomes that. Without it, a line is scored by how likely the model
+    /// finds the whole line, to its end: the most likely line rather than
+    /// the line of the most likely tokens one by one.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn write_ranked(
         &self,
         session: &mut Session,
@@ -1670,63 +1718,199 @@ impl<'weights> Network<'weights> {
         on: bool,
         open: i32,
         below: &[u16],
+        width: usize,
         stop: &dyn Fn() -> bool,
     ) -> Written {
         let mark = session.mark();
         let greedy = self.write_from(session, typed, on, open, None, stop);
         let started = std::time::Instant::now();
         let (choices, doubt, suffix, posterior_used) = rank_knobs();
+        let knobs = beam_knobs();
+        let choices = choices.min(width).min(4);
         // Text below to judge by, more than a line end, and a single line
         // to judge: a block written on has other text after it.
-        if choices < 2 || below.len() < 6 || open > 0 || stop() {
+        let judged = below.len() >= 6 && open == 0;
+        let alone = !judged && knobs.alone && (open == 0 || knobs.blocks);
+        if choices < 2 || !(judged || alone) || stop() {
             return greedy;
         }
-        // The first doubtful token among the first few.
-        let Some(branch) = greedy
-            .evidence
-            .iter()
-            .take(4)
-            .position(|evidence| evidence.probability < doubt)
-        else {
-            return greedy;
+        let suffix = &below[..below.len().min(suffix)];
+        let rounds = if judged {
+            knobs.rounds_below
+        } else {
+            knobs.rounds
         };
+        let plain = recording().then(|| greedy.bytes.clone());
+        let mut current = greedy;
+        // Whether the session may hold another line than the kept one.
+        let mut moved = false;
+        // Tokens of the kept line already decided on.
+        let mut settled = 0usize;
+        let mut changed = false;
+        for _ in 0..rounds {
+            // The next doubtful token among the first few undecided ones.
+            let lead = if judged { 4 } else { knobs.lead };
+            let Some(branch) = current
+                .evidence
+                .iter()
+                .enumerate()
+                .skip(settled)
+                .take(lead)
+                .find(|(_, evidence)| evidence.probability < doubt)
+                .map(|(index, _)| index)
+            else {
+                break;
+            };
+            // A line cut short cannot be compared with whole ones.
+            if !judged && Self::line_likelihood(&current, branch, 1.).is_none() {
+                break;
+            }
+            moved = true;
+            match self.branch(
+                session,
+                mark,
+                typed,
+                on,
+                open,
+                &current,
+                branch,
+                choices,
+                judged,
+                suffix,
+                posterior_used,
+                stop,
+            ) {
+                Branched::Kept => {}
+                Branched::Line(line) => {
+                    current = line;
+                    changed = true;
+                }
+                Branched::Stopped => {
+                    self.cut(session, mark);
+                    self.hold(session, &current, stop);
+                    current.ranking = started.elapsed();
+                    return current;
+                }
+            }
+            settled = branch + 1;
+            if stop() {
+                break;
+            }
+        }
+        if changed && recording() {
+            RANKED.with(|ranked| {
+                *ranked.borrow_mut() =
+                    plain.map(|plain| (typed.len(), plain, current.bytes.clone()));
+            });
+        }
+        if moved {
+            self.cut(session, mark);
+            self.hold(session, &current, stop);
+            current.ranking = started.elapsed();
+        }
+        current
+    }
+
+    /// One step of the beam: the choices at token `branch` of `current`
+    /// (written from `mark`), each written out to its line end and scored.
+    #[allow(clippy::too_many_arguments)]
+    fn branch(
+        &self,
+        session: &mut Session,
+        mark: usize,
+        typed: &[u8],
+        on: bool,
+        open: i32,
+        current: &Written,
+        branch: usize,
+        choices: usize,
+        judged: bool,
+        suffix: &[u16],
+        posterior_used: bool,
+        stop: &dyn Fn() -> bool,
+    ) -> Branched {
         let before = if branch == 0 {
             0
         } else {
-            greedy.steps[branch - 1].0
+            current.steps[branch - 1].0
         };
         let rest = &typed[before.min(typed.len())..];
         let base = mark + branch;
-        if session.tokens.len() < base {
-            return greedy;
+        // The kept line's tokens before the branch are read again, unless
+        // the session still holds them.
+        let held =
+            session.tokens.len() >= base && session.tokens[mark..base] == current.tokens[..branch];
+        if held {
+            self.cut(session, base);
+        } else if branch > 0 {
+            self.cut(session, mark);
+            let origin = if session.passages.below.is_empty() {
+                0
+            } else {
+                2
+            };
+            let origins = vec![origin; branch];
+            if !self.push_block(session, &current.tokens[..branch], &origins, stop) {
+                return Branched::Stopped;
+            }
         }
-        self.cut(session, base);
+        if session.tokens.len() < base {
+            return Branched::Stopped;
+        }
+        // Brackets left open by the kept line's start.
+        let mut open = open;
+        for &byte in current
+            .bytes
+            .get(typed.len().min(before)..before)
+            .unwrap_or(&[])
+        {
+            match byte {
+                b'(' | b'[' | b'{' => open += 1,
+                b')' | b']' | b'}' => open -= 1,
+                _ => {}
+            }
+        }
+        let open = if judged { 0 } else { open.max(0) };
         let mut options = self.choices(session, rest, on, choices);
         // Choices too unlikely to win are not worth writing out.
         options.retain(|&(_, probability)| probability >= 0.03);
         if options.len() < 2 {
-            self.cut(session, mark);
-            self.hold(session, &greedy, stop);
-            return greedy;
+            return Branched::Kept;
         }
-        let suffix = &below[..below.len().min(suffix)];
-        let chosen = greedy.tokens[branch];
+        let chosen = current.tokens[branch];
         let mut best: Option<(f32, Written)> = None;
         let mut scored = Vec::new();
         for &(token, probability) in &options {
             if stop() {
-                self.cut(session, mark);
-                return greedy;
+                return Branched::Stopped;
+            }
+            if !judged && token == chosen {
+                // Already written: an empty line stands for it.
+                let Some(score) = Self::line_likelihood(current, branch, probability) else {
+                    return Branched::Kept;
+                };
+                scored.push((score, probability));
+                if best.as_ref().is_none_or(|(top, _)| score > *top) {
+                    best = Some((score, Written::default()));
+                }
+                continue;
             }
             self.cut(session, base);
-            let line = self.write_from(session, rest, on, 0, Some(token), stop);
-            let score = self.score_line(session, base, &line, probability, suffix, stop);
-            // The greedy choice must be judged too, or another would win
+            let line = self.write_from(session, rest, on, open, Some(token), stop);
+            // Time may have run out in the middle of the line.
+            if stop() {
+                return Branched::Stopped;
+            }
+            let score = if judged {
+                self.score_line(session, base, &line, probability, suffix, stop)
+            } else {
+                Self::line_likelihood(&line, 0, probability)
+            };
+            // The kept choice must be judged too, or another would win
             // only for being the one whose line could be judged.
             let Some(score) = score else {
                 if token == chosen {
-                    self.cut(session, mark);
-                    return greedy;
+                    return Branched::Kept;
                 }
                 continue;
             };
@@ -1735,37 +1919,38 @@ impl<'weights> Network<'weights> {
                 best = Some((score, line));
             }
         }
-        self.cut(session, mark);
         let Some((top, mut line)) = best.filter(|_| scored.len() >= 2) else {
-            self.hold(session, &greedy, stop);
-            return greedy;
+            return Branched::Kept;
         };
-        // The chosen token's chance given the text on both sides. Choices
-        // not tried are taken to fit the text as well as the tried ones on
-        // average.
-        let covered: f32 = options.iter().map(|&(_, probability)| probability).sum();
-        let weight: f32 = scored.iter().map(|&(score, _)| (score - top).exp()).sum();
-        // Tempered: one line per choice makes the estimate too sure, so it
-        // goes halfway from the token's own probability.
-        let own = line
-            .evidence
-            .first()
-            .map_or(0., |evidence| evidence.probability);
-        let posterior = (own * (covered / weight.max(1e-9)).min(1.)).sqrt();
-        if posterior_used {
+        if judged && posterior_used {
+            // The chosen token's chance given the text on both sides.
+            // Choices not tried are taken to fit the text as well as the
+            // tried ones on average. Tempered: one line per choice makes
+            // the estimate too sure, so it goes halfway from the token's
+            // own probability.
+            let covered: f32 = options.iter().map(|&(_, probability)| probability).sum();
+            let weight: f32 = scored.iter().map(|&(score, _)| (score - top).exp()).sum();
+            let own = line
+                .evidence
+                .first()
+                .map_or(0., |evidence| evidence.probability);
+            let posterior = (own * (covered / weight.max(1e-9)).min(1.)).sqrt();
             if let Some(first) = line.evidence.first_mut() {
                 first.probability = posterior;
             }
             if let Some(first) = line.steps.first_mut() {
                 first.1 = posterior;
             }
+        } else if !judged && line.tokens.is_empty() {
+            // The kept line won again: nothing changes.
+            return Branched::Kept;
         }
-        // The greedy line's start before the branch, then the chosen line.
+        // The kept line's start before the branch, then the chosen line.
         let mut merged = Written {
-            bytes: greedy.bytes[..before].to_vec(),
-            steps: greedy.steps[..branch].to_vec(),
-            tokens: greedy.tokens[..branch].to_vec(),
-            evidence: greedy.evidence[..branch].to_vec(),
+            bytes: current.bytes[..before].to_vec(),
+            steps: current.steps[..branch].to_vec(),
+            tokens: current.tokens[..branch].to_vec(),
+            evidence: current.evidence[..branch].to_vec(),
             ..Written::default()
         };
         let shift = merged.bytes.len();
@@ -1777,15 +1962,25 @@ impl<'weights> Network<'weights> {
         );
         merged.tokens.append(&mut line.tokens);
         merged.evidence.append(&mut line.evidence);
-        if recording() {
-            RANKED.with(|ranked| {
-                *ranked.borrow_mut() =
-                    Some((typed.len(), greedy.bytes.clone(), merged.bytes.clone()));
-            });
+        Branched::Line(merged)
+    }
+
+    /// Log-probability of `line` from its token `from`, taken to have the
+    /// probability `first`, to its end. None when the line does not end
+    /// within what was written: cut short, it would win for being short.
+    fn line_likelihood(line: &Written, from: usize, first: f32) -> Option<f32> {
+        let start = match line.steps.len().checked_sub(2) {
+            Some(before) => line.steps[before].0,
+            None => 0,
+        };
+        if line.steps.len() <= from || !line.bytes.get(start..)?.contains(&b'\n') {
+            return None;
         }
-        self.hold(session, &merged, stop);
-        merged.ranking = started.elapsed();
-        merged
+        let rest: f32 = line.evidence[from + 1..]
+            .iter()
+            .map(|evidence| evidence.probability.max(1e-9).ln())
+            .sum();
+        Some(first.max(1e-9).ln() + rest)
     }
 
     /// Leave the session holding what was written, as writing does, so that

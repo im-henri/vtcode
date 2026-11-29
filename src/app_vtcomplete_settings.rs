@@ -60,6 +60,8 @@ pub(crate) struct Preferences {
     pub(crate) inline_predictions: bool,
     pub(crate) inline_snoozed: bool,
     pub(crate) inline_eagerness: InlineEagerness,
+    /// Lines the model weighs against each other before suggesting one.
+    pub(crate) inline_candidates: usize,
 }
 
 impl Default for Preferences {
@@ -72,6 +74,7 @@ impl Default for Preferences {
             inline_predictions: false,
             inline_snoozed: false,
             inline_eagerness: InlineEagerness::Balanced,
+            inline_candidates: crate::vtcomplete_inline::DEFAULT_BEAM,
         }
     }
 }
@@ -105,6 +108,7 @@ impl Preferences {
         }
         let mut preferences: Self = serde_json::from_slice(&bytes).ok()?;
         preferences.min_prefix_chars = preferences.min_prefix_chars.clamp(1, 128);
+        preferences.inline_candidates = preferences.inline_candidates.clamp(1, 4);
         Some(preferences)
     }
 
@@ -191,7 +195,21 @@ pub(crate) const FIELDS: &[(&str, &str, &str, &str)] = &[
         "dropdown",
         "Percentages show the minimum estimated confidence to start an automatic suggestion. Lower values allow more guesses. Later text has separate thresholds. Alt+I skips the starting threshold.",
     ),
+    (
+        "vtcomplete_inline_candidates",
+        "Inline Prediction Candidates",
+        "dropdown",
+        "How many lines the model writes out and compares before suggesting the likeliest. More lines find the right one more often and take a little longer. 1 always takes the model's first choice.",
+    ),
 ];
+
+/// Dropdown labels for 1 to 4 candidate lines.
+fn candidates_label(count: usize) -> String {
+    match count {
+        1 => "1 line (fastest)".into(),
+        count => format!("{count} lines"),
+    }
+}
 
 pub(crate) fn field(
     id: &str,
@@ -209,18 +227,23 @@ fn display(preferences: Preferences, id: &str) -> String {
         "vtcomplete_use_history" => on_off(preferences.use_history),
         "vtcomplete_inline_predictions" => on_off(preferences.inline_predictions),
         "vtcomplete_inline_eagerness" => preferences.inline_eagerness.display_label(),
+        "vtcomplete_inline_candidates" => candidates_label(preferences.inline_candidates),
         _ => String::new(),
     }
 }
 
 impl App {
     pub(crate) fn completion_dropdown_options(&self, id: &str) -> Option<Vec<String>> {
-        (canonical_id(id) == "vtcomplete_inline_eagerness").then(|| {
-            InlineEagerness::ALL
-                .into_iter()
-                .map(InlineEagerness::display_label)
-                .collect()
-        })
+        match canonical_id(id) {
+            "vtcomplete_inline_eagerness" => Some(
+                InlineEagerness::ALL
+                    .into_iter()
+                    .map(InlineEagerness::display_label)
+                    .collect(),
+            ),
+            "vtcomplete_inline_candidates" => Some((1..=4).map(candidates_label).collect()),
+            _ => None,
+        }
     }
 
     pub(crate) fn completion_setting_items(&self) -> Vec<(String, String, String)> {
@@ -258,7 +281,9 @@ impl App {
         self.completion_preferences = preferences;
         if inline_changed || preferences.inline_snoozed != previous.inline_snoozed {
             self.reset_inline_prediction_state();
-        } else if preferences.inline_eagerness != previous.inline_eagerness {
+        } else if preferences.inline_eagerness != previous.inline_eagerness
+            || preferences.inline_candidates != previous.inline_candidates
+        {
             self.clear_inline_context();
         }
     }
@@ -317,7 +342,20 @@ impl App {
         true
     }
 
+    pub(crate) fn set_inline_candidates(&mut self, count: usize) {
+        let mut preferences = self.completion_preferences;
+        preferences.inline_candidates = count.clamp(1, 4);
+        self.save_completion_preferences(preferences);
+    }
+
     pub(crate) fn set_completion_dropdown(&mut self, id: &str, value: &str) -> bool {
+        if canonical_id(id) == "vtcomplete_inline_candidates" {
+            let Some(count) = (1..=4).find(|&count| candidates_label(count) == value) else {
+                return false;
+            };
+            self.set_inline_candidates(count);
+            return true;
+        }
         if canonical_id(id) != "vtcomplete_inline_eagerness" {
             return false;
         }
@@ -346,6 +384,9 @@ impl App {
             }
             "vtcomplete_inline_eagerness" => {
                 preferences.inline_eagerness = defaults.inline_eagerness
+            }
+            "vtcomplete_inline_candidates" => {
+                preferences.inline_candidates = defaults.inline_candidates
             }
             _ => return false,
         }
@@ -443,6 +484,7 @@ mod tests {
                 &[
                     "vtcomplete_inline_predictions",
                     "vtcomplete_inline_eagerness",
+                    "vtcomplete_inline_candidates",
                 ][..],
             ),
         ] {
@@ -455,6 +497,13 @@ mod tests {
             assert_eq!(visible, expected, "{section}");
         }
         assert!(!app.set_completion_dropdown("vtcomplete_sources", "Entire workspace"));
+        assert!(app.set_completion_dropdown("vtcomplete_inline_candidates", "2 lines"));
+        assert_eq!(app.completion_preferences.inline_candidates, 2);
+        assert!(app.reset_completion_setting("vtcomplete_inline_candidates"));
+        assert_eq!(
+            app.completion_preferences.inline_candidates,
+            crate::vtcomplete_inline::DEFAULT_BEAM
+        );
 
         app.select_settings_page(category, Some(VTCOMPLETE_SECTION));
         app.settings_editor_search = "GPTComplete".into();
@@ -468,7 +517,8 @@ mod tests {
             [
                 "quick_suggestions",
                 "vtcomplete_inline_predictions",
-                "vtcomplete_inline_eagerness"
+                "vtcomplete_inline_eagerness",
+                "vtcomplete_inline_candidates"
             ]
         );
 

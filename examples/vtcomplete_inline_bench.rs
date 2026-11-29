@@ -218,25 +218,12 @@ fn any_language(path: &Path) -> &'static str {
 /// The most files of one language that training takes.
 const EXPORT_CAP: usize = 30_000;
 
-/// Write the subword vocabulary and token streams the neural model is
-/// trained on. Every twentieth file is held out for validation. No language
-/// contributes more than `CAP` files, so that one large source does not drown
-/// the others. Files in the unseen languages go to a stream of their own,
-/// which the trainer only measures on.
-///
-/// A stream is one record of four bytes per token: the token, the file's
-/// language, and a byte that is one in files written as a made-up language.
-/// Every file starts with the document token. Some training files are written
-/// a second time with their common words replaced by made-up ones and no
-/// language: a language new to the model, to be picked up from the text.
-fn export_training(directory: &Path, all: &[(PathBuf, String)]) {
-    use inline::subwords::{self, Cache, Subwords};
-    use rustc_hash::{FxHashMap, FxHashSet};
-    const CAP: usize = EXPORT_CAP;
-    const TOKENS: usize = 16_384;
-    const COMMON: usize = 600;
-    const MADE_UP: u64 = 12; // In a hundred training files.
-    std::fs::create_dir_all(directory).unwrap();
+fn slashed(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+/// Files the export takes, in its order, as indices into `all`.
+fn training_choice(all: &[(PathBuf, String)]) -> Vec<usize> {
     let mut by_language: std::collections::BTreeMap<&str, Vec<usize>> = Default::default();
     for (index, (path, text)) in all.iter().enumerate() {
         // Generated and minified files teach nothing about writing.
@@ -251,12 +238,53 @@ fn export_training(directory: &Path, all: &[(PathBuf, String)]) {
     }
     let mut chosen = Vec::new();
     for (name, files) in &by_language {
-        let stride = files.len().div_ceil(CAP).max(1);
+        let stride = files.len().div_ceil(EXPORT_CAP).max(1);
         let kept: Vec<usize> = files.iter().copied().step_by(stride).collect();
-        println!("{name}: {} of {} files", kept.len(), files.len());
+        eprintln!("{name}: {} of {} files", kept.len(), files.len());
         chosen.extend(kept);
     }
     chosen.sort_unstable();
+    chosen
+}
+
+/// Whether the export holds the `index`th file it takes out of training.
+fn held_out(index: usize) -> bool {
+    index % 20 == 7
+}
+
+/// Files the network was never trained on, though their projects were:
+/// those the export holds out, when given the same folders as it was.
+fn untrained_files(all: &[(PathBuf, String)]) -> Vec<usize> {
+    let taken: Vec<usize> = training_choice(all)
+        .into_iter()
+        .filter(|&index| !language(&all[index].0).is_empty())
+        .collect();
+    eprintln!("the export takes {} files", taken.len());
+    (0..taken.len())
+        .filter(|&at| held_out(at))
+        .map(|at| taken[at])
+        .collect()
+}
+
+/// Write the subword vocabulary and token streams the neural model is
+/// trained on. Every twentieth file is held out for validation. No language
+/// contributes more than `CAP` files, so that one large source does not drown
+/// the others. Files in the unseen languages go to a stream of their own,
+/// which the trainer only measures on.
+///
+/// A stream is one record of four bytes per token: the token, the file's
+/// language, and a byte that is one in files written as a made-up language.
+/// Every file starts with the document token. Some training files are written
+/// a second time with their common words replaced by made-up ones and no
+/// language: a language new to the model, to be picked up from the text.
+fn export_training(directory: &Path, all: &[(PathBuf, String)]) {
+    use inline::subwords::{self, Cache, Subwords};
+    use rustc_hash::{FxHashMap, FxHashSet};
+    const TOKENS: usize = 16_384;
+    const COMMON: usize = 600;
+    const MADE_UP: u64 = 12; // In a hundred training files.
+    std::fs::create_dir_all(directory).unwrap();
+    let chosen = training_choice(all);
     type Files<'a> = Vec<&'a (PathBuf, String)>;
     let (texts, unseen): (Files, Files) = chosen
         .iter()
@@ -277,7 +305,7 @@ fn export_training(directory: &Path, all: &[(PathBuf, String)]) {
                 scope.spawn(move || {
                     let mut counts: FxHashMap<Box<[u8]>, u64> = FxHashMap::default();
                     for (offset, (_, text)) in files.iter().enumerate() {
-                        if (part * share + offset) % 20 == 7 {
+                        if held_out(part * share + offset) {
                             continue;
                         }
                         for (start, end) in subwords::pieces(text) {
@@ -376,11 +404,10 @@ fn export_training(directory: &Path, all: &[(PathBuf, String)]) {
                             };
                         for (offset, (path, text)) in files.iter().enumerate() {
                             let index = part * share + offset;
-                            let held_out = made_up && index % 20 == 7;
-                            let out = if held_out { &mut valid } else { &mut train };
+                            let held = made_up && held_out(index);
+                            let out = if held { &mut valid } else { &mut train };
                             write(out, text, language_of(path), false, &mut cache);
-                            if made_up && !held_out && hash(&path.to_string_lossy()) % 100 < MADE_UP
-                            {
+                            if made_up && !held && hash(&path.to_string_lossy()) % 100 < MADE_UP {
                                 let invented = invent(text, common, hash(&path.to_string_lossy()));
                                 // Its own spellings: the made-up words are new.
                                 let mut fresh = Cache::default();
@@ -720,6 +747,16 @@ fn main() {
     let mut show = 0usize;
     let mut paths = Vec::new();
     let mut max_files = usize::MAX;
+    // `--part K/N` takes every Nth chosen file from the Kth, so N runs side
+    // by side cover the sample once.
+    let mut part = (0usize, 1usize);
+    // `--untrained` replays only files held out of training. Calibration
+    // rows must come from these: on files it has learned, the network is
+    // right more often than it will be on yours.
+    let mut untrained = false;
+    // `--only LIST` replays just the files it names, one per line; the
+    // others still serve as open tabs.
+    let mut only: Option<std::collections::HashSet<String>> = None;
     let mut only_bad = false;
     let mut exclude: Vec<String> = Vec::new();
     let mut export: Option<PathBuf> = None;
@@ -749,8 +786,20 @@ fn main() {
             "--floor" => options.floor = number("--floor"),
             "--show" => show = number("--show") as usize,
             "--max-files" => max_files = number("--max-files") as usize,
+            "--untrained" => untrained = true,
+            "--only" => {
+                let list = args.next().expect("--only needs a file");
+                let list = std::fs::read_to_string(list).expect("list of files");
+                only = Some(list.lines().map(slashed).collect());
+            }
+            "--part" => {
+                let text = args.next().expect("--part needs K/N");
+                let (k, n) = text.split_once('/').expect("--part needs K/N");
+                part = (k.parse().expect("K"), n.parse().expect("N"));
+            }
             "--single-line" => options.multiline = false,
             "--max-tokens" => options.tokens = number("--max-tokens") as usize,
+            "--beam" => options.beam = number("--beam") as usize,
             "--exclude" => exclude.push(args.next().expect("--exclude needs a name")),
             "--export" => {
                 export = Some(PathBuf::from(
@@ -797,7 +846,7 @@ fn main() {
     for path in &paths {
         collect(path, &mut files, &exclude);
     }
-    if export.is_some() {
+    if export.is_some() || untrained {
         // A language with far more files than training takes is thinned
         // before reading, evenly over its projects.
         let mut seen: std::collections::HashMap<&str, usize> = Default::default();
@@ -902,7 +951,23 @@ fn main() {
         }
         println!("retrieval index: {} files", retriever.len());
     }
-    let stride = (texts.len() / max_files.min(texts.len()).max(1)).max(1);
+    let replayed = if untrained {
+        untrained_files(&texts)
+    } else {
+        (0..texts.len())
+            .filter(|&index| {
+                only.as_ref()
+                    .is_none_or(|only| only.contains(&slashed(&texts[index].0.to_string_lossy())))
+            })
+            .collect()
+    };
+    let stride = (replayed.len() / max_files.min(replayed.len()).max(1)).max(1);
+    if untrained && std::env::var_os("VT_LIST").is_some() {
+        for &index in &replayed {
+            println!("{}", texts[index].0.display());
+        }
+        return;
+    }
     let names = [
         "append/start",
         "append/typed",
@@ -920,7 +985,14 @@ fn main() {
     let mut ranks = (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut shown_examples = 0usize;
     let mut buckets: std::collections::BTreeMap<Bucket, (usize, usize)> = Default::default();
-    for (index, (path, text)) in texts.iter().enumerate().step_by(stride) {
+    for (order, &index) in replayed
+        .iter()
+        .step_by(stride)
+        .enumerate()
+        .skip(part.0)
+        .step_by(part.1)
+    {
+        let (path, text) = &texts[index];
         let syntax = inline::Syntax::for_language(any_language(path));
         let mut engine = inline::Engine::new();
         if let Some(network) = network {
@@ -1186,7 +1258,7 @@ fn main() {
                                 dump,
                                 "{},{},{}",
                                 u8::from(ok),
-                                index % 2,
+                                order % 2,
                                 features.join(",")
                             )
                             .unwrap();

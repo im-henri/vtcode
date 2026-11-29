@@ -426,7 +426,7 @@ fn a_line_weighed_against_the_text_below_is_whole_and_stays_read() {
     let mut session = Session::default();
     read(network, &mut session, &passages, &text);
     let mark = session.mark();
-    let written = network.write_ranked(&mut session, b" ", false, 0, &below, &|| false);
+    let written = network.write_ranked(&mut session, b" ", false, 0, &below, 4, &|| false);
     assert!(!written.steps.is_empty());
     let mut end = 0;
     for &(step, probability) in &written.steps {
@@ -441,12 +441,54 @@ fn a_line_weighed_against_the_text_below_is_whole_and_stays_read() {
     assert_eq!(written.evidence.len(), written.steps.len());
     // Like plain writing, it leaves the line read, its last token aside.
     assert_eq!(session.mark(), mark + written.tokens.len() - 1);
-    // With no text below there is nothing to weigh: it writes as usual.
+    // A beam of one line writes as usual.
     network.cut(&mut session, mark);
     let plain = network.write_block(&mut session, b" ", false, 0, &|| false);
     network.cut(&mut session, mark);
-    let unweighed = network.write_ranked(&mut session, b" ", false, 0, &[], &|| false);
+    let unweighed = network.write_ranked(&mut session, b" ", false, 0, &[], 1, &|| false);
     assert_eq!(plain.bytes, unweighed.bytes);
+}
+
+#[test]
+fn a_beam_without_text_below_never_takes_a_less_likely_line() {
+    let Some(network) = embedded() else { return };
+    let none = Passages::default();
+    let likelihood = |written: &Written| -> f32 {
+        written
+            .steps
+            .iter()
+            .map(|&(_, probability)| probability.ln())
+            .sum()
+    };
+    for text in [
+        "def total(items):\n    result = 0\n    for item in items:\n        ",
+        "fn main() {\n    let values = vec![1, 2, 3];\n    let ",
+        "// Returns the ",
+        "import os\nimport ",
+    ] {
+        let mut session = Session::default();
+        read(network, &mut session, &none, &tokens(network, text));
+        let mark = session.mark();
+        let plain = network.write_ranked(&mut session, b"", false, 0, &[], 1, &|| false);
+        for width in 2..=4 {
+            network.cut(&mut session, mark);
+            let line = network.write_ranked(&mut session, b"", false, 0, &[], width, &|| false);
+            assert_eq!(line.tokens.len(), line.steps.len());
+            assert_eq!(line.evidence.len(), line.steps.len());
+            assert_eq!(line.steps.last().map(|step| step.0), Some(line.bytes.len()));
+            assert!(
+                likelihood(&line) >= likelihood(&plain) - 1e-3,
+                "{text:?} with {width}: {line:?} {plain:?}"
+            );
+            // The session holds the line kept, its last token aside.
+            let held = mark + line.tokens.len() - 1;
+            assert_eq!(session.mark(), held);
+            assert_eq!(
+                session.tokens[mark..held],
+                line.tokens[..line.tokens.len() - 1]
+            );
+        }
+    }
 }
 
 #[test]
