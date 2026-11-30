@@ -656,9 +656,7 @@ fn run_main() -> io::Result<Option<PathBuf>> {
     if let Some(last) = last {
         app.restore_last_workspaces(last);
     }
-    if was_restarted {
-        app.notify(format!("Restarted in VTCode {}", install::VERSION));
-    }
+    app.workspaces.restarted = was_restarted;
     startup_timings.mark("workbench_ready");
     let res = app_event_loop::run_app(&mut terminal, &mut app, events, Some(startup_timings));
 

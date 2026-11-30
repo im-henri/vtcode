@@ -12,6 +12,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::{ffi::OsString, path::PathBuf, time::Instant};
 
 const NOTICE: &str = "update";
+/// Separate, so that a check for updates does not remove it.
+const RESTARTED_NOTICE: &str = "update-restarted";
 const AVAILABLE: &[Action] = &[
     Action {
         label: "Update",
@@ -128,12 +130,35 @@ impl App {
     /// Called for each pass of the event loop. Returns whether to redraw.
     pub(crate) fn poll_updates(&mut self) -> bool {
         update::poll(self.update_mode);
+        let restarted = self.show_restarted();
         let generation = update::generation();
         if self.workspaces.update_generation == generation {
-            return false;
+            return restarted;
         }
         self.workspaces.update_generation = generation;
         self.show_update_status(update::take_announcement());
+        true
+    }
+
+    /// Each folder has its own notice, so wait for the one that stays open.
+    fn show_restarted(&mut self) -> bool {
+        if !self.workspaces.restarted || self.workspace_opening() || self.workspace_set_switching()
+        {
+            return false;
+        }
+        self.workspaces.restarted = false;
+        if self.side_notice.visible() {
+            return false;
+        }
+        self.side_notice.show(
+            RESTARTED_NOTICE,
+            Notice {
+                title: "VTCode restarted",
+                message: format!("You are now using VTCode {}.", install::VERSION),
+                level: NotifyLevel::Info,
+                actions: &[],
+            },
+        );
         true
     }
 

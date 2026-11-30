@@ -192,6 +192,8 @@ pub(crate) struct Workspaces {
     pub(crate) exit: Option<Exit>,
     /// VTCode starts again after this exit instead of ending.
     pub(crate) restart: Option<crate::app_update::PendingRestart>,
+    /// Say which version this is once the folders are open again.
+    pub(crate) restarted: bool,
     pub(crate) update_generation: u64,
     pub sets: sets::State,
     pub(crate) last: last::State,
