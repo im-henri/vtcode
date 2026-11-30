@@ -11,7 +11,8 @@ until you ask, and never restarts by itself.
 2. Choose **Update**. VTCode downloads the release and checks it while you keep
    working. An interrupted download continues where it stopped.
 3. Choose **Restart to Update**. VTCode lists what the restart will end, then
-   restarts in the same terminal with your folders, tabs and unsaved edits.
+   restarts in the same terminal with your folders, tabs and unsaved edits. A
+   message then shows the version you are using.
 
 Terminals, agent tasks and SSH connections cannot continue through a restart.
 Detached tabs return to the main window.

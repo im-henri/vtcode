@@ -560,6 +560,7 @@ fn run_main() -> io::Result<Option<PathBuf>> {
         }
         _ => (raw_arg, None),
     };
+    let was_restarted = restarted.is_some();
     update::set_launch_args(launch_args);
     let mut startup_timings = startup::Timings::new();
     let _clipboard_guard = clipboard::ClipboardGuard;
@@ -654,6 +655,9 @@ fn run_main() -> io::Result<Option<PathBuf>> {
     let mut app = prepared.into_app_with_remote(wake, remote_workspace);
     if let Some(last) = last {
         app.restore_last_workspaces(last);
+    }
+    if was_restarted {
+        app.notify(format!("Restarted in VTCode {}", install::VERSION));
     }
     startup_timings.mark("workbench_ready");
     let res = app_event_loop::run_app(&mut terminal, &mut app, events, Some(startup_timings));
