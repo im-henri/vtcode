@@ -231,7 +231,7 @@ pub(crate) fn items(app: &App) -> Vec<Item> {
     // The section never silently disappears while it loads or after it fails.
     let notice = if !cards.is_empty() || installed_only {
         None
-    } else if catalog.refreshing {
+    } else if catalog.refreshing || catalog.listing {
         Some(Notice::LoadingMarketplace)
     } else if catalog.catalog.listings.is_empty() && !catalog.catalog.errors.is_empty() {
         Some(Notice::Failed)
@@ -767,22 +767,25 @@ fn draw_header(
 
 /// The MARKETPLACE header's "Check for updates" button: rescans extension
 /// folders, then asks the marketplaces and releases for updates. While a
-/// check runs it reads "Checking…" and does nothing when pressed.
+/// check runs it reads "Checking…" ("Loading…" while the first open lists the
+/// marketplaces) and does nothing when pressed.
 fn draw_marketplace_check(f: &mut Frame, app: &mut App, section: Rect, header: &Style) {
     let catalog = &app.ext_catalog;
-    let checking = catalog.refreshing;
-    let offline = !checking && !catalog.catalog.errors.is_empty();
+    let busy = catalog.refreshing || catalog.listing;
+    let offline = !busy && !catalog.catalog.errors.is_empty();
     let title = format!("⌄ {}", section_label(MARKETPLACE)).width() as u16 + 2;
     let room = section.width.saturating_sub(title);
     let label = [
-        if checking {
+        if catalog.refreshing {
             " Checking… "
+        } else if busy {
+            " Loading… "
         } else if offline {
             " Offline · Retry "
         } else {
             " Check for updates "
         },
-        if checking {
+        if busy {
             " … "
         } else if offline {
             " Retry "
@@ -797,16 +800,16 @@ fn draw_marketplace_check(f: &mut Frame, app: &mut App, section: Rect, header: &
     };
     let width = label.width() as u16;
     let area = Rect::new(section.right() - width, section.y, width, 1);
-    let hovered = !checking && area.contains((app.mouse_col, app.mouse_row).into());
+    let hovered = !busy && area.contains((app.mouse_col, app.mouse_row).into());
     let style = crate::ui_widgets::filled_button_style(
         &app.colors,
         header.bg.unwrap_or(app.colors.bg_sidebar),
         false,
         hovered,
-        !checking,
+        !busy,
     );
     f.render_widget(Paragraph::new(label).style(style), area);
-    if !checking {
+    if !busy {
         app.ext_sidebar.actions.push((Action::Refresh, area));
     }
 }

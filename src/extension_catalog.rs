@@ -50,6 +50,8 @@ pub(crate) struct Catalog {
     pub listings: Vec<Listing>,
     pub latest: BTreeMap<String, ReleaseVersion>,
     pub errors: Vec<String>,
+    /// The refresh that built this.
+    pub mode: Refresh,
 }
 
 impl Catalog {
@@ -223,10 +225,13 @@ fn now() -> u64 {
 }
 
 /// What a refresh may contact GitHub for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Refresh {
     /// Only the disk cache.
+    #[default]
     Cached,
+    /// Marketplace indexes only: what can be installed, never updates.
+    Listings,
     /// Marketplace indexes, plus updates when the last check is older than [`UPDATE_INTERVAL`].
     Due,
     /// Marketplace indexes and updates now (the user asked).
@@ -284,7 +289,10 @@ pub(crate) fn refresh(
     client: &dyn Fetch,
 ) -> Catalog {
     let mut cache = load(path);
-    let mut catalog = Catalog::default();
+    let mut catalog = Catalog {
+        mode,
+        ..Catalog::default()
+    };
     let mut changed = false;
     for (source, official) in marketplaces(configured) {
         let key = source.repository_key();
@@ -337,7 +345,7 @@ pub(crate) fn refresh(
     repositories.sort_by_key(ExtensionSource::repository_key);
     repositories.dedup_by_key(|source| source.repository_key());
     let due = match mode {
-        Refresh::Cached => false,
+        Refresh::Cached | Refresh::Listings => false,
         Refresh::Due => {
             now().saturating_sub(cache.updates_checked) >= UPDATE_INTERVAL.as_secs()
                 || repositories
@@ -570,6 +578,27 @@ mod tests {
         assert!(fake.requests.borrow().is_empty());
         assert_eq!(cached.listings.len(), 1);
         assert!(cached.update_for(hex, "0.2.0").is_some());
+    }
+
+    #[test]
+    fn a_listings_refresh_fills_an_empty_cache_without_checking_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("catalog.json");
+        let index = br#"{"schemaVersion": 1, "extensions": [
+            {"id": "vtcode.hex-editor", "repository": "https://github.com/im-henri/vtcode-ext-hex-editor"}]}"#;
+        let index_url =
+            "https://api.github.com/repos/im-henri/vtcode-extensions/contents/marketplace.json";
+        let fake = Fake {
+            responses: BTreeMap::from([(index_url.into(), ("\"i1\"".into(), index.to_vec()))]),
+            requests: RefCell::default(),
+        };
+        let installed = ["https://github.com/someone/installed".to_string()];
+        let catalog = refresh(Refresh::Listings, &[], &installed, &path, &fake);
+        assert_eq!(catalog.mode, Refresh::Listings);
+        assert_eq!(catalog.listings.len(), 1);
+        assert_eq!(*fake.requests.borrow(), [(index_url.into(), None)]);
+        // The 12-hour update check is still due.
+        assert_eq!(load(&path).updates_checked, 0);
     }
 
     #[test]

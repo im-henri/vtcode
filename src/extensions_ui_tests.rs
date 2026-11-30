@@ -650,6 +650,7 @@ fn marketplace_fixture() -> (tempfile::TempDir, App) {
         )]
         .into(),
         errors: vec![],
+        ..Default::default()
     };
     app.clamp_extensions_selection();
     (root, app)
@@ -830,6 +831,15 @@ fn marketplace_section_shows_loading_failure_and_offline_instead_of_vanishing() 
     empty.ext_catalog.refreshing = true;
     sidebar(&mut empty, &mut terminal);
     assert!(text(&terminal).contains("Loading marketplace…"));
+
+    // The first open lists the marketplace without calling it an update check.
+    empty.ext_catalog.refreshing = false;
+    empty.ext_catalog.listing = true;
+    sidebar(&mut empty, &mut terminal);
+    let screen = text(&terminal);
+    assert!(screen.contains("Loading marketplace…"), "{screen}");
+    assert!(screen.contains(" Loading… "), "{screen}");
+    assert!(!screen.contains("lists no extensions"), "{screen}");
 
     app.ext_catalog.refreshing = false;
     app.ext_catalog.catalog.errors = vec!["x/y: timed out".into()];

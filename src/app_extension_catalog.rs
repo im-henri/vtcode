@@ -43,8 +43,48 @@ pub(crate) struct CatalogState {
     pub refreshing: bool,
     /// The launch check (cache now, network later) has been queued.
     started: bool,
+    /// The sidebar has been opened since launch.
+    opened: bool,
+    /// The first open is fetching the marketplace listings.
+    pub listing: bool,
+    /// A fetch has finished since launch, so its listings beat the disk cache's.
+    fetched: bool,
     /// Install activity and the last failure for each repository.
     pub installs: FxHashMap<String, InstallState>,
+}
+
+impl CatalogState {
+    /// Whether the sidebar must fetch listings: only when first opened, and
+    /// only if no check has already loaded them or is doing so.
+    fn begin_listing(&mut self) -> bool {
+        if std::mem::replace(&mut self.opened, true) {
+            return false;
+        }
+        let loaded = self.fetched && self.catalog.errors.is_empty();
+        self.listing = !loaded && !self.refreshing;
+        self.listing
+    }
+
+    /// Stores a result. Listings arrive independently of update checks, so
+    /// neither may discard what the other one found.
+    fn store(&mut self, generation: u64, mut catalog: Catalog) -> bool {
+        match catalog.mode {
+            Refresh::Listings => {
+                self.listing = false;
+                catalog.latest = std::mem::take(&mut self.catalog.latest);
+            }
+            _ if generation != self.generation => return false,
+            Refresh::Cached if self.fetched => {
+                self.catalog.latest = catalog.latest;
+                return true;
+            }
+            Refresh::Cached => {}
+            Refresh::Due | Refresh::Now => self.refreshing = false,
+        }
+        self.fetched |= catalog.mode != Refresh::Cached;
+        self.catalog = catalog;
+        true
+    }
 }
 
 impl App {
@@ -127,7 +167,37 @@ impl App {
         }
     }
 
-    /// The only automatic network check: once per launch, after the window has
+    /// Fetch what the marketplaces offer, without checking for updates. The
+    /// user is looking at the list, so this neither waits nor lowers priority.
+    fn request_extension_listings(&mut self) {
+        let generation = self.ext_catalog.generation;
+        let configured = self
+            .settings_effective
+            .extension_marketplaces
+            .clone()
+            .unwrap_or_default();
+        let sender = self.background.sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name("extension-listings".into())
+            .spawn(move || {
+                let catalog = crate::extension_catalog::refresh(
+                    Refresh::Listings,
+                    &configured,
+                    &[],
+                    &crate::extension_catalog::cache_path(),
+                    &crate::extension_catalog::LazyGitHub::default(),
+                );
+                let _ = sender.send(crate::background::BackgroundResult::ExtensionCatalog {
+                    generation,
+                    catalog,
+                });
+            });
+        if spawned.is_err() {
+            self.ext_catalog.listing = false;
+        }
+    }
+
+    /// The only automatic update check: once per launch, after the window has
     /// settled, on a low-priority thread. Release lookups are further limited
     /// to every 12 hours (`UPDATE_INTERVAL`); anything else waits for the
     /// user's "Check for Extension Updates".
@@ -139,20 +209,21 @@ impl App {
         self.request_extension_catalog_after(Refresh::Due, Some(STARTUP_DELAY));
     }
 
-    /// Opening the Extensions sidebar shows the cached catalog and never goes
-    /// to the network itself; it only starts the launch check if extension
-    /// discovery has not already done so (for example in an empty window).
+    /// Opening the Extensions sidebar for the first time since launch lists
+    /// the marketplaces right away, with the cached catalog shown meanwhile.
+    /// It also starts the launch check if extension discovery has not already
+    /// done so (for example in an empty window). Later opens fetch nothing.
     pub(crate) fn ensure_extension_catalog(&mut self) {
         self.start_extension_catalog();
+        if !cfg!(test) && self.ext_catalog.begin_listing() {
+            self.request_extension_listings();
+        }
     }
 
     pub(crate) fn finish_extension_catalog(&mut self, generation: u64, catalog: Catalog) {
-        if generation != self.ext_catalog.generation {
-            return;
+        if self.ext_catalog.store(generation, catalog) {
+            self.clamp_extensions_selection();
         }
-        self.ext_catalog.refreshing = false;
-        self.ext_catalog.catalog = catalog;
-        self.clamp_extensions_selection();
     }
 
     /// Marketplace entries that are not installed, in index order.
@@ -429,5 +500,72 @@ impl App {
     pub(crate) fn check_extension_updates(&mut self) {
         self.request_extension_catalog(Refresh::Now);
         self.notify("Checking extension marketplaces and updates…");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalog(mode: Refresh, names: &[&str], errors: &[&str]) -> Catalog {
+        Catalog {
+            listings: names
+                .iter()
+                .map(|name| crate::extension_catalog::Listing {
+                    id: format!("test.{name}"),
+                    name: (*name).into(),
+                    description: String::new(),
+                    repository: format!("https://github.com/test/{name}"),
+                    marketplace: "Test".into(),
+                    official: false,
+                })
+                .collect(),
+            errors: errors.iter().map(|error| (*error).into()).collect(),
+            mode,
+            ..Catalog::default()
+        }
+    }
+
+    #[test]
+    fn only_the_first_open_lists_and_an_empty_cache_does_not_end_it() {
+        let mut state = CatalogState::default();
+        assert!(state.begin_listing());
+        assert!(!state.begin_listing(), "drawing again starts nothing");
+
+        // The launch check's empty cache arrives while the list is loading.
+        assert!(state.store(0, catalog(Refresh::Cached, &[], &[])));
+        assert!(state.listing);
+
+        // Discovery queued a newer check; the listings still count.
+        state.generation = 1;
+        assert!(state.store(0, catalog(Refresh::Listings, &["hex"], &[])));
+        assert!(!state.listing);
+        assert_eq!(state.catalog.listings.len(), 1);
+
+        // Nor does that check's older cache replace them.
+        assert!(state.store(1, catalog(Refresh::Cached, &[], &[])));
+        assert_eq!(state.catalog.listings.len(), 1);
+        assert!(!state.begin_listing());
+    }
+
+    #[test]
+    fn the_first_open_reuses_a_check_but_retries_a_failed_one() {
+        let mut checked = CatalogState::default();
+        checked.store(0, catalog(Refresh::Due, &["hex"], &[]));
+        assert!(!checked.begin_listing());
+
+        let mut failed = CatalogState::default();
+        failed.store(0, catalog(Refresh::Due, &[], &["offline"]));
+        assert!(failed.begin_listing());
+
+        let mut cached = CatalogState::default();
+        cached.store(0, catalog(Refresh::Cached, &["hex"], &[]));
+        assert!(cached.begin_listing(), "the cache may be old");
+
+        let mut running = CatalogState {
+            refreshing: true,
+            ..Default::default()
+        };
+        assert!(!running.begin_listing(), "a running check lists them too");
     }
 }
