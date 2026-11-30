@@ -23,7 +23,8 @@ fn settle(app: &mut App, terminal: &mut Terminal<TestBackend>, width: u16) {
     settle_preview_for_test(app, |app| draw(app, terminal, width));
 }
 fn wait(mut condition: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(5);
+    // Workers can start late in a loaded suite. Stay below the gate's timeout.
+    let until = Instant::now() + Duration::from_secs(20);
     while !condition() {
         assert!(
             Instant::now() < until,
@@ -32,6 +33,8 @@ fn wait(mut condition: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(1));
     }
 }
+/// Taking the lock counts as a cache access, so read `cache_accesses` after
+/// this returns to wait for a worker to reach the lock.
 fn hold_preparation(
     document: Arc<PreparedDocument>,
 ) -> (mpsc::Sender<()>, std::thread::JoinHandle<()>) {
@@ -159,8 +162,8 @@ fn stalled_reflow_keeps_the_old_display_and_coalesces_edits_and_resizes() {
     let (mut app, mut terminal) = fixture();
     settle(&mut app, &mut terminal, 80);
     let document = with_preview_for_test(&app, |preview| preview.document.clone());
-    let accesses = document.cache_accesses.load(Ordering::Relaxed);
     let (release, holder) = hold_preparation(document.clone());
+    let accesses = document.cache_accesses.load(Ordering::Relaxed);
     draw(&mut app, &mut terminal, 60);
     wait(|| document.cache_accesses.load(Ordering::Relaxed) > accesses);
     let start = Instant::now();
@@ -206,8 +209,8 @@ fn closing_a_preview_cancels_stalled_work_without_joining_it() {
     let (mut app, mut terminal) = fixture();
     settle(&mut app, &mut terminal, 80);
     let document = with_preview_for_test(&app, |preview| preview.document.clone());
-    let accesses = document.cache_accesses.load(Ordering::Relaxed);
     let (release, holder) = hold_preparation(document.clone());
+    let accesses = document.cache_accesses.load(Ordering::Relaxed);
     draw(&mut app, &mut terminal, 60);
     wait(|| document.cache_accesses.load(Ordering::Relaxed) > accesses);
     let start = Instant::now();
@@ -234,8 +237,8 @@ fn hiding_a_preview_cancels_work_and_does_not_retry_it_while_hidden() {
     app.markdown_preview = true;
     settle(&mut app, &mut terminal, 80);
     let document = with_preview_for_test(&app, |preview| preview.document.clone());
-    let accesses = document.cache_accesses.load(Ordering::Relaxed);
     let (release, holder) = hold_preparation(document.clone());
+    let accesses = document.cache_accesses.load(Ordering::Relaxed);
     draw(&mut app, &mut terminal, 60);
     wait(|| document.cache_accesses.load(Ordering::Relaxed) > accesses);
     app.tabs.push(Tab::new_file(Editor::new()));
@@ -381,12 +384,12 @@ fn view_churn_cannot_bypass_the_global_admission_limit() {
     app.active_tab = 1;
     settle(&mut app, &mut terminal, 80);
     let second = with_preview_for_test(&app, |preview| preview.document.clone());
+    let (release_first, first_holder) = hold_preparation(first.clone());
+    let (release_second, second_holder) = hold_preparation(second.clone());
     let accesses = (
         first.cache_accesses.load(Ordering::Relaxed),
         second.cache_accesses.load(Ordering::Relaxed),
     );
-    let (release_first, first_holder) = hold_preparation(first.clone());
-    let (release_second, second_holder) = hold_preparation(second.clone());
     app.active_tab = 0;
     draw(&mut app, &mut terminal, 60);
     app.active_tab = 1;
