@@ -272,6 +272,90 @@ fn handshake_accepts_matching_application_and_protocol_versions() {
 }
 
 #[test]
+fn handshake_accepts_other_versions_that_speak_the_same_protocol() {
+    let root = tempfile::tempdir().unwrap();
+    for version in ["0.0.1", "9999.0.0", ""] {
+        let mut hello = service::Service::new(root.path()).unwrap().hello(42);
+        hello.app_version = version.into();
+        let record = format!(
+            "VTCR-READY:{}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&hello).unwrap())
+        );
+        let mut bytes = Vec::new();
+        wire::write_record(&mut bytes, &record).unwrap();
+        let parsed = client::Client::parse_hello(&bytes).unwrap().unwrap();
+        assert_eq!(parsed.app_version, version);
+    }
+}
+
+/// Versions that share a protocol number must be able to talk to each other.
+/// This notices changed wire types; types outside these files and changes in
+/// behavior still need a manual protocol bump.
+#[test]
+fn changed_wire_types_need_a_new_protocol_version() {
+    use sha2::{Digest, Sha256};
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files: Vec<_> = std::fs::read_dir(&source)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("remote") && name.ends_with(".rs"))
+        .filter(|name| !name.ends_with("_tests.rs") && name != "remote_targets.rs")
+        .collect();
+    files.sort();
+    let mut types = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(source.join(file)).unwrap();
+        let mut lines = text.lines();
+        while let Some(line) = lines.next() {
+            let line = line.trim();
+            if !line.starts_with("#[derive(")
+                || !(line.contains("Serialize") || line.contains("Deserialize"))
+            {
+                continue;
+            }
+            // Comments, layout and visibility do not travel over the wire.
+            let mut item = String::new();
+            let mut depth = 0i32;
+            for line in lines.by_ref() {
+                let code = line.split("//").next().unwrap_or_default();
+                item.extend(
+                    code.replace("pub(crate) ", "")
+                        .replace("pub ", "")
+                        .chars()
+                        .filter(|c| !c.is_whitespace()),
+                );
+                for character in code.chars() {
+                    match character {
+                        '{' | '(' | '[' => depth += 1,
+                        '}' | ')' | ']' => depth -= 1,
+                        _ => {}
+                    }
+                }
+                let end = code.trim_end();
+                if depth == 0 && (end.ends_with('}') || end.ends_with(';')) {
+                    break;
+                }
+            }
+            types.push(item);
+        }
+    }
+    assert!(types.len() > 30, "Found only {} wire types", types.len());
+    types.sort();
+    let digest = format!("{:x}", Sha256::digest(types.join("\n")));
+    let actual = format!("{VERSION} {}", &digest[..16]);
+    let recorded = include_str!("remote_protocol.lock").trim();
+    let (recorded_version, recorded_types) = recorded.split_once(' ').unwrap();
+    assert!(
+        recorded_types == &digest[..16] || recorded_version != VERSION.to_string(),
+        "Remote wire types changed. Raise remote::VERSION, then record it."
+    );
+    assert_eq!(
+        actual, recorded,
+        "Write the left value to src/remote_protocol.lock"
+    );
+}
+
+#[test]
 fn handshake_rejects_version_mismatches_before_sending_workspace_requests() {
     struct Writes(Arc<AtomicUsize>);
     impl Write for Writes {
@@ -289,9 +373,6 @@ fn handshake_rejects_version_mismatches_before_sending_workspace_requests() {
     for (protocol, application) in [
         (VERSION - 1, Some(env!("CARGO_PKG_VERSION"))),
         (VERSION + 1, Some(env!("CARGO_PKG_VERSION"))),
-        (VERSION, Some("0.0.0-test")),
-        (VERSION, Some("9999.0.0")),
-        (VERSION, None),
         (VERSION - 1, None),
     ] {
         let mut value = original.clone();
@@ -334,7 +415,7 @@ fn handshake_rejects_version_mismatches_before_sending_workspace_requests() {
             "{message}"
         );
         assert!(
-            message.contains("Install matching VTCode builds on both machines"),
+            message.contains("Install VTCode versions with the same protocol"),
             "{message}"
         );
         assert_eq!(

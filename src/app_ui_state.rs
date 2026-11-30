@@ -1641,7 +1641,7 @@ impl App {
             crate::portable::data_dir().join("syntaxes"),
             crate::portable::workspace_dir(&self.explorer.root).join("syntaxes"),
         ];
-        let refresh = self.highlighter.syntax_asset_refresh(candidates);
+        let mut refresh = self.highlighter.syntax_asset_refresh(candidates);
         self.bg_syntax_asset_refresh_running = true;
         let sender = self.background.sender.clone();
         let root = self.explorer.root.clone();
@@ -1650,6 +1650,7 @@ impl App {
         if pool
             .send(Box::new(move || {
                 let _activity = activity.running();
+                refresh.add_customized_grammars(crate::highlight::customized_grammars());
                 let result = refresh.run_with_cached(|loaded| {
                     let _ = sender.send(
                         crate::background::BackgroundResult::StartupSyntaxCacheLoaded {

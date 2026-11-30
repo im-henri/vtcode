@@ -45,6 +45,11 @@ impl State {
         self.entry.as_ref().is_some_and(|entry| !entry.dismissed)
     }
 
+    /// A visible notice that belongs to another producer.
+    pub(crate) fn shows_other(&self, id: &str) -> bool {
+        self.visible() && self.entry.as_ref().is_some_and(|entry| entry.id != id)
+    }
+
     pub(crate) fn publish(&mut self, id: &'static str, notice: Notice) {
         // Until the next paint, the old card still covers this footprint.
         // Disable its stale actions without letting clicks reach the editor.

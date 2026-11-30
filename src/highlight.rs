@@ -1076,6 +1076,24 @@ pub(crate) fn select_syntax<'a>(
         .unwrap_or_else(|| syntax_set.find_syntax_plain_text())
 }
 
+/// Packaged builds embed every shipped grammar. The copies beside the
+/// executable can belong to an older version after an update, so they must
+/// not replace the embedded ones. Only customized packages still load.
+fn installed_syntax_folder() -> Option<PathBuf> {
+    if crate::install::is_packaged() {
+        return None;
+    }
+    crate::syntax_assets::installed_syntax_folder(crate::install::executable())
+}
+
+pub(crate) fn customized_grammars() -> Vec<PathBuf> {
+    if crate::install::is_packaged() {
+        crate::syntax_assets::customized_shipped_grammars(&crate::portable::base_dir())
+    } else {
+        Vec::new()
+    }
+}
+
 /// TextMate-backed document highlighter. The UI owns only compact styled-line
 /// results; parser/highlighter work and state propagation happen on workers.
 pub(crate) struct SyntaxAssetRefresh {
@@ -1109,6 +1127,12 @@ impl SyntaxAssetRefresh {
         Ok(refreshed.or(cached))
     }
 
+    /// Customized install grammars load before user and workspace folders,
+    /// which keep the last word. Entries can be single files.
+    pub(crate) fn add_customized_grammars(&mut self, grammars: Vec<PathBuf>) {
+        self.candidates.splice(0..0, grammars);
+    }
+
     pub(crate) fn run_with_cached(
         mut self,
         mut publish_cached: impl FnMut(LoadedSyntaxAssets),
@@ -1118,7 +1142,7 @@ impl SyntaxAssetRefresh {
             // Publish it before source validation/custom-grammar compilation so
             // visible files can highlight while that maintenance continues.
             if self.installed_folder.is_none() {
-                self.installed_folder = crate::syntax_assets::installed_syntax_folder();
+                self.installed_folder = installed_syntax_folder();
             }
             let cached =
                 crate::syntax_assets::load_startup_syntax_set(self.installed_folder.as_deref())?;
@@ -1156,7 +1180,7 @@ impl SyntaxAssetRefresh {
 
         let mut folders = Vec::new();
         for folder in self.candidates {
-            if folder.is_dir() && !folders.iter().any(|known| known == &folder) {
+            if folder.exists() && !folders.iter().any(|known| known == &folder) {
                 folders.push(folder);
             }
         }
@@ -1285,7 +1309,7 @@ impl Highlighter {
         let installed_folder = if bootstrap {
             None
         } else {
-            crate::syntax_assets::installed_syntax_folder()
+            installed_syntax_folder()
         };
         let (base_syntax_set, installed_syntax_fingerprint) = if bootstrap {
             (

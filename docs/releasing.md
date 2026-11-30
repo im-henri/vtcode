@@ -1,0 +1,106 @@
+# Releasing
+
+VTCode only installs updates that are signed with a release key. This guide
+covers the keys and the extra release steps. See [Updates](updates.md) for how
+updates work for users.
+
+## Create the keys (once)
+
+Create a main key and a backup key:
+
+```sh
+cargo run --example update_key -- generate PATH/vtcode-main.key
+cargo run --example update_key -- generate PATH/vtcode-backup.key
+```
+
+Each command prints a public key. Add both to `assets/update-keys.txt` and
+commit that file. A build without keys cannot install updates, so do this
+before you build the first release that can update itself.
+
+The private key files are not encrypted:
+
+- Store them on encrypted offline storage, in two different places.
+- Never commit them, upload them or give them to CI.
+- Anyone with one of them can publish updates that VTCode installs. If you
+  lose both, users have to update by hand.
+
+## Publish a release
+
+1. Bump the version, then build all three archives from the same clean commit.
+   Put them in one folder.
+2. Sign the update information, with the same commit still checked out:
+
+   ```sh
+   python scripts/local.py sign-update dist/v1.2.3 --notes notes.md --key PATH/vtcode-main.key
+   ```
+
+   This checks the archives, writes `vtcode-update.json` and makes sure that
+   builds with the keys in `assets/update-keys.txt` accept it.
+3. Create a **draft** release with the tag `v1.2.3`. Upload the archives, their
+   checksums and `vtcode-update.json`. Check the draft, then publish it as the
+   latest release. Never change its files afterwards; release a new version
+   instead.
+
+VTCode finds updates through GitHub's latest release. A latest release without
+`vtcode-update.json` stops updates until the next one that has it.
+
+Turn on immutable releases in the GitHub repository settings to prevent
+changes to published files.
+
+The first release with the updater must be installed by hand, because older
+versions cannot update themselves. Before relying on updates, publish a small
+follow-up release and update a real Windows and a real Linux install to it.
+
+## Pull a bad release
+
+Mark the previous release as the latest one on GitHub. It must have its own
+`vtcode-update.json`. After their next check, users who have not installed the
+bad release are no longer offered it, and a downloaded copy is dropped.
+Installed copies are not downgraded, so publish a fix with a higher version
+number as soon as you can. Users can also run `vtcode --rollback`.
+
+Clients that saw the bad version ignore older ones, so the fix must have a
+higher version number.
+
+## Replace a key
+
+Either key can sign, and a release can have signatures from several keys
+(repeat `--key`).
+
+1. Put the new public key in `assets/update-keys.txt`. If a key was lost,
+   remove it. If a key was **stolen**, also tell users to update right away:
+   their installs trust it until they do.
+2. Sign that release with a key that installed versions already trust.
+3. Once users have updated, sign with the new key.
+
+## Keep versions compatible
+
+Old and new windows can run together, and users can roll back:
+
+- **Saved files:** the previous release must be able to read settings, sessions
+  and other saved data. Add optional fields instead of changing old ones. Read
+  a new format for at least one release before writing it.
+- **Remote protocol:** raise `remote::VERSION` for any change to the wire
+  format or its meaning. A test detects changes to the wire types in
+  `src/remote*.rs`; after raising the version, put the value it prints in
+  `src/remote_protocol.lock`. It can't detect changed behavior or types in
+  other files. Test a new client with the previous server, and the reverse,
+  whenever the version stays the same.
+- **Restart and self-test:** older versions start newer ones with
+  `--update-self-test` and `--restarted FILE`. Keep both, the self-test output,
+  the restart exit code and the restart file's fields compatible.
+
+## Test updates
+
+```sh
+uv pip install pywinpty pyte    # On Linux, only pyte
+python scripts/drive_updates.py
+```
+
+This builds four versions with the `update-test` feature and a throwaway key,
+then runs real updates in a terminal against a local server. Run it on Windows
+and Linux before releases that change updates, startup, exit or terminal
+input. `local.py` refuses to package a build with that feature.
+
+The script doesn't cover exFAT, SMB, NFS or the glibc 2.28 build. Test those by
+hand when you change how the executable is replaced.

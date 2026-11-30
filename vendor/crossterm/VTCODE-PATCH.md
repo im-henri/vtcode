@@ -175,3 +175,9 @@ packets and cover all eight raw/encoded start/body/end combinations.
 Control codes whose key the keyboard layout cannot name (ConPTY synthesises
 `Ctrl-\` as code 0x1c on layouts without a `\` key) fall back to caret
 notation in `control_code_char`, so Vim mode's `Ctrl-\ Ctrl-N` still arrives.
+
+`event::release_windows_console_input` permanently stops this process's
+console reads and waits for one in progress. After an update, the old process
+waits for the new one on the same console; its blocked input thread would
+otherwise take the new editor's first key. The release signal comes before the
+console handle in the wait, so input that is already queued stays there.

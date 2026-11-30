@@ -4,8 +4,9 @@ VTCode can run its UI locally while a headless VTCode on the remote host does th
 
 ## Connecting
 
-Install matching VTCode builds on both machines. If `vtcode` is on the remote
-PATH, connect with `vtcode --remote user@host`. Use an SSH config alias in place
+Install VTCode on both machines. The versions can differ, but both need the
+same remote protocol, shown in **Help → About**. Run `vtcode --update` on the
+server to [update it](updates.md). If `vtcode` is on the remote PATH, connect with `vtcode --remote user@host`. Use an SSH config alias in place
 of `user@host` if you have one.
 
 To open a specific project or use an executable outside the remote PATH, provide

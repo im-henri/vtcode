@@ -3,12 +3,17 @@ use std::time::Duration;
 use ureq::tls::{RootCerts, TlsConfig};
 
 pub(crate) fn agent() -> ureq::Agent {
+    agent_with(Duration::from_secs(120), true)
+}
+
+/// Only update tests with a local server may turn `https_only` off.
+pub(crate) fn agent_with(timeout: Duration, https_only: bool) -> ureq::Agent {
     ureq::Agent::config_builder()
-        .https_only(true)
+        .https_only(https_only)
         .max_redirects(5)
         .redirect_auth_headers(ureq::config::RedirectAuthHeaders::SameHost)
         .timeout_connect(Some(Duration::from_secs(15)))
-        .timeout_global(Some(Duration::from_secs(120)))
+        .timeout_global(Some(timeout))
         .user_agent(concat!("VTCode/", env!("CARGO_PKG_VERSION")))
         .tls_config(
             TlsConfig::builder()

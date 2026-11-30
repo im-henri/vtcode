@@ -433,6 +433,10 @@ pub(crate) fn activate(app: &mut App, action: &str) {
             dismiss(app);
             app.open_lsp_settings_page();
         }
+        "update" => {
+            dismiss(app);
+            app.execute_palette_command("update_action");
+        }
         GPTCOMPLETE_STATUS_ITEM => {
             dismiss(app);
             open_gptcomplete_menu(app);
@@ -622,6 +626,10 @@ pub(crate) fn draw_bar(f: &mut Frame, app: &mut App, area: Rect) {
     if app.macro_recording {
         items.push(StatusItem::new("● REC", "macro", app.colors.fg_error, 0, true).compact("REC"));
     }
+    let update = crate::update::status();
+    if let Some(label) = crate::app_update::status_label(&update) {
+        items.push(StatusItem::new(label, "update", app.colors.fg_accent, 2, true).compact("↑"));
+    }
     if app.is_formatting() {
         items.push(StatusItem::new(
             "Formatting…",
@@ -785,7 +793,7 @@ pub(crate) fn draw_bar(f: &mut Frame, app: &mut App, area: Rect) {
         .filter(|&index| {
             matches!(
                 items[index].action,
-                "formatting" | "file_details" | "vim_mode"
+                "formatting" | "file_details" | "vim_mode" | "update"
             ) || is_pinned(app, items[index].action)
         })
         .collect();
@@ -1610,6 +1618,18 @@ fn draw_hover(f: &mut Frame, app: &mut App) {
             "{} errors, {} warnings · Open Problems",
             app.cached_error_count, app.cached_warning_count
         ),
+        HoverTarget::Status("update") => {
+            let status = crate::update::status();
+            match status.phase {
+                crate::update::Phase::Ready => {
+                    format!("VTCode {} is ready · Restart to update", status.version())
+                }
+                crate::update::Phase::Available | crate::update::Phase::Failed(_) => {
+                    format!("Download VTCode {}", status.version())
+                }
+                _ => "Updating VTCode · You can keep working".into(),
+            }
+        }
         HoverTarget::Status("goto_line") => {
             hint_with_shortcut(app, "Go to Line / Column", "goto_line")
         }

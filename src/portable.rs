@@ -5,8 +5,7 @@ use std::{
 };
 
 fn launched_base_dir() -> PathBuf {
-    std::env::current_exe()
-        .expect("cannot locate the VTCode executable")
+    crate::install::executable()
         .parent()
         .expect("VTCode executable has no parent directory")
         .to_path_buf()

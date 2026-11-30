@@ -32,6 +32,12 @@ class Failure(Exception):
     pass
 
 
+# The updater downloads this file name (src/update/manifest.rs).
+UPDATE_FILE = "vtcode-update.json"
+# Only exists in builds that accept a test update server (src/update/source.rs).
+UPDATE_TEST_MARKER = b"VTCODE_UPDATE_TEST_SERVER"
+
+
 def configure_output():
     # PowerShell redirects can otherwise leave Python using the Windows ANSI code page.
     for stream in (sys.stdout, sys.stderr):
@@ -295,6 +301,8 @@ def check_payload(package, binary):
         data = (package / relative).read_bytes()
         if not data:
             raise Failure(f"Empty payload: {relative}")
+        if UPDATE_TEST_MARKER in data:
+            raise Failure(f"{relative} was built with the update-test feature.")
         for directory in (str(ROOT), str(Path.home())):
             for prefix in (directory, directory.replace("\\", "/")):
                 for encoding in ("utf-8", "utf-16-le"):
@@ -450,8 +458,11 @@ def release(ctx, *, preview=False, reuse=False, output_dir=None, skip_tests=Fals
             report["glibcBaseline"] = baseline
     else:
         report = reuse_tests(ctx) if reuse else test(ctx)
+    build_env = release_environment(env)
+    # src/install.rs reads this. Only release packages can update themselves.
+    build_env["VTCODE_PACKAGE"] = "preview" if preview else "release"
     run(["cargo", "build", "--locked", "--release", "--target", target,
-         "--bin", "vtcode", "--example", "rebuild_syntax_cache"], env=release_environment(env))
+         "--bin", "vtcode", "--example", "rebuild_syntax_cache"], env=build_env)
     if preview:
         output /= "preview"
     output /= f"v{version}"
@@ -518,6 +529,46 @@ def verify(directory, require_both=False, allow_preview=False, require_linux_bot
         if len({manifest[key] for manifest in manifests}) != 1:
             raise Failure(f"Archives were built from different sources: {key}")
     print(f"Verified {len(paths)} archive(s) for {manifests[0]['tag']} at {manifests[0]['sourceRevision']}.")
+    return manifests
+
+
+def update_package_target(manifest):
+    """Must match package_target in src/install.rs."""
+    baseline = manifest.get("glibcBaseline")
+    return manifest["target"] + (f"-glibc-{baseline}" if baseline else "")
+
+
+def update_payload(directory, manifests, notes):
+    """Describe verified archives for the updater (src/update/manifest.rs)."""
+    protocol = re.search(r"const VERSION: u32 = (\d+);", (ROOT / "src/remote.rs").read_text(encoding="utf-8"))
+    packages = {}
+    for manifest in manifests:
+        target, version = update_package_target(manifest), manifest["version"]
+        archive = directory / (archive_name(version, manifest["target"], manifest.get("glibcBaseline"))
+                               + (".zip" if manifest["binary"].endswith(".exe") else ".tar.gz"))
+        binary = next(file for file in manifest["files"] if file["path"] == manifest["binary"])
+        packages[target] = {"archive": archive.name, "size": archive.stat().st_size,
+                            "sha256": file_digest(archive), "binarySize": binary["size"],
+                            "binarySha256": binary["sha256"]}
+    return {"formatVersion": 1, "product": "VTCode", "version": manifests[0]["version"],
+            "remoteProtocol": int(protocol.group(1)), "notes": notes, "packages": packages}
+
+
+def sign_update(directory, notes, private_keys):
+    """Write a signed vtcode-update.json for the archives in a release folder."""
+    manifests = verify(directory, require_both=True)
+    # The protocol comes from the checkout, so it must be the released source.
+    state = source_state()
+    if any(state[key] != manifests[0][key] for key in source_state_keys()):
+        raise Failure("Check out the exact commit these archives were built from, then sign again.")
+    payload = update_payload(directory, manifests, notes.read_text(encoding="utf-8"))
+    output = directory / UPDATE_FILE
+    with tempfile.TemporaryDirectory() as temporary:
+        source = Path(temporary) / "payload.json"
+        write_json(source, payload)
+        run(["cargo", "run", "--quiet", "--locked", "--example", "update_key", "--", "sign",
+             source, output, ROOT / "assets/update-keys.txt", *private_keys])
+    print(f"Signed update information: {output}")
 
 
 def main():
@@ -547,6 +598,11 @@ def main():
                                help="Require Windows plus Linux glibc 2.28 and 2.43 from the same sources")
     verify_parser.add_argument("--require-linux-both", action="store_true", help="Require exactly the two Linux variants")
     verify_parser.add_argument("--allow-preview", action="store_true")
+    sign_parser = sub.add_parser("sign-update", help="Sign the update information for a finished release (see docs/releasing.md)")
+    sign_parser.add_argument("directory", type=Path, help="Folder with all three release archives")
+    sign_parser.add_argument("--notes", type=Path, required=True, help="Release notes in Markdown")
+    sign_parser.add_argument("--key", type=Path, action="append", required=True,
+                             help="Private key file; repeat to sign with more than one")
     args = parser.parse_args()
     if args.command in ("release", "linux-release") and args.skip_tests:
         args.preview = True
@@ -554,6 +610,8 @@ def main():
         setup(args.glibc)
     elif args.command == "verify":
         verify(args.directory, args.require_both, args.allow_preview, args.require_linux_both)
+    elif args.command == "sign-update":
+        sign_update(args.directory, args.notes, args.key)
     elif args.command == "linux-release":
         if args.output_dir is not None:
             args.output_dir = resolve_output_dir(args.output_dir)

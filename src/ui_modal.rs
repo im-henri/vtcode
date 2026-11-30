@@ -17,6 +17,7 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     About,
+    UpdateRestart,
     SaveError,
     FormattingError,
     AgentSettings,
@@ -94,6 +95,8 @@ pub(crate) fn active(app: &App) -> Option<Kind> {
         })
     } else if app.about_info.is_some() {
         Some(Kind::About)
+    } else if app.update_prompt.is_some() {
+        Some(Kind::UpdateRestart)
     } else if app.chat.confirm_close_agent.is_some() {
         Some(Kind::CloseAgent)
     } else if app.terminal_close.is_some() {
@@ -169,6 +172,8 @@ fn sync(app: &mut App, kind: Kind) {
             mouse_position: (app.mouse_col, app.mouse_row),
             focus: match kind {
                 Kind::About => 1,
+                // Restarting can end running programs, so make it deliberate.
+                Kind::UpdateRestart => 1,
                 Kind::SaveError if app.save_conflict.is_some() => 1,
                 Kind::FormattingError => 1,
                 Kind::CloseAgent | Kind::CloseTerminal | Kind::ThemeDelete => 1,
@@ -224,6 +229,7 @@ fn step_focus(app: &mut App, kind: Kind, reverse: bool, first: usize) {
 fn labels(app: &App, kind: Kind) -> Vec<&'static str> {
     match kind {
         Kind::About => vec!["Copy Info", "Close"],
+        Kind::UpdateRestart => vec!["Restart", "Later"],
         Kind::SaveError if app.save_conflict.is_some() => vec!["Overwrite", "View Diff"],
         Kind::SaveError => vec!["Dismiss"],
         Kind::FormattingError => vec!["Formatter settings…", "Dismiss"],
@@ -347,6 +353,7 @@ pub(crate) fn dismiss_tab_dialog(app: &mut App) {
 fn dismiss(app: &mut App, kind: Kind) {
     match kind {
         Kind::About => app.about_info = None,
+        Kind::UpdateRestart => app.update_prompt = None,
         Kind::SaveError => app.dismiss_save_error(),
         Kind::FormattingError => app.formatting.error = None,
         Kind::ScopeBubbleSettings => crate::ui_scope_bubble_settings::activate(
@@ -435,6 +442,7 @@ fn activate(app: &mut App, kind: Kind, index: usize) -> bool {
                 }
             }
         }
+        Kind::UpdateRestart => app.confirm_update_restart(),
         Kind::SaveError => {}
         Kind::FormattingError => {
             app.formatting.error = None;
@@ -902,6 +910,20 @@ fn copy(app: &App, kind: Kind) -> Copy {
             help: String::new(),
             field: "",
         },
+        Kind::UpdateRestart => {
+            let status = crate::update::status();
+            Copy {
+                title: "Restart to update?",
+                message: if status.version().is_empty() {
+                    "VTCode will restart in this terminal to use the installed version.".into()
+                } else {
+                    format!("VTCode will restart in this terminal as version {}.", status.version())
+                },
+                context: app.update_prompt.clone().unwrap_or_default(),
+                help: "Your folders, tabs and unsaved edits will be restored. Other open windows keep their version until you restart them.".into(),
+                field: "",
+            }
+        }
         Kind::SaveError if app.save_conflict.is_some() => Copy {
             title: "File changed outside VTCode",
             message: "This file was edited outside VTCode. Overwrite will replace the version on disk with your local edits and lose the external changes.".into(),
@@ -1309,6 +1331,7 @@ pub(crate) fn wrapped_height(value: &str, width: u16) -> u16 {
 pub(crate) fn draw_active(f: &mut Frame, app: &mut App) {
     match active(app) {
         Some(Kind::About) => draw(f, app, Kind::About),
+        Some(Kind::UpdateRestart) => draw(f, app, Kind::UpdateRestart),
         Some(Kind::SaveError) => draw(f, app, Kind::SaveError),
         Some(Kind::FormattingError) => draw(f, app, Kind::FormattingError),
         Some(Kind::AgentSettings) => crate::ui_agent_settings::draw(f, app),
@@ -1954,6 +1977,9 @@ mod tests {
     fn enable(app: &mut App, kind: Kind) {
         match kind {
             Kind::About => app.show_about(),
+            Kind::UpdateRestart => {
+                app.update_prompt = Some(vec!["1 terminal will close".into()]);
+            }
             Kind::SaveError => app.show_save_error("This file changed on disk. Save cancelled."),
             Kind::FormattingError => {
                 app.show_formatting_error("The language server could not format this document.")
@@ -2347,6 +2373,7 @@ mod tests {
     fn polished_dialog_layouts_fit_and_expose_all_actions() {
         for kind in [
             Kind::About,
+            Kind::UpdateRestart,
             Kind::SaveError,
             Kind::CloseAgent,
             Kind::CloseTerminal,

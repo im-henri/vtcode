@@ -117,9 +117,9 @@ pub(crate) fn add_syntax_folder(
     Ok(())
 }
 
-pub(crate) fn installed_syntax_folder() -> Option<PathBuf> {
-    let executable = std::env::current_exe().ok();
-    let folder = resolve_installed_syntax_folder(executable.as_deref());
+/// The grammars beside `executable`, for builds that are not packaged.
+pub(crate) fn installed_syntax_folder(executable: &Path) -> Option<PathBuf> {
+    let folder = resolve_installed_syntax_folder(Some(executable));
     // Test binaries can live in an external CARGO_TARGET_DIR. Only tests may
     // fall back to the checkout; installed binaries still require their assets.
     #[cfg(test)]
@@ -128,6 +128,54 @@ pub(crate) fn installed_syntax_folder() -> Option<PathBuf> {
         source.is_dir().then_some(source)
     });
     folder
+}
+
+/// Grammar packages in a packaged install that the user edited or added.
+///
+/// Compare `grammars/` with the hashes in the manifest of the archive it came
+/// from. Updates leave both alone, so untouched files keep matching. A package
+/// folder loads as a whole because its package.json names its grammars.
+/// Without a manifest, old and edited files look the same: use neither.
+pub(crate) fn customized_shipped_grammars(install: &Path) -> Vec<PathBuf> {
+    use sha2::{Digest, Sha256};
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        files: Vec<Shipped>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Shipped {
+        path: String,
+        sha256: String,
+    }
+    let folder = install.join("grammars");
+    let Some(manifest) = fs::read(install.join("manifest.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok())
+    else {
+        return Vec::new();
+    };
+    let shipped: std::collections::HashMap<_, _> = manifest
+        .files
+        .into_iter()
+        .map(|file| (file.path, file.sha256))
+        .collect();
+    let mut customized = std::collections::BTreeSet::new();
+    for entry in override_entries(&folder).flatten() {
+        if !entry.file_type().is_file() || !crate::textmate_grammar::is_grammar_path(entry.path()) {
+            continue;
+        }
+        let relative = normalized_relative_path(&folder, entry.path());
+        let unchanged = shipped
+            .get(&format!("grammars/{relative}"))
+            .is_some_and(|expected| {
+                fs::read(entry.path())
+                    .is_ok_and(|bytes| format!("{:x}", Sha256::digest(bytes)) == *expected)
+            });
+        if !unchanged && let Some(package) = relative.split('/').next() {
+            customized.insert(folder.join(package));
+        }
+    }
+    customized.into_iter().collect()
 }
 
 fn resolve_installed_syntax_folder(executable: Option<&Path>) -> Option<PathBuf> {
@@ -359,6 +407,48 @@ fn update_hash(hash: &mut u64, bytes: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_shipped_grammars_are_ignored_but_customized_packages_still_load() {
+        use sha2::{Digest, Sha256};
+        let install = tempfile::tempdir().unwrap();
+        let grammars = install.path().join("grammars");
+        for package in ["Rust", "Python", "Mine"] {
+            fs::create_dir_all(grammars.join(package)).unwrap();
+            write_test_syntax(
+                &grammars.join(package).join("a.tmLanguage.json"),
+                package,
+                package,
+            );
+        }
+        // Without the manifest, shipped files can't be told from edited ones.
+        assert!(customized_shipped_grammars(install.path()).is_empty());
+        let files: Vec<_> = ["Rust", "Python"]
+            .map(|package| {
+                let path = format!("grammars/{package}/a.tmLanguage.json");
+                let bytes = fs::read(install.path().join(&path)).unwrap();
+                serde_json::json!({"path": path, "sha256": format!("{:x}", Sha256::digest(bytes))})
+            })
+            .into();
+        fs::write(
+            install.path().join("manifest.json"),
+            serde_json::json!({ "files": files }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            customized_shipped_grammars(install.path()),
+            [grammars.join("Mine")]
+        );
+        write_test_syntax(
+            &grammars.join("Python/a.tmLanguage.json"),
+            "Edited",
+            "edited",
+        );
+        assert_eq!(
+            customized_shipped_grammars(install.path()),
+            [grammars.join("Mine"), grammars.join("Python")]
+        );
+    }
 
     #[test]
     fn unchanged_live_registry_does_not_deserialize_the_cache_again() {

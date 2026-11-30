@@ -74,6 +74,7 @@ mod app_theme_install;
 mod app_theme_loader;
 mod app_theme_management;
 mod app_ui_state;
+mod app_update;
 mod app_vtcomplete;
 mod app_vtcomplete_inline;
 mod app_vtcomplete_settings;
@@ -142,9 +143,9 @@ mod extension_documents;
 mod extension_editor_host;
 #[cfg(test)]
 mod extension_engineer_tests;
-mod extension_handlers;
 #[cfg(test)]
 mod extension_gerrit_tests;
+mod extension_handlers;
 #[cfg(test)]
 mod extension_hex_tests;
 mod extension_host;
@@ -206,6 +207,7 @@ mod input_keyboard;
 mod input_keyboard_dialogs;
 mod input_pickers;
 mod input_terminal;
+mod install;
 #[cfg(test)]
 mod keyboard_protocol_tests;
 mod language_detection;
@@ -230,6 +232,7 @@ mod path_links;
 mod performance;
 mod portable;
 mod process_usage;
+mod relaunch;
 mod remote;
 mod remote_targets;
 mod rope_changes;
@@ -293,6 +296,7 @@ mod ui_chat;
 mod ui_chrome;
 mod ui_chrome_tabs;
 mod ui_colors;
+mod ui_comment_peek;
 mod ui_commit_details;
 #[cfg(test)]
 mod ui_control_visibility_tests;
@@ -321,9 +325,7 @@ mod ui_git_amend;
 mod ui_git_branches;
 mod ui_git_operation;
 mod ui_helpers;
-mod ui_comment_peek;
 mod ui_hunk_peek;
-mod ui_service_prompt;
 mod ui_inline_blame;
 mod ui_loading;
 mod ui_logs;
@@ -345,6 +347,7 @@ mod ui_search_controls;
 mod ui_search_dialog;
 mod ui_search_panel;
 mod ui_search_preview;
+mod ui_service_prompt;
 mod ui_settings;
 #[cfg(test)]
 mod ui_settings_redesign_tests;
@@ -367,6 +370,7 @@ mod ui_workspace_sets;
 mod ui_workspaces;
 #[cfg(unix)]
 mod unix_input;
+mod update;
 mod vim;
 mod vscode_color_registry;
 #[cfg(test)]
@@ -416,6 +420,8 @@ mod startup_highlight_tests;
 mod startup_performance_tests;
 
 fn main() {
+    // An update can replace the executable at any time after this.
+    install::capture();
     // libgit2's strict object creation re-reads the header of every object a
     // new tree or commit references. Committing beside 3,000 changed files
     // opened every loose blob first: write_tree took 14.5 s instead of 8 ms.
@@ -423,14 +429,40 @@ fn main() {
     // written, so the check repeats work (Git's own write-tree only checks
     // that objects exist). This covers the workbench and headless service.
     git2::opts::strict_object_creation(false);
-    if let Err(error) = run_main() {
-        eprintln!("error: {error}");
-        std::process::exit(1);
+    match run_main() {
+        Ok(None) => {}
+        // The editor is gone and the terminal is restored at this point.
+        Ok(Some(record)) => {
+            let error = relaunch::run(&record, || {
+                update::apply::undo_install(&update::store::Store::current())
+            });
+            let _ = std::fs::remove_file(&record); // Error OK: it is cleaned up later
+            eprintln!("error: VTCode could not restart: {error}. Start it again to continue.");
+            std::process::exit(1);
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            std::process::exit(1);
+        }
     }
 }
 
-fn run_main() -> io::Result<()> {
-    let command = match cli::parse(std::env::args_os().skip(1)) {
+/// Returns the restart record when VTCode should start again.
+fn run_main() -> io::Result<Option<PathBuf>> {
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let restarted = match relaunch::take(&args) {
+        Ok(restarted) => restarted,
+        Err(error) => {
+            // Open normally: sessions and unsaved edits have their own files.
+            eprintln!("warning: could not read the restart record: {error}");
+            Some(relaunch::Restart::default())
+        }
+    };
+    if let Some(restart) = &restarted {
+        args = restart.args.clone();
+    }
+    let launch_args = args.clone();
+    let command = match cli::parse(args) {
         Ok(command) => command,
         Err(error) => {
             eprintln!("error: {error}\n\nRun 'vtcode --help' for usage and available arguments.");
@@ -438,13 +470,37 @@ fn run_main() -> io::Result<()> {
         }
     };
     let (raw_arg, remote_launch) = match command {
-        cli::Command::Help => return cli::write_help(&mut io::stdout().lock()),
-        cli::Command::Version => {
-            println!("vtcode {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
+        cli::Command::Help => {
+            cli::write_help(&mut io::stdout().lock())?;
+            return Ok(None);
         }
-        cli::Command::Headless(root) => return remote::service::run(root.as_deref()),
-        cli::Command::DetachedWindow(endpoint) => return tab_windows::run_frontend(endpoint),
+        cli::Command::Version => {
+            println!("vtcode {}", install::VERSION);
+            return Ok(None);
+        }
+        cli::Command::UpdateSelfTest => {
+            println!("{}", update::apply::self_description());
+            return Ok(None);
+        }
+        cli::Command::Update => {
+            update::run_cli().map_err(io::Error::other)?;
+            return Ok(None);
+        }
+        cli::Command::Rollback => {
+            let previous = update::apply::roll_back(&update::store::Store::current())
+                .map_err(io::Error::other)?;
+            println!("Returned to VTCode {previous}. Restart open windows to use it.");
+            return Ok(None);
+        }
+        cli::Command::Headless(root) => {
+            update::hold_in_background();
+            remote::service::run(root.as_deref())?;
+            return Ok(None);
+        }
+        cli::Command::DetachedWindow(endpoint) => {
+            tab_windows::run_frontend(endpoint)?;
+            return Ok(None);
+        }
         #[cfg(windows)]
         cli::Command::ConsoleHost(args) => {
             std::process::exit(remote::launch::run_host(&args)?);
@@ -458,7 +514,7 @@ fn run_main() -> io::Result<()> {
             println!(
                 "Select a theme with Preferences: Color Theme. Use Preferences: Reload Color Themes in an already running vtcode."
             );
-            return Ok(());
+            return Ok(None);
         }
         cli::Command::Editor(path) => (path, None),
         cli::Command::Remote {
@@ -484,6 +540,27 @@ fn run_main() -> io::Result<()> {
             )
         }
     };
+    let update_store = update::store::Store::current();
+    if update::apply::begin_trial(&update_store).is_some() {
+        // The previous version is back in place. Open the same thing with it.
+        let restart = restarted.unwrap_or_else(|| relaunch::Restart {
+            args: launch_args,
+            ..Default::default()
+        });
+        return relaunch::prepare(&update_store.folder, &restart).map(Some);
+    }
+    #[cfg(feature = "update-test")]
+    if option_env!("VTCODE_UPDATE_TEST_CRASH").is_some() {
+        std::process::exit(101);
+    }
+    // After a restart, the folders that were open replace the original path.
+    let (raw_arg, restarted_folders) = match &restarted {
+        Some(restart) if restart.restore_window && remote_launch.is_none() => {
+            (None, Some(restart.folders.clone()))
+        }
+        _ => (raw_arg, None),
+    };
+    update::set_launch_args(launch_args);
     let mut startup_timings = startup::Timings::new();
     let _clipboard_guard = clipboard::ClipboardGuard;
 
@@ -530,11 +607,13 @@ fn run_main() -> io::Result<()> {
             }
         })?;
         let Some(loaded) = setup_loader.wait(&mut terminal, &mut events)? else {
-            return Ok(());
+            update::apply::finish_trial(&update_store);
+            return Ok(None);
         };
         let (setup, colors) = loaded?;
         let Some(workspace) = setup.wait(&mut terminal, &mut events, &colors)? else {
-            return Ok(());
+            update::apply::finish_trial(&update_store);
+            return Ok(None);
         };
         Some(workspace)
     } else {
@@ -557,14 +636,18 @@ fn run_main() -> io::Result<()> {
             Some(root) => startup::Prepared::load_remote(root),
             None => startup::Prepared::load(raw_arg)?,
         };
-        let last =
-            restore_scope.and_then(|scope| last_workspaces::load(&last_workspaces::path(), &scope));
+        let last = match restarted_folders {
+            Some(folders) => folders,
+            None => restore_scope
+                .and_then(|scope| last_workspaces::load(&last_workspaces::path(), &scope)),
+        };
         io::Result::Ok((prepared, last))
     })?;
     let Some(prepared) = loader.wait(&mut terminal, &mut events)? else {
         startup_timings.mark("cancelled");
         startup_timings.finish();
-        return Ok(());
+        update::apply::finish_trial(&update_store);
+        return Ok(None);
     };
     startup_timings.mark("manifest_ready");
     let (prepared, last) = prepared?;
@@ -583,9 +666,20 @@ fn run_main() -> io::Result<()> {
 
     if let Err(err) = res {
         eprintln!("Error: {err}");
+        return Ok(None);
     }
-
-    Ok(())
+    update::apply::finish_trial(&update_store);
+    let restart = app
+        .workspaces
+        .restart
+        .take()
+        .and_then(|restart| restart.record);
+    let install_on_exit = restart.is_none() && app.update_mode != update::Mode::None;
+    drop(app);
+    if install_on_exit {
+        update::install_on_exit(&update_store);
+    }
+    Ok(restart)
 }
 
 struct TerminalScreen {

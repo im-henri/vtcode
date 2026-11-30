@@ -1,0 +1,6 @@
+# Public keys that can sign VTCode updates, one per line. See docs/releasing.md.
+# Builds without a key here cannot install updates. Either key can sign.
+# Main key
+CixK4l53RDPap5raBzsvZSPj3tomSl1C6BypQrI+abk=
+# Backup key
+rSxvsvRwKA0rvzoV9UOgB4NK0l6xmXyf4C4e6Fxm75Y=

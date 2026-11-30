@@ -322,14 +322,14 @@ impl Client {
             .decode(data.trim_ascii_end())
             .map_err(io::Error::other)?;
         let hello: Hello = serde_json::from_slice(&data)?;
-        if hello.version != VERSION || hello.app_version != env!("CARGO_PKG_VERSION") {
+        if hello.version != VERSION {
             let headless_version = if hello.app_version.is_empty() {
                 "unknown (version not reported)".into()
             } else {
                 hello.app_version.escape_debug().to_string()
             };
             return Err(io::Error::other(format!(
-                "VTCode version mismatch: local {} (protocol {}), headless {} (protocol {}). Install matching VTCode builds on both machines.",
+                "VTCode version mismatch: local {} (protocol {}), headless {} (protocol {}). Install VTCode versions with the same protocol on both machines.",
                 env!("CARGO_PKG_VERSION"),
                 VERSION,
                 headless_version,

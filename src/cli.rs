@@ -1,6 +1,9 @@
 //! Parse arguments before touching the terminal, workspace, or configuration.
 use std::{ffi::OsString, io::Write, path::PathBuf};
 
+/// Hidden: an update runs the new executable with this before using it.
+pub(crate) const UPDATE_SELF_TEST: &str = "--update-self-test";
+
 pub(crate) const HELP: &str = concat!(
     "VTCode ",
     env!("CARGO_PKG_VERSION"),
@@ -11,6 +14,7 @@ pub(crate) const HELP: &str = concat!(
     "  vtcode --remote-target NAME\n\n",
     "  vtcode --headless [DIRECTORY]\n\n",
     "  vtcode --install-theme SOURCE\n\n",
+    "  vtcode --update | --rollback\n\n",
     "Arguments:\n",
     "  FILE                         Open a file, or create it when saved.\n\n",
     "  FILE:LINE[:COLUMN]           Open at a location (line/column start at 1).\n\n",
@@ -48,6 +52,10 @@ pub(crate) const HELP: &str = concat!(
     "  --install-theme SOURCE       Install a color theme without opening the UI.\n",
     "                               SOURCE: vscodethemes.com theme link, local VSIX,\n",
     "                               ZIP, extension directory, or JSON/JSONC file.\n\n",
+    "  --update                     Download, verify and install the latest release,\n",
+    "                               without opening the UI. Windows that are already\n",
+    "                               open keep their version until you restart them.\n\n",
+    "  --rollback                   Return to the version before the last update.\n\n",
     "  --                           Treat remaining arguments as literal paths.\n",
     "                               Use it before a path starting with '-'.\n\n",
     "Examples:\n",
@@ -75,6 +83,9 @@ pub(crate) enum Command {
     /// `None`: no directory was given; serve the default (`.`).
     Headless(Option<PathBuf>),
     DetachedWindow(OsString),
+    Update,
+    Rollback,
+    UpdateSelfTest,
     Remote {
         program: OsString,
         args: Vec<OsString>,
@@ -307,6 +318,23 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         }
         return Ok(Command::DetachedWindow(endpoint));
     }
+    let update = match args.peek().and_then(|arg| arg.to_str()) {
+        Some("--update") => Some(Command::Update),
+        Some("--rollback") => Some(Command::Rollback),
+        Some(UPDATE_SELF_TEST) => Some(Command::UpdateSelfTest),
+        _ => None,
+    };
+    if let Some(command) = update {
+        let flag = args.next().unwrap_or_default();
+        return match args.next() {
+            None => Ok(command),
+            Some(arg) if arg == "--help" || arg == "-h" => Ok(Command::Help),
+            Some(_) => Err(format!(
+                "{} does not take any other arguments",
+                flag.to_string_lossy()
+            )),
+        };
+    }
     let mut mode = Mode::Editor;
     let mut remote = RemoteOptions::default();
     let mut value = None;
@@ -499,6 +527,19 @@ mod tests {
         ] {
             assert_eq!(parsed(&[path]), Command::Editor(Some(path.into())));
         }
+    }
+
+    #[test]
+    fn update_commands_stand_alone() {
+        assert_eq!(parsed(&["--update"]), Command::Update);
+        assert_eq!(parsed(&["--rollback"]), Command::Rollback);
+        assert_eq!(parsed(&["--update-self-test"]), Command::UpdateSelfTest);
+        assert_eq!(parsed(&["--update", "--help"]), Command::Help);
+        assert!(parse(["--update", "file"].map(OsString::from)).is_err());
+        assert_eq!(
+            parsed(&["--", "--update"]),
+            Command::Editor(Some("--update".into()))
+        );
     }
 
     #[test]

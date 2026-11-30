@@ -52,7 +52,7 @@ pub(super) fn spawn(
     .into_iter()
     .chain(args.iter().cloned())
     .collect();
-    let mut command = portable_pty::CommandBuilder::new(std::env::current_exe()?);
+    let mut command = portable_pty::CommandBuilder::new(crate::install::helper_executable());
     command.cwd(cwd);
     #[cfg(not(test))]
     {

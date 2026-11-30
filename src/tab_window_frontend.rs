@@ -313,7 +313,7 @@ fn launch(endpoint: &OsStr, point: Option<ScreenPoint>) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
 
-    let exe = std::env::current_exe()?;
+    let exe = crate::install::helper_executable();
     let mut terminal = Command::new("wt.exe");
     terminal.args(["-w", "new"]);
     if let Some(point) = point {
@@ -349,7 +349,7 @@ fn launch(endpoint: &OsStr, _point: Option<ScreenPoint>) -> io::Result<()> {
             "no desktop terminal display is available",
         ));
     }
-    let exe = std::env::current_exe()?;
+    let exe = crate::install::helper_executable();
     for (terminal, args) in [
         ("xdg-terminal-exec", &["--"][..]),
         ("x-terminal-emulator", &["-e"][..]),

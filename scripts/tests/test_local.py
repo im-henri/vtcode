@@ -198,6 +198,64 @@ class ReleaseIntegrityTests(unittest.TestCase):
             with self.assertRaisesRegex(local.Failure, "stale or incomplete"):
                 local.reuse_tests(({}, target, "1.2.3", self.directory, "test compiler"))
 
+    def test_update_information_matches_the_archives_and_the_updater(self):
+        targets = {}
+        for target, baseline in ((local.TARGETS["win32"], None), (local.TARGETS["linux"], "2.28"),
+                                 (local.TARGETS["linux"], "2.43")):
+            archive = self.archive(target, baseline=baseline)
+            # The name must be archive_name(version, target) in src/update/manifest.rs.
+            name = target + (f"-glibc-{baseline}" if baseline else "")
+            extension = ".zip" if target == local.TARGETS["win32"] else ".tar.gz"
+            self.assertEqual(archive.name, f"vtcode-1.2.3-{name}-portable{extension}")
+            targets[name] = archive
+        manifests = local.verify(self.directory, require_both=True)
+        payload = local.update_payload(self.directory, manifests, "Notes")
+        source = (local.ROOT / "src/remote.rs").read_text(encoding="utf-8")
+        self.assertIn(f"const VERSION: u32 = {payload['remoteProtocol']};", source)
+        self.assertEqual((payload["version"], payload["notes"]), ("1.2.3", "Notes"))
+        self.assertEqual(set(payload["packages"]), set(targets))
+        for manifest in manifests:
+            name = local.update_package_target(manifest)
+            package, archive = payload["packages"][name], targets[name]
+            binary = next(file for file in manifest["files"] if file["path"] == manifest["binary"])
+            self.assertEqual(package, {
+                "archive": archive.name, "size": archive.stat().st_size, "sha256": local.file_digest(archive),
+                "binarySize": binary["size"], "binarySha256": binary["sha256"]})
+
+    def test_update_information_is_only_signed_from_the_released_sources(self):
+        for target, baseline in ((local.TARGETS["win32"], None), (local.TARGETS["linux"], "2.28"),
+                                 (local.TARGETS["linux"], "2.43")):
+            self.archive(target, baseline=baseline)
+        notes = self.directory / "notes.md"
+        notes.write_text("Notes", encoding="utf-8")
+        state = {"sourceRevision": "a" * 40, "sourceDirty": False, "sourceFingerprint": "b" * 64}
+        with patch.object(local, "source_state", return_value=state), patch.object(local, "run") as run:
+            local.sign_update(self.directory, notes, [Path("main.key"), Path("backup.key")])
+            command = run.call_args.args[0]
+            self.assertIn("update_key", command)
+            self.assertEqual(command[-2:], [Path("main.key"), Path("backup.key")])
+        for changed in ({"sourceRevision": "c" * 40}, {"sourceFingerprint": "c" * 64}, {"sourceDirty": True}):
+            with (patch.object(local, "source_state", return_value={**state, **changed}),
+                  patch.object(local, "run") as run, self.assertRaisesRegex(local.Failure, "exact commit")):
+                local.sign_update(self.directory, notes, [Path("main.key")])
+            run.assert_not_called()
+
+    def test_update_test_builds_cannot_be_packaged(self):
+        source = (local.ROOT / "src/update/source.rs").read_bytes()
+        self.assertIn(local.UPDATE_TEST_MARKER, source)
+        package = self.directory / "package"
+        for name in ("grammars/bundled/index.json", "themes/dark.json", "grammars/bundled/fixture.json",
+                     "grammars/.cache/textmate-registry.json.gz", "grammars/.cache/source.fingerprint", "vtcode",
+                     *(f"grammars/{number}.tmLanguage.json" for number in range(3))):
+            path = package / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"data")
+        (package / "grammars/bundled/index.json").write_bytes(b'{"version":1,"grammars":{"fixture":{}}}')
+        local.check_payload(package, "vtcode")
+        (package / "vtcode").write_bytes(b"start " + local.UPDATE_TEST_MARKER + b" end")
+        with self.assertRaisesRegex(local.Failure, "update-test"):
+            local.check_payload(package, "vtcode")
+
     def test_release_packages_current_sources_into_custom_output(self):
         self.package_current_sources()
 
@@ -223,7 +281,9 @@ class ReleaseIntegrityTests(unittest.TestCase):
         state = {"sourceRevision": "a" * 40, "sourceDirty": True, "sourceFingerprint": "b" * 64}
 
         def run(command, **kwargs):
-            if command[0] != "cargo":
+            if command[0] == "cargo":
+                self.assertEqual(kwargs["env"]["VTCODE_PACKAGE"], "preview")
+            else:
                 cache = kwargs["cwd"] / "grammars" / ".cache"
                 cache.mkdir()
                 (cache / "textmate-registry.json.gz").write_bytes(b"cache")

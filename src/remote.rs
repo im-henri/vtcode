@@ -60,8 +60,10 @@ pub(crate) mod wire;
 #[path = "remote_workspace.rs"]
 pub(crate) mod workspace;
 
-// Explorer hover tooltips read size, mtime and line counts on the server.
-pub(crate) const VERSION: u32 = 32;
+/// Client and server must speak the same protocol, but can be different
+/// VTCode versions. Raise this for every change to the wire format or to what
+/// a message means; the wire-type test catches only format changes made here.
+pub(crate) const VERSION: u32 = 33;
 /// Per-message/queue memory budget, not a file size limit. Larger documents use
 /// remote_text's bounded pipeline instead of a document-sized JSON allocation.
 pub(crate) const MAX_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;

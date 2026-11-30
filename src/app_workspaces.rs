@@ -190,6 +190,9 @@ pub(crate) struct Workspaces {
     /// a workbench's queue or rendering with its borrowed geometry.
     pub request: Option<Request>,
     pub(crate) exit: Option<Exit>,
+    /// VTCode starts again after this exit instead of ending.
+    pub(crate) restart: Option<crate::app_update::PendingRestart>,
+    pub(crate) update_generation: u64,
     pub sets: sets::State,
     pub(crate) last: last::State,
 }
@@ -306,7 +309,7 @@ impl App {
             || self.paste_receiving()
     }
 
-    fn ordered_workspaces(&self) -> Vec<(u64, &App)> {
+    pub(crate) fn ordered_workspaces(&self) -> Vec<(u64, &App)> {
         let mut workspaces: Vec<_> = std::iter::once((self.workspaces.active, self))
             .chain(
                 self.workspaces
@@ -1310,6 +1313,7 @@ impl App {
     pub(crate) fn reset_workspace_exit(&mut self) {
         self.cancel_workspace_set_switch();
         self.workspaces.exit = None;
+        self.workspaces.restart = None;
         self.exit_save_and_quit = false;
         self.exit_keep_unsaved_quit = false;
         self.exit_discard_quit = false;

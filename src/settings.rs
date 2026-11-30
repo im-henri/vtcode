@@ -183,6 +183,9 @@ pub struct Settings {
     pub show_activity_bar: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity_bar_position: Option<String>,
+    /// "notify", "manual" or "none". Updates never download by themselves.
+    #[serde(rename = "update.mode", skip_serializing_if = "Option::is_none")]
+    pub update_mode: Option<String>,
     pub show_breadcrumbs: Option<bool>,
     pub show_status_bar: Option<bool>,
     /// Per-item placement: true keeps an item on the bar, false puts it in
@@ -561,6 +564,10 @@ impl Settings {
                 .activity_bar_position
                 .clone()
                 .or_else(|| self.activity_bar_position.clone()),
+            update_mode: other
+                .update_mode
+                .clone()
+                .or_else(|| self.update_mode.clone()),
             show_breadcrumbs: other.show_breadcrumbs.or(self.show_breadcrumbs),
             show_status_bar: other.show_status_bar.or(self.show_status_bar),
             status_bar_items: {
@@ -936,8 +943,13 @@ pub(crate) fn project_settings_path(project_root: &Path) -> PathBuf {
 /// Load settings from a JSON file. Returns default if file doesn't exist.
 pub(crate) fn load_from_file(path: &Path) -> Settings {
     match read_text(path) {
-        Ok(Some((content, _))) => match serde_json::from_str(&content) {
-            Ok(settings) => settings,
+        Ok(Some((content, _))) => match serde_json::from_str(&content).map(parse_document) {
+            Ok((settings, ignored)) => {
+                for key in ignored {
+                    log_warn!("ignored invalid setting {key:?} in {}", path.display());
+                }
+                settings
+            }
             Err(e) => {
                 log_warn!("failed to parse settings from {}: {e}", path.display());
                 Settings::default()
@@ -945,6 +957,31 @@ pub(crate) fn load_from_file(path: &Path) -> Settings {
         },
         Ok(None) | Err(_) => Settings::default(),
     }
+}
+
+/// One bad value must not reset every other setting. It can come from a
+/// newer version that shares this file or ran before a rollback. Returns the
+/// keys that were ignored; they stay in the file.
+fn parse_document(document: Map<String, Value>) -> (Settings, Vec<String>) {
+    if let Ok(settings) = serde_json::from_value(Value::Object(document.clone())) {
+        return (settings, Vec::new());
+    }
+    let mut accepted = Map::new();
+    let mut settings = Settings::default();
+    let mut ignored = Vec::new();
+    for (key, value) in document {
+        // Keep checking them together: two aliases of one setting are valid
+        // on their own but not side by side.
+        accepted.insert(key.clone(), value);
+        match serde_json::from_value(Value::Object(accepted.clone())) {
+            Ok(parsed) => settings = parsed,
+            Err(_) => {
+                accepted.shift_remove(&key);
+                ignored.push(key);
+            }
+        }
+    }
+    (settings, ignored)
 }
 
 fn read_text(path: &Path) -> io::Result<Option<(String, fs::Metadata)>> {
@@ -1038,7 +1075,7 @@ fn update_document(
         None => Map::new(),
     };
     edit(&mut document, before.is_some())?;
-    let settings = serde_json::from_value(Value::Object(document.clone()))?;
+    let (settings, _) = parse_document(document.clone());
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     {
         let mut writer = io::BufWriter::new(temporary.as_file_mut());
@@ -1103,7 +1140,7 @@ pub(crate) fn patch_file(
     patch: impl FnOnce(&mut Settings),
 ) -> io::Result<Settings> {
     update_document(path, |document, _| {
-        let mut settings: Settings = serde_json::from_value(Value::Object(document.clone()))?;
+        let (mut settings, _) = parse_document(document.clone());
         patch(&mut settings);
         let value = settings_object(&settings)?
             .shift_remove(key)
@@ -1215,6 +1252,29 @@ pub(crate) fn save_to_file(path: &Path, settings: &Settings) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::Settings;
+
+    #[test]
+    fn one_invalid_value_keeps_every_other_setting_and_survives_saving() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"tabSize": 3, "lspEnabled": {"from": "a newer version"}, "future": [1]}"#,
+        )
+        .unwrap();
+        let loaded = super::load_from_file(&path);
+        assert_eq!(loaded.tab_size, Some(3));
+        assert_eq!(loaded.lsp_enabled, None);
+
+        let mut updated = loaded.clone();
+        updated.tab_size = Some(5);
+        let saved = super::save_changes(&path, &loaded, &updated).unwrap();
+        assert_eq!(saved.tab_size, Some(5));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let document: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(document["lspEnabled"]["from"], "a newer version");
+        assert_eq!(document["future"][0], 1);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

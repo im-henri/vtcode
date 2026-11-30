@@ -112,6 +112,17 @@ impl App {
         entries
     }
 
+    /// The folders of one scope that are open right now.
+    pub(crate) fn open_folders_entry(&self, scope: &Scope) -> Option<Entry> {
+        let mut preferred = self.workspaces.last.preferred.clone();
+        if self.has_open_folder() {
+            preferred.insert(self.workspace_sets_scope(), self.workspaces.active);
+        }
+        self.last_workspaces_snapshot(&mut preferred)
+            .into_iter()
+            .find(|entry| entry.scope == *scope)
+    }
+
     fn queue_last_workspaces(&mut self) -> bool {
         let settled = self.workspaces.exit.is_none()
             && self.workspaces.opening.is_none()

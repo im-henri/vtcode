@@ -103,7 +103,7 @@ Connect any [Agent Client Protocol](https://agentclientprotocol.com) agent, revi
 ./vtcode path/to/project          # Linux
 ```
 
-Edit a project on a remote machine (needs the same VTCode build on the server's `PATH`):
+Edit a project on a remote machine (needs VTCode with the same remote protocol on the server's `PATH`):
 
 ```sh
 vtcode --remote user@host
@@ -112,7 +112,7 @@ vtcode --remote user@host
 Run `vtcode --help` for all options. Without a path, VTCode opens an empty window; use `vtcode .` for the current directory.
 
 > [!TIP]
-> When updating, keep `settings.json` and the `.vtcode/` folder that sit beside the executable. They hold your settings, sessions and saved SSH targets.
+> When **↑ Update** appears in the status bar, click it to download the update, then restart when you're ready. On servers, run `vtcode --update`. If you update by hand instead, keep `settings.json` and the `.vtcode/` folder that sit beside the executable. They hold your settings, sessions and saved SSH targets. → [Updates](docs/updates.md)
 
 Linux x86_64 builds come in glibc 2.28+ and 2.43+ variants (check with `getconf GNU_LIBC_VERSION`). Stock Alpine/musl needs a different build.
 
@@ -187,6 +187,8 @@ Tasteful by default (sliding tabs), with more if you want it. Enable effects in 
 | [VTComplete and GPTComplete](docs/gptcomplete.md) | Completion settings, eagerness, model design, measurements, dev tools |
 | [Vim mode](docs/vim-mode.md) | Tutorial for newcomers, notes for Vim users, vimrc, quick reference |
 | [Customization](docs/customization.md) | Settings, themes, syntaxes, language servers, formatters, shortcut contexts, animations |
+| [Updates](docs/updates.md) | Update from VTCode or the command line, roll back, safety, managed installs |
+| [Releasing](docs/releasing.md) | For maintainers: signing keys and publishing releases |
 | [Wasm extensions](extension-api/README.md) | Build commands, views and custom editors |
 
 ## Build from source

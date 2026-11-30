@@ -11,7 +11,7 @@ fn about_information(headless: Option<(&str, u32)>) -> String {
 
     let mut info = format!(
         "VTCode {}\nNative terminal code editor\n\nPlatform: {} ({})\nBuild: {}\nLicense: {}\nSSH protocol: {}",
-        env!("CARGO_PKG_VERSION"),
+        crate::install::VERSION,
         std::env::consts::OS,
         std::env::consts::ARCH,
         if cfg!(debug_assertions) {
@@ -202,6 +202,7 @@ impl App {
                 self.show_about();
                 return true;
             }
+            id if self.execute_update_command(id) => return true,
             "remote" | "remote_connect" => {
                 self.open_remote_sidebar();
                 return true;

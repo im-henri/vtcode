@@ -16,6 +16,7 @@ All shipped grammar sources live in this directory.
 The tokenizer implementation remains in `vendor/irosashi`; it reads its bundled
 grammar sources from this directory at build time. Runtime registry caches store
 only the overrides, keeping the base catalog shared and avoiding duplicate data.
-Portable releases include this directory beside the executable.
+Portable releases include this directory beside the executable, but only load
+files that were added or changed there. See `docs/updates.md`.
 
 Color themes are separate assets in the repository's root `themes/` directory.

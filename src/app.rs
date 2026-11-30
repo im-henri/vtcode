@@ -474,6 +474,9 @@ pub(crate) struct App {
     pub tab_drop_zone: Option<TabDropZone>,
     pub tab_drop_target_group: Option<usize>,
     pub about_info: Option<String>,
+    /// What "Restart to Update" would end, while its dialog is open.
+    pub(crate) update_prompt: Option<Vec<String>>,
+    pub(crate) update_mode: crate::update::Mode,
     pub shortcuts_active: bool,
     pub shortcuts_scroll: usize,
     pub zen_mode: bool,
@@ -1577,6 +1580,8 @@ impl App {
             tab_drop_zone: None,
             tab_drop_target_group: None,
             about_info: None,
+            update_prompt: None,
+            update_mode: Default::default(),
             shortcuts_active: false,
             shortcuts_scroll: 0,
             zen_mode: false,

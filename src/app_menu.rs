@@ -793,6 +793,26 @@ impl App {
                 id: Cow::Borrowed("show_welcome"),
             },
             PaletteCommand {
+                name: "Update: Check for Updates".into(),
+                shortcut: String::new(),
+                id: Cow::Borrowed("update_check"),
+            },
+            PaletteCommand {
+                name: "Update: Download Update".into(),
+                shortcut: String::new(),
+                id: Cow::Borrowed("update_download"),
+            },
+            PaletteCommand {
+                name: "Update: Restart to Update".into(),
+                shortcut: String::new(),
+                id: Cow::Borrowed("update_restart"),
+            },
+            PaletteCommand {
+                name: "Update: Show Release Notes".into(),
+                shortcut: String::new(),
+                id: Cow::Borrowed("update_notes"),
+            },
+            PaletteCommand {
                 name: "Help: About".into(),
                 shortcut: String::new(),
                 id: Cow::Borrowed("about"),
@@ -1920,6 +1940,8 @@ impl App {
 
     pub(crate) fn menu_entries(&self, menu_idx: usize) -> Vec<MenuEntry> {
         // (label, shortcut for commands without a configurable binding, command ID)
+        let (label, command) = crate::app_update::menu_entry();
+        let update = (label, "", command);
         let raw: Vec<(&str, &str, &str)> = match menu_idx {
             0 => vec![
                 // File
@@ -2086,6 +2108,7 @@ impl App {
                 ("─", "", ""),
                 ("Performance and Activity", "", "performance"),
                 ("─", "", ""),
+                update,
                 ("About VTCode", "", "about"),
             ],
             _ => vec![],

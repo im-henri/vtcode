@@ -206,6 +206,7 @@ impl App {
             "theme"
             | "sidebar_pos"
             | "activity_bar_position"
+            | "update_mode"
             | "rulers"
             | "cursor_style"
             | "auto_save_mode"
@@ -332,6 +333,7 @@ impl App {
             "indent_guides" => "showIndentGuides",
             "activity_bar" => "showActivityBar",
             "activity_bar_position" => "activityBarPosition",
+            "update_mode" => "update.mode",
             "breadcrumbs" => "showBreadcrumbs",
             "status_bar" => "showStatusBar",
             "tab_bar" => "showTabBar",
@@ -522,6 +524,7 @@ impl App {
             | "comment_whitespace"
             | "cursor_style"
             | "activity_bar_position"
+            | "update_mode"
             | "diff_algorithm" => {
                 let mut chars = text.chars();
                 chars
@@ -688,6 +691,9 @@ impl App {
             "zen" => "Toggle zen mode to reduce UI chrome.",
             "activity_bar" => {
                 "Show the Activity Bar for Explorer, Search, Source Control, Remote, Extensions, and Settings."
+            }
+            "update_mode" => {
+                "Notify checks for updates now and then. Manual checks only when you ask. None turns updates off. Updates download only when you choose to."
             }
             "activity_bar_position" => {
                 "Place the Activity Bar above the sidebar contents or along the left edge. Defaults to Top."
@@ -1233,6 +1239,11 @@ impl App {
                 "Activity Bar Position".into(),
                 self.activity_bar_position.label().into(),
                 "activity_bar_position".into(),
+            ),
+            (
+                "Update Mode".into(),
+                self.update_mode.label().into(),
+                "update_mode".into(),
             ),
             (
                 "Show Breadcrumbs".into(),

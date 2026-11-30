@@ -176,6 +176,17 @@ pub fn set_windows_mouse_viewport_origin(origin: Option<i16>) {
     WINDOWS_MOUSE_VIEWPORT_ORIGIN.store(origin.map_or(i32::MIN, i32::from), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Stop reading console input for the rest of this process, so that another
+/// process on the same console receives all of it. Blocked reads return an
+/// error, as do later ones. When this returns, no read is in progress.
+#[cfg(windows)]
+pub fn release_windows_console_input() -> std::io::Result<()> {
+    sys::windows::poll::release()?;
+    // Readers hold this lock for their whole call.
+    drop(INTERNAL_EVENT_READER.lock());
+    Ok(())
+}
+
 pub(crate) fn lock_internal_event_reader() -> MappedMutexGuard<'static, InternalEventReader> {
     MutexGuard::map(INTERNAL_EVENT_READER.lock(), |reader| {
         reader.get_or_insert_with(InternalEventReader::default)

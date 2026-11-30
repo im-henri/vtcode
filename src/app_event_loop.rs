@@ -4975,6 +4975,9 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
         let observed_wake = service_scheduler.observe_wake(ui_wake.generation());
         let workspace_changed = app.poll_workspace_requests();
         app.poll_last_workspaces();
+        if app.poll_updates() {
+            needs_redraw = true;
+        }
         if workspace_changed {
             needs_redraw = true;
             input_redraw = true;
@@ -5394,6 +5397,7 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
                 }
                 app.start_visible_workspace_services();
                 startup_assets_requested = true;
+                crate::update::start(ui_wake.clone());
             }
             // Drawing establishes the exact current viewport width. Queueing
             // here avoids waiting for another input event after a resize or
@@ -5478,6 +5482,15 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
             last_revealed_tab = None;
             last_revealed_path = None;
             periodic_disk_paths_cache = PeriodicDiskPaths::default();
+            continue;
+        }
+
+        // Everything is saved. A restart skips the exit animations.
+        if app.shutdown_anim_active && app.workspaces.restart.is_some() {
+            if app.finish_update_restart() {
+                return Ok(());
+            }
+            needs_redraw = true;
             continue;
         }
 
@@ -5914,6 +5927,10 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
             handle_keyboard_input(app, windows.active_pump(&mut main_events), key)
         };
         if quit {
+            if app.workspaces.restart.is_some() && !app.shutdown_anim_active {
+                app.begin_update_restart();
+                continue;
+            }
             if app.screen_transition.settings.exit && !app.shutdown_anim_active {
                 app.shutdown_anim_active = true;
                 app.shutdown_anim_start = std::time::Instant::now();

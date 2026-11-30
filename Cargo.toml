@@ -61,9 +61,16 @@ lsp-types = "0.95"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 tempfile = "3.26.0"
 rustls = { version = "0.23", default-features = false }
+# Verifies update signatures. Already built for rustls.
+ring = "0.17"
 ureq = { version = "3.4", features = ["platform-verifier"] }
 zeroize = "1.9"
 url = "2"
+
+[features]
+# End-to-end update tests only: use a local server, a test key and a made-up
+# version. Never enable this for a release; scripts/local.py checks for it.
+update-test = []
 
 # Local Windows input fixes and portable underline-color SGR encoding.
 # See vendor/crossterm/VTCODE-PATCH.md.
@@ -92,6 +99,7 @@ libc = "0.2"
 signal-hook = { version = "0.3.18", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+tar = { version = "0.4", default-features = false }
 x11rb = { version = "0.13", features = ["xinput"] }
 
 [profile.dev.package.regex]

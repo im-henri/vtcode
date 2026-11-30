@@ -215,6 +215,7 @@ impl App {
             explorer_width: Some(self.explorer_width),
             show_activity_bar: Some(show_activity_bar),
             activity_bar_position: Some(self.activity_bar_position.setting_value().to_owned()),
+            update_mode: Some(self.update_mode.setting_value().to_owned()),
             show_breadcrumbs: Some(self.show_breadcrumbs),
             show_status_bar: Some(show_status_bar),
             status_bar_items: self.status_bar_pins.clone(),
@@ -791,6 +792,9 @@ impl App {
         }
         if let Some(v) = s.cursor_blinking {
             self.cursor_blinking = v;
+        }
+        if let Some(ref v) = s.update_mode {
+            self.update_mode = crate::update::Mode::parse(v);
         }
         if let Some(ref v) = s.auto_save {
             self.auto_save = match v.as_str() {

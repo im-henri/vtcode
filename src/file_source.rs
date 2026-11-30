@@ -322,7 +322,7 @@ pub fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<(
 }
 
 /// Return the device or volume and file identifier of the opened entry.
-pub(crate) fn file_identity(_file: &fs::File, _metadata: &fs::Metadata) -> Option<(u64, u128)> {
+pub fn file_identity(_file: &fs::File, _metadata: &fs::Metadata) -> Option<(u64, u128)> {
     #[cfg(unix)]
     let identity = {
         use std::os::unix::fs::MetadataExt;

@@ -271,6 +271,7 @@ impl App {
             "sidebar_pos" => {
                 self.sidebar_right = !self.sidebar_right;
             }
+            "update_mode" => self.update_mode = self.update_mode.next(),
             "activity_bar_position" => {
                 self.activity_bar_position = self.activity_bar_position.opposite();
             }
@@ -605,6 +606,11 @@ impl App {
             ),
             "sidebar_pos" => Some(vec!["Left".to_string(), "Right".to_string()]),
             "activity_bar_position" => Some(vec!["Top".into(), "Left".into()]),
+            "update_mode" => Some(
+                crate::update::Mode::ALL
+                    .map(|mode| mode.label().to_owned())
+                    .into(),
+            ),
             "rulers" => Some(vec![
                 "None".to_string(),
                 "80".to_string(),
@@ -954,6 +960,9 @@ impl App {
                     "Underline" => crate::app::CursorStyle::Underline,
                     _ => crate::app::CursorStyle::Line,
                 };
+            }
+            "update_mode" => {
+                self.update_mode = crate::update::Mode::parse(&value.to_ascii_lowercase());
             }
             "auto_save_mode" => {
                 self.auto_save = match value {
