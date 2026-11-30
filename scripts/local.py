@@ -310,7 +310,7 @@ def check_payload(package, binary):
                         raise Failure(f"Build-machine path in {relative}.")
 
 
-def verify_archive(archive, *, allow_preview=False):
+def verify_archive(archive, *, allow_preview=False, allow_untested=False):
     checksum = Path(str(archive) + ".sha256").read_text(encoding="utf-8").strip()
     if checksum != f"{file_digest(archive)}  {archive.name}":
         raise Failure(f"Archive checksum mismatch: {archive.name}")
@@ -398,7 +398,8 @@ def verify_archive(archive, *, allow_preview=False):
         identity_matches = (report.get("target") == target and report.get("glibcBaseline") == baseline
                             and all(report.get(key) == manifest.get(key) for key in source_state_keys()))
         if manifest.get("testsSkipped") is True or report.get("testsSkipped") is True:
-            validation_matches = (allow_preview and manifest.get("preview") is True
+            allowed = allow_preview if manifest.get("preview") is True else allow_untested
+            validation_matches = (allowed
                                   and manifest.get("testsSkipped") is True and report.get("testsSkipped") is True
                                   and report.get("passed") is False and report.get("checks") == [])
         else:
@@ -433,10 +434,13 @@ def resolve_output_dir(output_dir=None):
     return output
 
 
-def release(ctx, *, preview=False, reuse=False, output_dir=None, skip_tests=False):
-    if reuse and skip_tests:
-        raise Failure("--reuse-tests and --skip-tests cannot be combined.")
+def release(ctx, *, preview=False, reuse=False, output_dir=None, skip_tests=False, untested=False):
+    if reuse and (skip_tests or untested):
+        raise Failure("--reuse-tests and skipping tests cannot be combined.")
+    if untested and (preview or skip_tests):
+        raise Failure("--release-without-tests makes a release. Use --skip-tests for a preview.")
     preview = preview or skip_tests
+    skip_tests = skip_tests or untested
     env, target, version, build, rustc = ctx
     baseline = env.get("VTCODE_GLIBC_BASELINE")
     if target == TARGETS["linux"] and baseline not in linux_abi.BASELINES:
@@ -504,7 +508,7 @@ def release(ctx, *, preview=False, reuse=False, output_dir=None, skip_tests=Fals
                 container.add(package, arcname=name)
         checksum = Path(str(archive) + ".sha256")
         checksum.write_text(f"{file_digest(archive)}  {archive.name}\n", encoding="utf-8", newline="\n")
-        verify_archive(archive, allow_preview=preview)
+        verify_archive(archive, allow_preview=preview, allow_untested=untested)
         if source_state() != state:
             raise Failure("Sources changed during the release build. Run checks and packaging again.")
         archive.replace(output / archive.name)
@@ -512,11 +516,13 @@ def release(ctx, *, preview=False, reuse=False, output_dir=None, skip_tests=Fals
     print(f"{'Preview' if preview else 'Release'} artifacts ready: {output}")
 
 
-def verify(directory, require_both=False, allow_preview=False, require_linux_both=False):
+def verify(directory, require_both=False, allow_preview=False, require_linux_both=False,
+           allow_untested=False):
     paths = sorted([*directory.glob("*.zip"), *directory.glob("*.tar.gz")])
     if not paths:
         raise Failure(f"No release archives in {directory}")
-    manifests = [verify_archive(path, allow_preview=allow_preview) for path in paths]
+    manifests = [verify_archive(path, allow_preview=allow_preview, allow_untested=allow_untested)
+                 for path in paths]
     identities = [(manifest["target"], manifest.get("glibcBaseline")) for manifest in manifests]
     if len(identities) != len(set(identities)):
         raise Failure("Duplicate release target and glibc baseline.")
@@ -554,9 +560,9 @@ def update_payload(directory, manifests, notes):
             "remoteProtocol": int(protocol.group(1)), "notes": notes, "packages": packages}
 
 
-def sign_update(directory, notes, private_keys):
+def sign_update(directory, notes, private_keys, allow_untested=False):
     """Write a signed vtcode-update.json for the archives in a release folder."""
-    manifests = verify(directory, require_both=True)
+    manifests = verify(directory, require_both=True, allow_untested=allow_untested)
     # The protocol comes from the checkout, so it must be the released source.
     state = source_state()
     if any(state[key] != manifests[0][key] for key in source_state_keys()):
@@ -589,6 +595,8 @@ def main():
         tests.add_argument("--reuse-tests", action="store_true", help="Reuse checks only if sources, compiler and baseline still match")
         tests.add_argument("--skip-tests", action="store_true",
                            help="Compile and package without tests; implies --preview")
+        tests.add_argument("--release-without-tests", action="store_true",
+                           help="Make a publishable release without tests; the package records that they were skipped")
         build_parser.add_argument("--preview", action="store_true", help="Allow work in progress; write non-publishable artifacts under dist/preview")
         build_parser.add_argument("--output-dir", type=Path,
                                   help="Output root (default: repo/dist); previews add preview/, then all builds add v<VERSION>/")
@@ -598,20 +606,27 @@ def main():
                                help="Require Windows plus Linux glibc 2.28 and 2.43 from the same sources")
     verify_parser.add_argument("--require-linux-both", action="store_true", help="Require exactly the two Linux variants")
     verify_parser.add_argument("--allow-preview", action="store_true")
+    verify_parser.add_argument("--allow-untested", action="store_true",
+                               help="Accept releases made with --release-without-tests")
     sign_parser = sub.add_parser("sign-update", help="Sign the update information for a finished release (see docs/releasing.md)")
     sign_parser.add_argument("directory", type=Path, help="Folder with all three release archives")
     sign_parser.add_argument("--notes", type=Path, required=True, help="Release notes in Markdown")
     sign_parser.add_argument("--key", type=Path, action="append", required=True,
                              help="Private key file; repeat to sign with more than one")
+    sign_parser.add_argument("--allow-untested", action="store_true",
+                             help="Sign a release made with --release-without-tests")
     args = parser.parse_args()
     if args.command in ("release", "linux-release") and args.skip_tests:
         args.preview = True
+    if args.command in ("release", "linux-release") and args.release_without_tests and args.preview:
+        parser.error("--release-without-tests makes a release. Use --skip-tests for a preview.")
     if args.command == "setup":
         setup(args.glibc)
     elif args.command == "verify":
-        verify(args.directory, args.require_both, args.allow_preview, args.require_linux_both)
+        verify(args.directory, args.require_both, args.allow_preview, args.require_linux_both,
+               args.allow_untested)
     elif args.command == "sign-update":
-        sign_update(args.directory, args.notes, args.key)
+        sign_update(args.directory, args.notes, args.key, args.allow_untested)
     elif args.command == "linux-release":
         if args.output_dir is not None:
             args.output_dir = resolve_output_dir(args.output_dir)
@@ -626,7 +641,8 @@ def main():
         if args.command == "test":
             test(ctx)
         else:
-            release(ctx, preview=args.preview, reuse=args.reuse_tests, output_dir=args.output_dir, skip_tests=args.skip_tests)
+            release(ctx, preview=args.preview, reuse=args.reuse_tests, output_dir=args.output_dir,
+                    skip_tests=args.skip_tests, untested=args.release_without_tests)
 
 
 if __name__ == "__main__":

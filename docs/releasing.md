@@ -36,6 +36,9 @@ The private key files are not encrypted:
 
    This checks the archives, writes `vtcode-update.json` and makes sure that
    builds with the keys in `assets/update-keys.txt` accept it.
+   To skip the tests, build with `--release-without-tests`, then add
+   `--allow-untested` to `verify` and `sign-update`. The packages record that
+   the tests were skipped; say so in the release notes too.
 3. Create a **draft** release with the tag `v1.2.3`. Upload the archives, their
    checksums and `vtcode-update.json`. Check the draft, then publish it as the
    latest release. Never change its files afterwards; release a new version

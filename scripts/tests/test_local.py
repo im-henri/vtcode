@@ -142,16 +142,19 @@ class ReleaseIntegrityTests(unittest.TestCase):
         with self.assertRaisesRegex(local.Failure, "not executable"):
             local.verify_archive(archive)
 
-    def test_skipped_tests_are_accepted_only_in_explicit_preview_packages(self):
+    def test_skipped_tests_are_accepted_only_when_explicitly_allowed(self):
         for target in local.TARGETS.values():
             with self.subTest(target=target):
                 archive = self.archive(target, preview=True, skip_tests=True)
                 local.verify_archive(archive, allow_preview=True)
                 with self.assertRaisesRegex(local.Failure, "Preview or uncommitted"):
                     local.verify_archive(archive)
+                with self.assertRaisesRegex(local.Failure, "Preview or uncommitted"):
+                    local.verify_archive(archive, allow_untested=True)
                 archive = self.archive(target, preview=False, skip_tests=True)
                 with self.assertRaisesRegex(local.Failure, "inconsistent validation report"):
                     local.verify_archive(archive, allow_preview=True)
+                local.verify_archive(archive, allow_untested=True)
 
     def test_skipped_tests_still_require_the_matching_linux_baseline(self):
         archive = self.archive(local.TARGETS["linux"], preview=True, skip_tests=True, report_baseline="2.43")

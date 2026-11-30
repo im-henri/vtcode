@@ -33,6 +33,8 @@ def build(root, run, args):
             command.append("--reuse-tests")
         if args.skip_tests:
             command.append("--skip-tests")
+        if args.release_without_tests:
+            command.append("--release-without-tests")
         if args.output_dir is not None:
             output = Path(args.output_dir).expanduser().resolve()
             linux_output = run(["wsl", "-d", args.wsl_distro, "--exec", "wslpath", "-u", output.as_posix()], capture=True)
@@ -76,6 +78,8 @@ def build(root, run, args):
             release_args.append("--reuse-tests")
         if args.skip_tests:
             release_args.append("--skip-tests")
+        if args.release_without_tests:
+            release_args.append("--release-without-tests")
         if args.output_dir is not None:
             release_args.extend(["--output-dir", CONTAINER_OUTPUT])
         run([*command, "run", "--rm", *options,

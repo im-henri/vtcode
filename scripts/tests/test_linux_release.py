@@ -18,7 +18,8 @@ class LinuxReleaseTests(unittest.TestCase):
     def options(self, **overrides):
         return argparse.Namespace(**({"engine": "podman", "wsl_distro": "Ubuntu",
                                       "glibc": None, "preview": True, "reuse_tests": False,
-                                      "skip_tests": False, "output_dir": None} | overrides))
+                                      "skip_tests": False, "release_without_tests": False,
+                                      "output_dir": None} | overrides))
 
     def test_both_variants_use_different_images_and_caches(self):
         with tempfile.TemporaryDirectory() as temporary:
