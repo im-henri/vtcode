@@ -9,8 +9,20 @@
 //! Usage: vtcomplete_inline_bench [--step N] [--refs N] [--first F] [--next F]
 //!        [--block F] [--single-line] [--show N] PATH...
 //!
+//! Training examples of writing with notes (`examples.rs` has the format):
+//!
+//!     vtcomplete_inline_bench --examples DIR NAME --commits FILE
+//!     vtcomplete_inline_bench --examples DIR NAME --held LIST [--valid]
+//!         [--max-files N] CORPUS/train
+//!
+//! DIR holds `subwords.bin`. LIST names the files kept out of training:
+//! examples are made of all others or, with `--valid`, of only these.
+//! `--show-examples FILE.ex` prints some.
+//!
 //! `--try FILE` instead predicts at every `<|>` mark in a file and prints
 //! the text with the evidence behind each token.
+#[path = "vtcomplete_inline_examples/examples.rs"]
+mod examples;
 #[allow(dead_code)]
 #[path = "../src/vtcomplete_inline.rs"]
 mod inline;
@@ -760,6 +772,11 @@ fn main() {
     let mut only_bad = false;
     let mut exclude: Vec<String> = Vec::new();
     let mut export: Option<PathBuf> = None;
+    let mut making: Option<(PathBuf, String)> = None;
+    let mut commits: Option<PathBuf> = None;
+    let mut held: Option<PathBuf> = None;
+    let mut valid = false;
+    let mut shown_examples: Option<PathBuf> = None;
     let mut model: Option<String> = None;
     let mut verify: Option<String> = None;
     let mut calibrate = false;
@@ -806,6 +823,21 @@ fn main() {
                     args.next().expect("--export needs a directory"),
                 ))
             }
+            "--examples" => {
+                let directory = args.next().expect("--examples needs a directory");
+                let name = args.next().expect("--examples needs a name");
+                making = Some((PathBuf::from(directory), name));
+            }
+            "--commits" => {
+                commits = Some(PathBuf::from(args.next().expect("--commits needs a file")))
+            }
+            "--held" => held = Some(PathBuf::from(args.next().expect("--held needs a file"))),
+            "--valid" => valid = true,
+            "--show-examples" => {
+                shown_examples = Some(PathBuf::from(
+                    args.next().expect("--show-examples needs a file"),
+                ))
+            }
             "--model" => model = Some(args.next().expect("--model needs a path")),
             "--no-model" => model = Some(String::new()),
             "--verify" => verify = Some(args.next().expect("--verify needs a vectors file")),
@@ -845,6 +877,30 @@ fn main() {
     let mut files = Vec::new();
     for path in &paths {
         collect(path, &mut files, &exclude);
+    }
+    let vocabulary = |directory: &Path| {
+        let bytes = std::fs::read(directory.join("subwords.bin")).expect("subwords.bin");
+        inline::subwords::Subwords::decode_merges(&mut &bytes[..]).expect("subword merges")
+    };
+    if let Some(path) = shown_examples {
+        let subwords = vocabulary(path.parent().unwrap_or(Path::new("")));
+        examples::show(&path, show.max(8), &subwords);
+        return;
+    }
+    if let Some((directory, name)) = making {
+        let subwords = vocabulary(&directory);
+        if let Some(commits) = commits {
+            examples::export_commits(&directory, &name, &commits, &subwords);
+            return;
+        }
+        // Without the list, files kept for validation would be trained on.
+        let list = std::fs::read_to_string(held.expect("--examples needs --commits or --held"))
+            .expect("list of files");
+        let listed = list.lines().map(slashed).collect();
+        examples::export_files(
+            &directory, &name, &files, &listed, valid, max_files, &subwords,
+        );
+        return;
     }
     if export.is_some() || untrained {
         // A language with far more files than training takes is thinned
@@ -923,6 +979,21 @@ fn main() {
             times[times.len() / 2],
             times[times.len() - 1]
         );
+        // With as much to remember as it ever keeps.
+        let mut times = inline::model::time_next(network, network.window() + 5000, 40);
+        times.sort_by(|a, b| a.total_cmp(b));
+        println!(
+            "one more token, memory full: median {:.2} ms",
+            times[times.len() / 2]
+        );
+        for count in [1, 2, 3, 4, 8] {
+            let mut times = inline::model::time_check(network, count, 30);
+            times.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let at_once = times[times.len() / 2].0;
+            times.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let singly = times[times.len() / 2].1;
+            println!("checking {count} tokens: {at_once:.2} ms at once, {singly:.2} ms singly");
+        }
         return;
     }
     if let Some(path) = verify {

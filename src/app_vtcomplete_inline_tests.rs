@@ -862,3 +862,90 @@ fn precise_caret_moves_read_ahead_sooner_than_browsing() {
     assert!(app.inline_warm_wait(Instant::now()).unwrap() <= INLINE_WARM_PRECISE);
     app.stop_inline_work();
 }
+
+#[test]
+fn other_open_files_are_offered_once_and_only_when_they_are_text_files() {
+    let mut app = app_with("active");
+    let mut open = |path: Option<&str>, text: &str| {
+        let mut editor = crate::editor::Editor::test_with_text(text);
+        editor.file_path = path.map(std::path::PathBuf::from);
+        app.tabs.push(crate::app::Tab::new_file(editor));
+        app.tabs.len() - 1
+    };
+    open(Some("a.rs"), "first view");
+    open(Some("a.rs"), "second view");
+    open(Some("large.rs"), &"x".repeat(MAX_OTHER_BYTES + 1));
+    let loading = open(Some("loading.rs"), "");
+    let other = open(Some("terminal"), "not a file");
+    open(None, "untitled");
+    app.tabs[loading].editor.bg_loading = true;
+    app.tabs[other].kind = TabKind::Terminal;
+    let texts = |app: &App| -> Vec<String> {
+        let active = file_key(&app.tabs[app.active_tab].editor);
+        app.inline_other_files(active)
+            .iter()
+            .map(|other| other.rope.to_string())
+            .collect()
+    };
+    assert_eq!(texts(&app), ["first view", "untitled"]);
+    // Another view of the active file is not another file.
+    app.active_tab = 1;
+    assert_eq!(texts(&app), ["active", "untitled"]);
+    for index in 0..MAX_OTHER_FILES + 3 {
+        let mut editor = crate::editor::Editor::test_with_text("more");
+        editor.file_path = Some(format!("more{index}.rs").into());
+        app.tabs.push(crate::app::Tab::new_file(editor));
+    }
+    assert_eq!(texts(&app).len(), MAX_OTHER_FILES);
+}
+
+#[test]
+fn text_made_up_ahead_is_never_taken_for_an_edit() {
+    let Some(network) = crate::vtcomplete_inline::model::noted() else {
+        return;
+    };
+    let text = "one(first);\n\n\n\n\n\nlast";
+    let app = app_with(text);
+    let mut job = Job {
+        target: app.inline_target().unwrap(),
+        rope: ropey::Rope::from_str(text),
+        syntax: Syntax::for_language("Rust"),
+        language: 1,
+        explicit: false,
+        warm: false,
+        imagined: false,
+        file: 5,
+        others: vec![OtherFile {
+            file: 6,
+            version: 1,
+            rope: ropey::Rope::from_str("fn other() {}"),
+        }],
+        options: Options::default(),
+        generation: 0,
+        with_language_model: false,
+        cancel: CancellationToken::new(),
+        sender: app.background.sender.clone(),
+        activity: app.vtcomplete_worker.activity().clone(),
+    };
+    // Without a model that reads notes, nothing is kept.
+    let mut plain = Engine::new();
+    plain.set_network(None);
+    watch(&mut plain, &job);
+    job.rope = ropey::Rope::from_str(&text.replace("first", "second"));
+    watch(&mut plain, &job);
+    assert_eq!(plain.watched(), (0, 0));
+
+    let mut engine = Engine::new();
+    engine.set_network(Some(network));
+    job.rope = ropey::Rope::from_str(text);
+    watch(&mut engine, &job);
+    assert_eq!(engine.watched(), (0, 1));
+    // The same change, made up and then made.
+    job.rope = ropey::Rope::from_str(&text.replace("first", "second"));
+    job.imagined = true;
+    watch(&mut engine, &job);
+    assert_eq!(engine.watched(), (0, 1));
+    job.imagined = false;
+    watch(&mut engine, &job);
+    assert_eq!(engine.watched(), (1, 1));
+}

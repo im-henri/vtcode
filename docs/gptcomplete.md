@@ -190,6 +190,13 @@ threshold to ask for the best available guess. Inside comments and strings only
 the language model predicts, to the end of the line. Turn predictions off with **Settings →
 Autocomplete → GPTComplete → Inline Predictions**.
 
+Where a line starts with a doubtful choice, the model can write out several
+candidate lines and keep the best one. **Inline Prediction Candidates**, on the
+same Settings page, sets how many: **1 line (fastest)** to **4 lines**. The
+default is **2 lines**. With text below the caret, it also decides which line
+fits best; **1 line** turns all of this off. More candidates take more work, and
+in a short comparison 3 and 4 did no better than 2.
+
 The prediction is the main suggestion. While one is being worked out, the
 word popup waits for it (up to a quarter of a second) instead of flashing up
 only to be covered, unless the popup is already on screen; keys that would
@@ -206,6 +213,16 @@ downloads the permissively licensed open-source projects the model is trained
 on, `scripts/train_vtcomplete_inline_attention.py` trains it with PyTorch
 (training only; the editor evaluates the stored weights with its own code),
 and `scripts/fit_vtcomplete_inline.py` refits the calibration model.
+
+The next model will also read short notes on recent edits and on the definitions
+of names near the caret ([plan](gptcomplete-plan.md)). The shipped model doesn't
+read them, so the editor doesn't collect them. The editor and the training
+export build notes with the same code (`src/vtcomplete_inline_notes.rs`):
+`scripts/filter_vtcomplete_inline_commits.py` selects permissively licensed
+commits, leaving out projects and code the model is measured on, and
+`vtcomplete_inline_bench --examples` makes training examples from them and from
+the training projects. `--show-examples` prints some to read through.
+
 `VT_RECORD=1 vtcomplete_inline_bench --record DIR PATH...` records what the
 model wrote at each caret, token by token, with its states, each layer's
 output and the last layers' neurons; `scripts/study_vtcomplete_inline_model.py DIR...`

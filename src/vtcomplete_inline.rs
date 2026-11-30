@@ -14,6 +14,8 @@ use rustc_hash::FxHashMap;
 
 #[path = "vtcomplete_inline_model.rs"]
 pub(crate) mod model;
+#[path = "vtcomplete_inline_notes.rs"]
+pub(crate) mod notes;
 #[path = "vtcomplete_inline_subwords.rs"]
 pub(crate) mod subwords;
 
@@ -981,7 +983,7 @@ impl Step {
 // BEGIN FITTED WEIGHTS
 #[rustfmt::skip]
 #[allow(clippy::approx_constant)] // Fitted numbers; any likeness to a constant is chance.
-const WEIGHTS: [f32; FEATURES + 1] = [-0.2018, -0.2346, -0.0344, -0.1225, -0.9838, -0.5434, 0.6605, 0.0251, -0.6731, -0.1055, 0.2178, 0.0474, -0.3042, -0.2993, -0.0860, -0.0710, -0.2010, -0.3507, -0.0922, -0.1175, 0.8074, 0.4320, 0.8241, 2.0926, -0.2882, -0.0397, -0.0835, 0.0630, 0.2611, 0.7735, 0.1708, 0.1660, 0.1967, 0.1557, 0.0455, -0.0470, -0.0014, 0.1108, -0.0715, 0.1674, 0.4796, 0.0000, 0.2433, 0.0471, 0.1107, 0.0860, 0.1308, 0.0682, 1.0624, -0.2451, 0.0650, -0.1961, 0.1338, -0.0145, 0.1314, -0.4930, 0.0094, -0.1852, -0.3765, -0.3012, -0.2730, -0.0478, 0.0157, 0.1102, -0.0971, -0.2261, 0.0548, -0.0602, -0.1801, 0.1634, -0.5933, 0.1862, -0.1375, -0.2176, -0.0384, -0.2201, -0.0860, -0.3822, -0.2915, -0.0039, 0.0674, -0.0457, -0.1045, -0.4834, -0.2646, -0.2575, -0.0744, 0.0641, 0.2544, 0.9186, 0.8721, 0.5034, 0.2730, 0.1891, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, -0.4833, -0.1148, -0.0202, -0.2970, -0.3901, 0.6191, -0.2320, 0.2594, 0.3716, -3.5701, -2.5565, -2.1329, -1.5115, -1.0245, -0.5732, -0.1150, 0.3238, 1.3278, 1.8471, 2.1348, 2.5267, 2.6373, 0.8494, -1.7698, -0.8685, -0.9597, -0.3148, -0.0365, 0.3185, -0.6936, -0.4587, 0.0745, 0.6069, 1.0524, 1.4933, 1.3929, 0.0000, -0.1485, 0.7269, -1.2070, -0.5918, 0.9375, 0.3355, -0.9829, -0.4668, 0.7975, -0.2130, -0.4485, 0.0660, 1.7327, 1.1241];
+const WEIGHTS: [f32; FEATURES + 1] = [-0.2374, -0.0883, 0.0278, 0.0683, -1.0462, 0.3448, -0.7906, -0.1451, -0.6083, -0.0275, 0.0153, -0.0122, -0.4600, -0.6525, 0.0083, -0.0576, -0.0761, -0.0335, 0.5029, 0.0768, 0.7187, 0.4981, 0.9508, 1.9120, -0.2784, -0.0279, -0.1479, 0.2162, 0.2363, 0.8904, 0.0238, 0.1509, 0.0127, 0.3441, 0.0697, 0.2617, 0.0257, -0.0811, 0.2996, -0.0140, 0.6841, 0.0000, 0.2990, 0.0355, -0.0043, 0.1580, -0.0635, 0.4639, 1.2194, -0.1794, -0.0920, -0.0595, -0.9567, -0.1137, 0.3798, -0.6475, -0.3000, -0.0953, -0.5488, -0.3364, 0.0432, 0.2077, 0.0943, -0.0241, -0.2143, 0.0637, -0.5500, -0.4471, 0.0435, 0.0145, -0.7616, -0.5685, 0.1599, -0.0854, 0.1349, 0.1201, -0.3938, -0.1286, -0.1670, -0.1466, -0.5197, -0.3249, 0.1251, -0.4682, -0.3062, 0.1510, 0.3710, 0.2316, 0.4907, 1.1596, 0.7920, 0.1725, 0.0921, 0.2193, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, -0.2501, -0.4929, -0.0626, -0.0763, -0.0065, 0.0000, -0.0219, 0.3053, 0.2659, -3.2907, -2.4767, -2.1018, -1.5146, -0.9757, -0.5652, -0.2353, 0.0954, 1.1295, 1.5716, 2.1960, 2.7277, 2.5513, 0.3302, -1.4076, -0.5989, -0.7985, -0.5823, 0.0474, 0.3958, -0.9653, -0.3218, 0.0599, 0.4622, 1.2238, 2.0540, 0.9897, 0.0000, -0.3099, 0.5757, -1.5407, -0.4400, 1.1063, 0.3424, -0.2791, -0.6593, 1.0935, -0.5879, -0.1867, 0.1618, 1.3028, 0.8969];
 // END FITTED WEIGHTS
 
 /// The same, fitted to the pattern predictor working without the language
@@ -1041,7 +1043,7 @@ pub(crate) struct Options {
 }
 
 /// Lines weighed by default.
-pub(crate) const DEFAULT_BEAM: usize = 4;
+pub(crate) const DEFAULT_BEAM: usize = 2;
 
 /// Confidence needed to show a prediction, from most to least cautious:
 /// first token, later tokens, a further line, and the whole prediction.
@@ -1109,6 +1111,15 @@ struct Candidate {
     relative: String,
 }
 
+struct Other {
+    key: u64,
+    version: u64,
+    definitions: notes::Definitions,
+}
+
+/// The text near the caret whose names are looked up, in bytes.
+pub(crate) const NEAR: usize = 1200;
+
 pub(crate) struct Engine<'a> {
     interner: Interner,
     /// `documents[0]` is the text before the caret, `documents[1]` the text
@@ -1130,6 +1141,18 @@ pub(crate) struct Engine<'a> {
     passage_below: String,
     /// Tokens before the caret when `passages` was chosen.
     passage_at: usize,
+    /// What was edited lately, for a model that reads notes, and its state
+    /// when `passages` was chosen.
+    history: notes::History,
+    noted: u64,
+    /// The edit notes in `passages`.
+    noted_edits: Vec<u16>,
+    /// The other open files, for definitions: key, version and what each
+    /// defines, the nearest tab first.
+    others: Vec<Other>,
+    /// The next passages, the window's start and the session reading them,
+    /// prepared while the caret rests so that typing need not wait.
+    next: Option<(model::Passages, usize, model::Session)>,
     /// The line being predicted has already taken a step of a named series
     /// (`item3` after `item1`, `item2`), so bare numbers and letters on it
     /// may count on too.
@@ -1161,6 +1184,11 @@ impl<'a> Engine<'a> {
             passages: model::Passages::default(),
             passage_below: String::new(),
             passage_at: 0,
+            history: notes::History::default(),
+            noted: 0,
+            noted_edits: Vec::new(),
+            others: Vec::new(),
+            next: None,
             counting: false,
             stopped: None,
             first_written: None,
@@ -1176,12 +1204,172 @@ impl<'a> Engine<'a> {
         self.network = network;
     }
 
+    /// Whether the model reads notes, so that `observe` and `set_others`
+    /// are of use.
+    pub(crate) fn reads_notes(&self) -> bool {
+        self.network.is_some_and(model::Network::reads_notes)
+    }
+
+    /// Show the whole text of document `key`, with the caret on line
+    /// `caret`, so that edits are noticed. It must be text the user has,
+    /// not text that a prediction would make.
+    pub(crate) fn observe(&mut self, key: u64, text: &str, caret: usize) {
+        self.history.observe(key, text, caret);
+    }
+
+    /// How many edit notes there are, and other files looked through.
+    #[cfg(test)]
+    #[allow(dead_code)] // Used by the editor's tests.
+    pub(crate) fn watched(&self) -> (usize, usize) {
+        (self.history.notes().len(), self.others.len())
+    }
+
+    /// The other open files, the nearest tab first, as key and version.
+    /// `text` is asked only for those that are new or changed.
+    pub(crate) fn set_others(
+        &mut self,
+        files: &[(u64, u64)],
+        mut text: impl FnMut(usize) -> String,
+    ) {
+        let mut before = std::mem::take(&mut self.others);
+        self.others = files
+            .iter()
+            .enumerate()
+            .map(|(index, &(key, version))| {
+                match before
+                    .iter()
+                    .position(|other| (other.key, other.version) == (key, version))
+                {
+                    Some(at) => before.swap_remove(at),
+                    None => Other {
+                        key,
+                        version,
+                        definitions: notes::Definitions::of(&text(index)),
+                    },
+                }
+            })
+            .collect();
+    }
+
+    /// The notes for a window starting at token `from`, beside `below`
+    /// tokens of the text below: what names near the caret mean where that
+    /// is out of view, then the latest edits.
+    fn read_notes(&mut self, network: &model::Network<'_>, from: usize, below: usize) -> Vec<u16> {
+        let window_byte = self
+            .stream
+            .starts
+            .get(from)
+            .map_or(0, |&start| start as usize);
+        let head = notes::Definitions::of(&self.stream.text);
+        let tail = notes::Definitions::of(&self.documents[1].text);
+        let mut sources = vec![
+            notes::Source {
+                definitions: &head,
+                seen: window_byte..usize::MAX,
+            },
+            notes::Source {
+                definitions: &tail,
+                seen: 0..notes::seen_below(below),
+            },
+        ];
+        sources.extend(self.others.iter().map(|other| notes::Source {
+            definitions: &other.definitions,
+            seen: 0..0,
+        }));
+        let near = notes::near(&self.stream.text, NEAR);
+        let subwords = network.subwords();
+        let cache = &mut self.stream.cache;
+        let (most, _) = network.passage_sizes();
+        let mut tokens = notes::definition_tokens(
+            subwords,
+            cache,
+            near,
+            &sources,
+            notes::DEFINITION_TOKENS.min(most),
+        );
+        let left = most - tokens.len();
+        tokens.extend(self.read_edits(network, left));
+        tokens
+    }
+
+    /// Notes on the latest edits, in at most `most` tokens.
+    fn read_edits(&mut self, network: &model::Network<'_>, most: usize) -> Vec<u16> {
+        notes::edit_tokens(
+            network.subwords(),
+            &mut self.stream.cache,
+            &self.history.notes(),
+            notes::EDIT_TOKENS.min(most),
+        )
+    }
+
+    /// While the caret rests: when the notes have changed, have another
+    /// session read them and the window, and then take its place. Until
+    /// then predictions go on with what is read already.
+    fn renew_notes(
+        &mut self,
+        network: &model::Network<'_>,
+        language: u8,
+        cancelled: &dyn Fn() -> bool,
+    ) {
+        const RENEW: usize = 96;
+        let count = self.model_count();
+        let moved = count.abs_diff(self.passage_at) >= RENEW;
+        let version = self.history.version;
+        if !moved && self.noted == version {
+            return;
+        }
+        // Definitions are looked up again only when the caret has gone on
+        // some way or the edits have changed, not for every letter typed.
+        let edits = self.read_edits(network, notes::EDIT_TOKENS);
+        if !moved && edits == self.noted_edits {
+            self.noted = version;
+            return;
+        }
+        let window = network.start(&self.session, count);
+        let passages = model::Passages {
+            elsewhere: self.read_notes(network, window, self.passages.below.len()),
+            below: self.passages.below.clone(),
+        };
+        if passages == self.passages {
+            (self.passage_at, self.noted, self.next) = (count, version, None);
+            self.noted_edits = edits;
+            return;
+        }
+        // What an interrupted reading got done is kept.
+        // Room is left for what is typed next.
+        let room = network.view(&passages) * 3 / 4;
+        let (from, mut session) = match self.next.take() {
+            Some((known, from, session))
+                if known == passages && from < count && count - from <= room =>
+            {
+                (from, session)
+            }
+            _ => (
+                window.max(count.saturating_sub(room)),
+                model::Session::default(),
+            ),
+        };
+        let (tokens, _) = self.model_state(network, from, "");
+        if network.read(&mut session, &passages, &tokens, from, language, cancelled) {
+            network.replace(&mut self.session, session);
+            self.passages = passages;
+            (self.passage_at, self.noted) = (count, version);
+            self.noted_edits = edits;
+        } else {
+            self.next = Some((passages, from, session));
+        }
+    }
+
     fn reset_if_full(&mut self) {
         if self.interner.names.len() >= MAX_SYMBOLS {
             // Symbols are renumbered: nothing cached about them survives.
             let network = self.network;
+            let history = std::mem::take(&mut self.history);
+            let others = std::mem::take(&mut self.others);
             *self = Self::new();
             self.network = network;
+            self.history = history;
+            self.others = others;
         }
     }
 
@@ -1344,6 +1532,7 @@ impl<'a> Engine<'a> {
         } else {
             stream.cache = subwords::Cache::default();
             network.reset_context(&mut self.session);
+            self.next = None;
             0
         };
         // A line end starts a piece: reading restarts at the last one before
@@ -1402,7 +1591,11 @@ impl<'a> Engine<'a> {
         let fresh = !network.continues(&self.session, count) || self.passage_below != below_start;
         if !fresh {
             let window = network.start(&self.session, count);
-            if renew && analog_passages() && count >= self.passage_at + RENEW {
+            if renew
+                && !network.reads_notes()
+                && analog_passages()
+                && count >= self.passage_at + RENEW
+            {
                 // Read again only if the passage changes.
                 self.passage_at = count;
                 self.passages = self.read_passages(network, window, line_ends);
@@ -1412,8 +1605,10 @@ impl<'a> Engine<'a> {
         let window = network.fresh_start(count);
         self.passage_below = below_start.to_owned();
         self.passage_at = count;
+        self.noted = self.history.version;
+        self.next = None;
         self.passages = self.read_passages(network, window, line_ends);
-        window
+        network.fresh_start_beside(count, &self.passages)
     }
 
     /// Let the neural model read the surroundings of the caret ahead of a
@@ -1441,7 +1636,7 @@ impl<'a> Engine<'a> {
         self.set_stream(network, key, before);
         let window = self.open_window(network, below, rest.is_empty(), true);
         let (tokens, _) = self.model_state(network, window, "");
-        network.read(
+        let read = network.read(
             &mut self.session,
             &self.passages,
             &tokens,
@@ -1449,6 +1644,9 @@ impl<'a> Engine<'a> {
             language,
             cancelled,
         );
+        if read && network.reads_notes() {
+            self.renew_notes(network, language, cancelled);
+        }
     }
 
     /// What the neural model reads to continue `output` after the text
@@ -1573,6 +1771,11 @@ impl<'a> Engine<'a> {
         let mut below = Vec::new();
         subwords.encode(&below_text, cache, &mut below, &mut Vec::new());
         below.truncate(most_below);
+        if network.reads_notes() {
+            let elsewhere = self.read_notes(network, from, below.len());
+            self.noted_edits = self.read_edits(network, notes::EDIT_TOKENS);
+            return model::Passages { elsewhere, below };
+        }
 
         // Names around the caret, rare ones counting for more.
         let mut wanted: FxHashMap<u32, f32> = FxHashMap::default();

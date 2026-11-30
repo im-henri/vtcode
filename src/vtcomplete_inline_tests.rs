@@ -770,3 +770,144 @@ fn the_analogous_place_is_the_best_witness_outside_the_window() {
     // Inside the window it is not taken: the model sees it there already.
     assert!(engine.analog_place(0).is_none());
 }
+
+#[test]
+fn notes_are_prepared_aside_and_take_over_when_they_are_read() {
+    let Some(network) = model::noted() else {
+        return;
+    };
+    let mut engine = Engine::new();
+    engine.set_network(Some(network));
+    let caret = |before: &'static str| Caret {
+        key: 1,
+        before,
+        rest: "",
+        below: "",
+        syntax: Syntax::for_language("Rust"),
+        language: 1,
+    };
+    let marks = |engine: &Engine, mark: u16| {
+        let notes = &engine.passages.elsewhere;
+        notes.iter().filter(|&&token| token == mark).count()
+    };
+    let text = "fn one() {\n    run(first);\n}\n\nfn two() {\n    let x = make_widget(3);\n    ";
+    engine.observe(1, text, 6);
+    engine.warm(caret(text), &|| false);
+    assert!(engine.passages.elsewhere.is_empty());
+
+    // Another open file defines a name used here, and a line was edited far
+    // from the caret. The window itself need not be read again for either.
+    engine.set_others(&[(7, 1)], |_| {
+        "pub fn make_widget(size: u32) -> Widget {\n".into()
+    });
+    let edited = "fn one() {\n    run(second);\n}\n\nfn two() {\n    let x = make_widget(3);\n    ";
+    engine.observe(1, edited, 6);
+
+    // The text as it is now is read at once; then the preparation for the
+    // notes is interrupted. What was read stays usable.
+    let calls = std::cell::Cell::new(0);
+    engine.warm(caret(edited), &|| false);
+    assert_eq!(marks(&engine, notes::EDIT), 1);
+    assert_eq!(marks(&engine, notes::BECOMES), 1);
+    assert_eq!(marks(&engine, notes::DEFINITION), 1);
+
+    let again = "fn one() {\n    run(third);\n}\n\nfn two() {\n    let x = make_widget(3);\n    ";
+    engine.observe(1, again, 6);
+    // Let it read the changed text, but not the new notes.
+    engine.warm(caret(again), &|| true);
+    let before = engine.passages.clone();
+    let (tokens, _) = {
+        let window = network.start(&engine.session, engine.model_count());
+        engine.model_state(network, window, "")
+    };
+    assert!(network.read(&mut engine.session, &before, &tokens, 0, 1, &|| false));
+    let held = engine.session.mark();
+    engine.renew_notes(network, 1, &|| {
+        calls.set(calls.get() + 1);
+        calls.get() > 3
+    });
+    assert!(engine.next.is_some());
+    assert_eq!(engine.passages, before);
+    assert_eq!(engine.session.mark(), held);
+    // Once there is time, the notes take over, and reading goes on after
+    // them without starting again.
+    engine.renew_notes(network, 1, &|| false);
+    assert!(engine.next.is_none());
+    assert_ne!(engine.passages, before);
+    let computed = engine.session.computed;
+    engine.warm(caret(again), &|| false);
+    assert_eq!(engine.session.computed, computed);
+    // Nothing has changed since, so nothing is prepared.
+    assert!(engine.next.is_none());
+
+    // Other files are looked through only when they are new or changed.
+    let asked = std::cell::Cell::new(0);
+    for (files, expected) in [
+        (&[(7, 1)][..], 0),
+        (&[(8, 1), (7, 1)], 1),
+        (&[(7, 2)], 2),
+        (&[], 2),
+    ] {
+        engine.set_others(files, |_| {
+            asked.set(asked.get() + 1);
+            String::new()
+        });
+        assert_eq!((asked.get(), engine.others.len()), (expected, files.len()));
+    }
+}
+
+#[test]
+fn a_definition_below_what_is_read_gets_a_card() {
+    let Some(network) = model::noted() else {
+        return;
+    };
+    let before = "fn one() {\n    let x = make_widget(3);\n    ";
+    for (lines, cards) in [(2, 0), (40, 1)] {
+        let below = format!(
+            "}}\n{}fn make_widget(size: u32) -> Widget {{\n}}\n",
+            "// A line of a comment.\n".repeat(lines)
+        );
+        assert!(below.len() < 3072);
+        let mut engine = Engine::new();
+        engine.set_network(Some(network));
+        engine.warm(
+            Caret {
+                key: 1,
+                before,
+                rest: "",
+                below: &below,
+                syntax: Syntax::for_language("Rust"),
+                language: 1,
+            },
+            &|| false,
+        );
+        let notes = &engine.passages.elsewhere;
+        let found = notes.iter().filter(|&&token| token == notes::DEFINITION);
+        assert_eq!(found.count(), cards, "{lines}");
+    }
+}
+
+#[test]
+fn a_model_without_notes_reads_none() {
+    let Some(network) = model::embedded().filter(|network| !network.reads_notes()) else {
+        return;
+    };
+    let mut engine = Engine::new();
+    engine.set_network(Some(network));
+    assert!(!engine.reads_notes());
+    let text = "fn one() {\n    run();\n    ";
+    engine.observe(1, "fn one() {\n    walk();\n    ", 9);
+    engine.observe(1, text, 9);
+    engine.warm(
+        Caret {
+            key: 1,
+            before: text,
+            rest: "",
+            below: "",
+            syntax: Syntax::for_language("Rust"),
+            language: 1,
+        },
+        &|| false,
+    );
+    assert!(engine.passages.elsewhere.is_empty());
+}

@@ -1,3 +1,4 @@
+use super::super::notes as crate_notes;
 use super::*;
 
 /// `text` as the model reads it from the start of a document.
@@ -406,6 +407,58 @@ fn the_cache_keeps_a_distribution_and_remembers_what_slid_away() {
         session.memory_next.len() * network.width
     );
     assert!(session.memory_next.len() <= MEMORY);
+    // Every state is kept with its length.
+    let lengths =
+        |states: &[f32]| -> Vec<f32> { states.chunks_exact(network.width).map(length).collect() };
+    assert_eq!(session.lengths, lengths(&session.finals));
+    assert_eq!(session.memory_lengths, lengths(&session.memory));
+    let mark = session.mark() - 5;
+    network.cut(&mut session, mark);
+    assert_eq!(session.lengths, lengths(&session.finals));
+    // The fast inner products are the plain ones, to the last bit.
+    let query = session.finals[..network.width].to_vec();
+    let mut fast = Vec::new();
+    dots(&query, &session.finals, &mut fast);
+    let plain: Vec<f32> = session
+        .finals
+        .chunks_exact(network.width)
+        .map(|key| dot_portable(&query, key))
+        .collect();
+    assert_eq!(fast, plain);
+}
+
+#[test]
+fn text_read_at_once_has_the_chance_of_its_tokens_read_one_by_one() {
+    let Some(network) = embedded() else { return };
+    let none = Passages::default();
+    let mut session = Session::default();
+    read(
+        network,
+        &mut session,
+        &none,
+        &tokens(network, "fn main() {\n    let total = 1;\n   "),
+    );
+    let mark = session.mark();
+    for text in [
+        " let",
+        " let other_total = compute_total(&values);",
+        " zqj7 }#",
+    ] {
+        let whole = network
+            .chance(&mut session, mark, b"", text.as_bytes(), &|| false)
+            .unwrap();
+        network.cut(&mut session, mark);
+        let mut product = 1f32;
+        for token in tokens(network, text).into_iter().skip(1) {
+            product *= network.probabilities(&mut session)[token as usize].min(1.);
+            assert!(network.push(&mut session, token, &|| false));
+        }
+        assert!(
+            (whole - product).abs() < 1e-4 || (whole < 2e-4 && product < 2e-4),
+            "{text:?} {whole} {product}"
+        );
+        network.cut(&mut session, mark);
+    }
 }
 
 #[test]
@@ -538,4 +591,58 @@ fn computing_alone_gives_identical_products_on_the_calling_thread() {
     });
     assert!(threads.lock().unwrap().iter().all(|&id| id == caller));
     assert!(!ALONE.with(std::cell::Cell::get));
+}
+
+#[test]
+fn notes_and_text_share_a_fixed_room() {
+    let Some(network) = noted() else { return };
+    assert!(network.reads_notes());
+    assert_eq!(network.passage_sizes(), (384, 128));
+    // A file without room for all parts is refused.
+    assert!(Network::decode(&noted_file(1279).unwrap()).is_none());
+    let of = |notes: usize, below: usize| Passages {
+        elsewhere: vec![300; notes],
+        below: vec![301; below],
+    };
+    // The text before the caret gets what the others leave.
+    assert_eq!(network.view(&of(384, 128)), 768);
+    assert_eq!(network.view(&of(0, 128)), 1152);
+    assert_eq!(network.view(&of(0, 0)), 1280);
+    // The first reading stays about as long as it was.
+    let first = |notes: usize| 5000 - network.fresh_start_beside(5000, &of(notes, 128));
+    assert_eq!((first(0), first(100), first(384)), (640, 540, 384));
+    assert_eq!(network.fresh_start_beside(50, &of(384, 128)), 0);
+    // However long the text gets, all of it together stays within its room.
+    let passages = of(40, 8);
+    let mut session = Session::default();
+    let text = synthetic(1500);
+    for end in [900, 1200, 1300, 1500] {
+        assert!(network.read(&mut session, &passages, &text[..end], 0, 1, &|| false));
+        assert!(session.tokens.len() <= 1280, "{}", session.tokens.len());
+    }
+    assert_eq!(session.tokens.last(), text.last());
+}
+
+#[test]
+fn the_old_side_of_an_edit_is_not_offered_again() {
+    use crate_notes::{BECOMES, EDIT};
+    let Some(network) = noted() else { return };
+    let spelled = |text: &str| tokens(network, text)[1..].to_vec();
+    let old = spelled("total = compute_first(values)");
+    let new = spelled("total = compute_other(values)");
+    let passages = Passages {
+        elsewhere: [&[EDIT][..], &old, &[BECOMES], &new].concat(),
+        below: Vec::new(),
+    };
+    let mut session = Session::default();
+    read(network, &mut session, &passages, &tokens(network, "x\n"));
+    // Recall alone: start from nothing and see what it adds.
+    let mut added = vec![0f32; network.subwords().len()];
+    network.recall(&session, session.tokens.len(), &mut added);
+    for mark in [EDIT, BECOMES] {
+        assert_eq!(added[mark as usize], 0.);
+    }
+    let only_old = old.iter().find(|token| !new.contains(token)).unwrap();
+    assert_eq!(added[*only_old as usize], 0.);
+    assert!(new[1..].iter().any(|&token| added[token as usize] > 0.));
 }

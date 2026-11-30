@@ -16,6 +16,14 @@ use super::subwords::{Cache, Subwords};
 const MAGIC: &[u8] = b"VTNT6\0";
 /// The same, with sparse experts for feed-forward layers.
 const MAGIC_EXPERTS: &[u8] = b"VTNT7\0";
+/// Such a model that reads notes (edits and definitions) where the others
+/// read a passage from elsewhere, and uses the room they leave for more of
+/// the text before the caret.
+const MAGIC_NOTES: &[u8] = b"VTNT8\0";
+/// Such a model's first reading takes this many tokens, notes and all, but
+/// at least `FIRST_WINDOW` of them before the caret.
+const FIRST_READING: usize = 768;
+const FIRST_WINDOW: usize = 384;
 const LANGUAGES: usize = 24;
 /// Positions computed together, so that each weight matrix is read once per
 /// group.
@@ -139,7 +147,8 @@ fn recall_knobs() -> RecallKnobs {
 /// Text from outside the window, which the model reads before it.
 #[derive(Clone, Default, Debug, PartialEq)]
 pub(crate) struct Passages {
-    /// From another place: earlier in the file, or in another file.
+    /// From another place: earlier in the file, or in another file. For a
+    /// model that reads notes: definitions, then edits.
     pub(crate) elsewhere: Vec<u16>,
     /// What follows the caret.
     pub(crate) below: Vec<u16>,
@@ -207,6 +216,7 @@ fn matrix<'a>(bytes: &mut &'a [u8], count: usize) -> Option<Matrix<'a>> {
     Some(Matrix { scale, cells })
 }
 
+#[inline(always)]
 fn dot_portable(a: &[f32], b: &[f32]) -> f32 {
     let mut lanes = [0f32; 8];
     let ((a_chunks, a_tail), (b_chunks, b_tail)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
@@ -217,6 +227,37 @@ fn dot_portable(a: &[f32], b: &[f32]) -> f32 {
     }
     let tail: f32 = a_tail.iter().zip(b_tail).map(|(x, y)| x * y).sum();
     lanes.iter().sum::<f32>() + tail
+}
+
+/// Inner products of `query` with each row of `keys`, added to `output`.
+fn dots(query: &[f32], keys: &[f32], output: &mut Vec<f32>) {
+    #[inline(always)]
+    fn each(query: &[f32], keys: &[f32], output: &mut Vec<f32>) {
+        output.extend(
+            keys.chunks_exact(query.len())
+                .map(|key| dot_portable(query, key)),
+        );
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // The same steps in the same order, eight at a time, so the results
+        // are the same to the last bit.
+        #[target_feature(enable = "avx2")]
+        unsafe fn each_avx2(query: &[f32], keys: &[f32], output: &mut Vec<f32>) {
+            each(query, keys, output);
+        }
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: the required processor feature was just detected.
+            unsafe { each_avx2(query, keys, output) };
+            return;
+        }
+    }
+    each(query, keys, output);
+}
+
+/// Length of a state, never zero.
+fn length(state: &[f32]) -> f32 {
+    dot_portable(state, state).sqrt().max(1e-6)
 }
 
 /// Inner product of a row of byte weights with values.
@@ -855,8 +896,11 @@ pub(crate) struct Network<'a> {
     subwords: Subwords,
     width: usize,
     heads: usize,
-    /// Most window positions a token sees, itself included.
+    /// Most window positions a token sees, itself included. With notes,
+    /// it sees more when `total` has room.
     length: usize,
+    /// Most positions in all, for a model that reads notes; otherwise 0.
+    total: usize,
     /// Description of each token, as input and as output.
     token: Matrix<'a>,
     language: Vec<f32>,
@@ -904,6 +948,8 @@ pub(crate) struct Session {
     keys: Vec<Vec<f32>>,
     values: Vec<Vec<f32>>,
     finals: Vec<f32>,
+    /// The length of each state in `finals`.
+    lengths: Vec<f32>,
     language: u8,
     /// Index in the document of the window's first token.
     base: usize,
@@ -918,6 +964,7 @@ pub(crate) struct Session {
     /// the token that followed it: what the model remembers of the text
     /// above its window.
     memory: Vec<f32>,
+    memory_lengths: Vec<f32>,
     memory_next: Vec<u16>,
     /// While recording: for the last position computed, every layer's
     /// output, then the neurons of the last layers.
@@ -938,6 +985,14 @@ impl Session {
     /// Window positions held.
     fn held(&self) -> usize {
         self.tokens.len() - self.pinned()
+    }
+
+    /// Keep what is remembered within its limit.
+    fn forget_excess(&mut self, width: usize) {
+        let excess = self.memory_next.len().saturating_sub(MEMORY);
+        self.memory_next.drain(..excess);
+        self.memory.drain(..excess * width);
+        self.memory_lengths.drain(..excess);
     }
 
     fn neurons_trace(&mut self, layer: usize, cells: &[f32]) {
@@ -1015,12 +1070,14 @@ impl<'weights> Network<'weights> {
     pub(crate) fn decode(mut bytes: &'weights [u8]) -> Option<Self> {
         let bytes = &mut bytes;
         let magic = take(bytes, MAGIC.len())?;
-        let sparse = magic == MAGIC_EXPERTS;
+        let notes = magic == MAGIC_NOTES;
+        let sparse = magic == MAGIC_EXPERTS || notes;
         if magic != MAGIC && !sparse {
             return None;
         }
         let subwords = Subwords::decode_merges(bytes)?;
         let [width, layers, heads, length, elsewhere, below] = sizes(bytes)?;
+        let [total] = if notes { sizes(bytes)? } else { [0] };
         let [experts, top, inner] = if sparse {
             sizes(bytes)?
         } else {
@@ -1042,6 +1099,8 @@ impl<'weights> Network<'weights> {
             || width % heads != 0
             || (width / heads) % 2 != 0
             || !(64..=4096).contains(&length)
+            || (notes && !(length..=4096).contains(&total))
+            || (notes && total < length + elsewhere + below)
             || elsewhere > 1024
             || below > 1024
         {
@@ -1111,6 +1170,7 @@ impl<'weights> Network<'weights> {
             width,
             heads,
             length,
+            total,
             token,
             language,
             segment,
@@ -1175,6 +1235,20 @@ impl<'weights> Network<'weights> {
         (self.length / 4).max(8)
     }
 
+    /// Whether the model reads notes rather than a passage from elsewhere.
+    pub(crate) fn reads_notes(&self) -> bool {
+        self.total > 0
+    }
+
+    /// Most window positions next to these passages.
+    pub(crate) fn view(&self, passages: &Passages) -> usize {
+        if self.reads_notes() {
+            self.total - passages.elsewhere.len() - passages.below.len()
+        } else {
+            self.length
+        }
+    }
+
     /// Most tokens of a passage from elsewhere, and of the text below.
     pub(crate) fn passage_sizes(&self) -> (usize, usize) {
         (self.elsewhere, self.below)
@@ -1192,7 +1266,7 @@ impl<'weights> Network<'weights> {
         let held = session.held();
         held > 0
             && session.base < count
-            && count - session.base <= held.min(self.length) + self.slack()
+            && count - session.base <= held.min(self.view(&session.passages)) + self.slack()
     }
 
     /// First document token to read when `count` precede the caret: where
@@ -1210,7 +1284,47 @@ impl<'weights> Network<'weights> {
     /// holds half the window: a first reading stays quick, and the window
     /// grows to its full length as the user goes on typing.
     pub(crate) fn fresh_start(&self, count: usize) -> usize {
-        count.saturating_sub(self.length / 2)
+        let first = if self.reads_notes() {
+            FIRST_READING - self.below
+        } else {
+            self.length / 2
+        };
+        count.saturating_sub(first.min(self.length))
+    }
+
+    /// The same, next to the passages chosen for that window: what notes
+    /// take is mostly saved on the window, to keep the first reading quick.
+    pub(crate) fn fresh_start_beside(&self, count: usize, passages: &Passages) -> usize {
+        if !self.reads_notes() {
+            return self.fresh_start(count);
+        }
+        let taken = passages.elsewhere.len() + self.below;
+        let first = FIRST_READING.saturating_sub(taken).max(FIRST_WINDOW);
+        count.saturating_sub(first.min(self.length))
+    }
+
+    /// Put `next`, which has read the same document with other passages, in
+    /// the place of `session`. What `session` remembers is kept.
+    pub(crate) fn replace(&self, session: &mut Session, mut next: Session) {
+        next.memory = std::mem::take(&mut session.memory);
+        next.memory_lengths = std::mem::take(&mut session.memory_lengths);
+        next.memory_next = std::mem::take(&mut session.memory_next);
+        next.cache = std::mem::take(&mut session.cache);
+        // Positions that only the old window held are remembered.
+        let left = next.base.saturating_sub(session.base);
+        if left > 0 && left < session.held() {
+            let pinned = session.pinned();
+            let at = pinned..pinned + left;
+            let width = self.width;
+            next.memory
+                .extend_from_slice(&session.finals[at.start * width..at.end * width]);
+            next.memory_lengths
+                .extend_from_slice(&session.lengths[at.clone()]);
+            next.memory_next
+                .extend_from_slice(&session.tokens[at.start + 1..at.end + 1]);
+            next.forget_excess(width);
+        }
+        *session = next;
     }
 
     /// Read `passages`, then `tokens`, which start at token `base` of the
@@ -1260,6 +1374,7 @@ impl<'weights> Network<'weights> {
     pub(crate) fn reset_context(&self, session: &mut Session) {
         self.cut(session, 0);
         session.memory.clear();
+        session.memory_lengths.clear();
         session.memory_next.clear();
         session.cache = Cache::default();
     }
@@ -1273,6 +1388,7 @@ impl<'weights> Network<'weights> {
         session.tokens.truncate(mark);
         session.origins.truncate(mark);
         session.finals.truncate(mark * width);
+        session.lengths.truncate(mark);
         for cache in session.keys.iter_mut().chain(&mut session.values) {
             cache.truncate(mark * width);
         }
@@ -1297,6 +1413,7 @@ impl<'weights> Network<'weights> {
             session.tokens.clear();
             session.origins.clear();
             session.finals.clear();
+            session.lengths.clear();
             session.keys.clear();
             session.values.clear();
             session.keys.resize_with(self.blocks.len(), Vec::new);
@@ -1341,19 +1458,22 @@ impl<'weights> Network<'weights> {
         // window's start as they were.
         let width = self.width;
         let held = session.tokens.len() - pinned;
-        if held > self.length {
-            let drop = held - (self.length - self.slack());
+        let view = self.view(&session.passages);
+        if held > view {
+            let drop = held - (view - self.slack());
             session
                 .memory
                 .extend_from_slice(&session.finals[pinned * width..(pinned + drop) * width]);
             session
+                .memory_lengths
+                .extend_from_slice(&session.lengths[pinned..pinned + drop]);
+            session
                 .memory_next
                 .extend_from_slice(&session.tokens[pinned + 1..pinned + drop + 1]);
-            let excess = session.memory_next.len().saturating_sub(MEMORY);
-            session.memory_next.drain(..excess);
-            session.memory.drain(..excess * width);
+            session.forget_excess(width);
             session.tokens.drain(pinned..pinned + drop);
             session.origins.drain(pinned..pinned + drop);
+            session.lengths.drain(pinned..pinned + drop);
             session
                 .finals
                 .drain(pinned * width..(pinned + drop) * width);
@@ -1622,6 +1742,7 @@ impl<'weights> Network<'weights> {
         }
         for cells in hidden.chunks_exact(width) {
             normalize(cells, &self.final_gain, &self.final_bias, &mut line);
+            session.lengths.push(length(&line));
             session.finals.extend(&line);
         }
         #[cfg(test)]
@@ -1653,12 +1774,17 @@ impl<'weights> Network<'weights> {
 
     /// Append one token being written.
     fn push(&self, session: &mut Session, token: u16, cancelled: &dyn Fn() -> bool) -> bool {
-        let origin = if session.passages.below.is_empty() {
+        let origin = self.written_origin(session);
+        self.push_block(session, &[token], &[origin], cancelled)
+    }
+
+    /// How a token being written is marked.
+    fn written_origin(&self, session: &Session) -> u8 {
+        if session.passages.below.is_empty() {
             0
         } else {
             2
-        };
-        self.push_block(session, &[token], &[origin], cancelled)
+        }
     }
 
     /// Write on after the session's text, always taking the likeliest
@@ -2267,18 +2393,21 @@ impl<'weights> Network<'weights> {
             .count();
         let loose = !typed.iter().any(u8::is_ascii_uppercase);
         let mut chance = 1f32;
+        // Whether all of `tokens` but the last have been read.
+        let mut read = false;
         for (index, (&token, &start)) in tokens.iter().zip(&starts).enumerate() {
             // The probabilities after the position before this token.
             let row = mark + index;
-            let probabilities: Vec<f32> = if index < agreeing && row < session.tokens.len() {
-                self.scores_at(session, row)
-            } else {
-                self.cut(session, row);
-                if index > 0 && session.tokens.len() < row {
-                    return None;
-                }
-                self.probabilities(session).to_vec()
-            };
+            let probabilities: Vec<f32> =
+                if (index < agreeing || read) && row < session.tokens.len() {
+                    self.scores_at(session, row)
+                } else {
+                    self.cut(session, row);
+                    if index > 0 && session.tokens.len() < row {
+                        return None;
+                    }
+                    self.probabilities(session).to_vec()
+                };
             let rest = &typed[(start as usize).min(typed.len())..];
             let mut probability = probabilities[token as usize];
             if !rest.is_empty() {
@@ -2298,8 +2427,15 @@ impl<'weights> Network<'weights> {
                 if chance < 1e-4 {
                     return Some(chance);
                 }
-                if !self.push(session, token, stop) {
-                    return None;
+                // The text is known, so the rest of it is read at once.
+                if !read {
+                    for group in tokens[index..tokens.len() - 1].chunks(BLOCK) {
+                        let origins = vec![self.written_origin(session); group.len()];
+                        if !self.push_block(session, group, &origins, stop) {
+                            return None;
+                        }
+                    }
+                    read = true;
                 }
             }
         }
@@ -2334,27 +2470,39 @@ impl<'weights> Network<'weights> {
         let (mut mix, sharpness, nearest) = (knobs.mix, knobs.sharpness, knobs.nearest);
         let width = self.width;
         let query = &session.finals[(row - 1) * width..row * width];
-        let length = dot_portable(query, query).sqrt().max(1e-6);
+        let length = session.lengths[row - 1];
         let elsewhere = session.passages.elsewhere.len();
         let pinned = session.pinned();
         let part = |at: usize| usize::from(at >= elsewhere) + usize::from(at >= pinned);
-        let mut found: Vec<(f32, u16)> = Vec::with_capacity(row + session.memory_next.len());
-        let mut consider = |key: &[f32], next: u16| {
-            let similarity =
-                dot_portable(query, key) / (length * dot_portable(key, key).sqrt().max(1e-6));
-            found.push((similarity, next));
+        let notes = if self.reads_notes() {
+            super::notes::recallable(&session.passages.elsewhere)
+        } else {
+            Vec::new()
         };
-        for at in 0..row - 1 {
-            if part(at) == part(at + 1) {
-                consider(
-                    &session.finals[at * width..(at + 1) * width],
-                    session.tokens[at + 1],
-                );
-            }
-        }
-        for (key, &next) in session.memory.chunks_exact(width).zip(&session.memory_next) {
-            consider(key, next);
-        }
+        let held = row - 1;
+        let mut products = Vec::with_capacity(held + session.memory_next.len());
+        dots(query, &session.finals[..held * width], &mut products);
+        dots(query, &session.memory, &mut products);
+        let (held_products, memory_products) = products.split_at(held);
+        let mut found: Vec<(f32, u16)> = Vec::with_capacity(products.len());
+        found.extend(
+            held_products
+                .iter()
+                .zip(&session.lengths)
+                .enumerate()
+                // What follows a part's last token is another text.
+                .filter(|&(at, _)| {
+                    part(at) == part(at + 1) && notes.get(at).copied().unwrap_or(true)
+                })
+                .map(|(at, (product, other))| (product / (length * other), session.tokens[at + 1])),
+        );
+        found.extend(
+            memory_products
+                .iter()
+                .zip(&session.memory_lengths)
+                .zip(&session.memory_next)
+                .map(|((product, other), &next)| (product / (length * other), next)),
+        );
         if found.is_empty() {
             return;
         }
@@ -2472,6 +2620,37 @@ pub(crate) fn embedded() -> Option<&'static Network<'static>> {
         .as_ref()
 }
 
+/// The shipped model's file as that of a model that reads notes, which must
+/// have `total` room. It was not taught to, but computes just as one that was.
+#[cfg(test)]
+pub(crate) fn noted_file(total: u32) -> Option<Vec<u8>> {
+    let bytes: &[u8] = include_bytes!("../assets/vtcomplete_inline_model.bin");
+    if bytes.starts_with(MAGIC_NOTES) && total == 1280 {
+        return Some(bytes.to_vec());
+    }
+    if !bytes.starts_with(MAGIC_EXPERTS) {
+        return None;
+    }
+    let merges = u32::from_le_bytes(bytes[6..10].try_into().unwrap()) as usize;
+    let sizes = 10 + 4 * merges;
+    let mut made = MAGIC_NOTES.to_vec();
+    made.extend(&bytes[6..sizes + 12]); // Up to the number of heads.
+    for size in [768, 384, 128, total] {
+        made.extend(size.to_le_bytes());
+    }
+    made.extend(&bytes[sizes + 24..]);
+    Some(made)
+}
+
+/// Such a model, loaded once.
+#[cfg(test)]
+pub(crate) fn noted() -> Option<&'static Network<'static>> {
+    static NETWORK: std::sync::OnceLock<Option<Network<'static>>> = std::sync::OnceLock::new();
+    NETWORK
+        .get_or_init(|| Network::decode(noted_file(1280)?.leak()))
+        .as_ref()
+}
+
 /// Tokens of no particular text, for timing.
 #[allow(dead_code)]
 fn filler(count: usize, step: usize) -> Vec<u16> {
@@ -2518,6 +2697,32 @@ pub(crate) fn time_next(network: &Network<'_>, tokens: usize, rounds: usize) -> 
             network.read(&mut session, &passages, &tokens, 0, 1, &|| false);
             network.probabilities(&mut session);
             started.elapsed().as_secs_f64() * 1e3
+        })
+        .collect()
+}
+
+/// Time checking a text of `count` tokens after a long context, in
+/// milliseconds: read at once, and then token by token.
+#[allow(dead_code)]
+pub(crate) fn time_check(network: &Network<'_>, count: usize, rounds: usize) -> Vec<(f64, f64)> {
+    let mut session = Session::default();
+    let none = Passages::default();
+    network.read(&mut session, &none, &filler(512, 37), 0, 1, &|| false);
+    let mark = session.mark();
+    let text = filler(count, 53);
+    (0..rounds)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            network.push_block(&mut session, &text, &vec![0; count], &|| false);
+            let at_once = started.elapsed().as_secs_f64() * 1e3;
+            network.cut(&mut session, mark);
+            let started = std::time::Instant::now();
+            for &token in &text {
+                network.push(&mut session, token, &|| false);
+            }
+            let singly = started.elapsed().as_secs_f64() * 1e3;
+            network.cut(&mut session, mark);
+            (at_once, singly)
         })
         .collect()
 }

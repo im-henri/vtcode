@@ -122,6 +122,12 @@ struct Job {
     /// Nothing is to be shown: the caret came to rest here, and the language
     /// model reads the surroundings ahead of the first request.
     warm: bool,
+    /// The document as a prediction would make it, not as it is.
+    imagined: bool,
+    /// Identifies the file itself, in whichever view it is edited.
+    file: u64,
+    /// The other open files, the nearest tab first, for what they define.
+    others: Vec<OtherFile>,
     /// How confident a prediction must be, from the user's eagerness setting.
     options: Options,
     generation: u64,
@@ -130,6 +136,29 @@ struct Job {
     cancel: CancellationToken,
     sender: BackgroundResultSender,
     activity: crate::completion_activity::Activity,
+}
+
+struct OtherFile {
+    file: u64,
+    version: u64,
+    rope: ropey::Rope,
+}
+
+/// Most other open files the language model looks definitions up in, and
+/// the size of the largest one.
+const MAX_OTHER_FILES: usize = 8;
+const MAX_OTHER_BYTES: usize = 256 * 1024;
+
+/// Identifies the file an editor shows; one without a path is identified by
+/// its view.
+fn file_key(editor: &crate::editor::Editor) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = rustc_hash::FxHasher::default();
+    match &editor.file_path {
+        Some(path) => path.hash(&mut hasher),
+        None => editor.navigation_id.hash(&mut hasher),
+    }
+    hasher.finish()
 }
 
 #[derive(Default)]
@@ -262,6 +291,22 @@ fn split(rope: &ropey::Rope, cursor: (usize, usize)) -> Option<(String, String, 
     Some((before, rest, below, first as u64))
 }
 
+/// Let a model that reads notes know of the document as it is, so that
+/// edits are noticed, and of the other open files.
+fn watch(engine: &mut Engine<'_>, job: &Job) {
+    if engine.reads_notes() && !job.imagined {
+        if job.rope.len_bytes() <= MAX_DOCUMENT_BYTES {
+            engine.observe(job.file, &job.rope.to_string(), job.target.cursor.0);
+        }
+        let files: Vec<(u64, u64)> = job
+            .others
+            .iter()
+            .map(|other| (other.file, other.version))
+            .collect();
+        engine.set_others(&files, |index| job.others[index].rope.to_string());
+    }
+}
+
 /// None when cancelled; otherwise the text to show, if any, with the
 /// respelling of the typed start of its first word.
 fn predict(engine: &mut Engine<'_>, job: &Job) -> Option<Option<(String, Option<String>)>> {
@@ -279,6 +324,7 @@ fn predict(engine: &mut Engine<'_>, job: &Job) -> Option<Option<(String, Option<
     if job.with_language_model {
         engine.set_network(crate::vtcomplete_inline::model::embedded());
     }
+    watch(engine, job);
     let key = job.target.document ^ window.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     let caret = Caret {
         key,
@@ -370,6 +416,7 @@ fn run(queue: Arc<Mutex<Queue>>) {
             {
                 job.warm = false;
                 job.explicit = false;
+                job.imagined = true;
                 job.rope = rope;
                 job.target.cursor = cursor;
                 if let Some(Some((next, None))) = predict(engine, &job) {
@@ -765,6 +812,43 @@ impl App {
         }
     }
 
+    /// The other open files whose definitions the language model may read.
+    fn inline_other_files(&self, active: u64) -> Vec<OtherFile> {
+        let mut near: Vec<(usize, &crate::app::Tab)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| (index.abs_diff(self.active_tab), tab))
+            .collect();
+        near.sort_by_key(|&(distance, _)| distance);
+        let elsewhere = self
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != self.active_group)
+            .flat_map(|(_, group)| &group.tabs);
+        let mut seen = rustc_hash::FxHashSet::from_iter([active]);
+        near.into_iter()
+            .map(|(_, tab)| tab)
+            .chain(elsewhere)
+            .filter(|tab| {
+                tab.kind == TabKind::File
+                    && !tab.editor.bg_loading
+                    && !tab.editor.large_file_mode
+                    && tab.editor.rope.len_bytes() <= MAX_OTHER_BYTES
+            })
+            .filter_map(|tab| {
+                let file = file_key(&tab.editor);
+                seen.insert(file).then(|| OtherFile {
+                    file,
+                    version: tab.editor.content_version,
+                    rope: tab.editor.rope.clone(),
+                })
+            })
+            .take(MAX_OTHER_FILES)
+            .collect()
+    }
+
     fn submit_inline_job(&mut self, target: Target, explicit: bool, warm: bool) {
         self.vtcomplete_inline.cancel();
         self.vtcomplete_inline.warm_due = None;
@@ -774,6 +858,8 @@ impl App {
         let syntax = Syntax::for_language(editor.language_name());
         let language = crate::vtcomplete_inline::language_id(editor.language_name());
         let rope = editor.rope.clone();
+        let file = file_key(editor);
+        let others = self.inline_other_files(file);
         let options = Options {
             beam: self.completion_preferences.inline_candidates,
             ..self.completion_preferences.inline_eagerness.options()
@@ -797,6 +883,9 @@ impl App {
             language,
             explicit,
             warm,
+            imagined: false,
+            file,
+            others,
             options,
             generation,
             #[cfg(test)]
