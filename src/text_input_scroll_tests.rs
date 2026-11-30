@@ -85,11 +85,16 @@ fn every_shared_single_line_field_scrolls_without_changing_text_caret_selection_
             (MouseEventKind::ScrollUp, MouseEventKind::ScrollDown),
             (MouseEventKind::ScrollLeft, MouseEventKind::ScrollRight),
         ] {
-            assert!(
-                app.handle_text_input_mouse(left, 10, 3, KeyModifiers::NONE),
-                "{id:?}"
-            );
+            let handled = app.handle_text_input_mouse(left, 10, 3, KeyModifiers::NONE);
             field(&mut app, id, 24);
+            if matches!(id, TextInputId::RemoteTarget(_)) && left == MouseEventKind::ScrollUp {
+                // The vertical wheel scrolls the whole remote form instead.
+                assert!(!handled, "{id:?}");
+                assert_eq!(start(&app, id), initial, "{id:?}");
+                assert_eq!(state(&mut app, id), original, "{id:?}");
+                continue;
+            }
+            assert!(handled, "{id:?}");
             assert!(start(&app, id) < initial, "{id:?}");
             assert_eq!(state(&mut app, id), original, "{id:?}");
             assert_eq!(app.active_pane, focus, "{id:?}");
