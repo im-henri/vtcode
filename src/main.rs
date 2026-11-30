@@ -656,7 +656,9 @@ fn run_main() -> io::Result<Option<PathBuf>> {
     if let Some(last) = last {
         app.restore_last_workspaces(last);
     }
-    app.workspaces.restarted = was_restarted;
+    if was_restarted {
+        app.show_restarted_notice();
+    }
     startup_timings.mark("workbench_ready");
     let res = app_event_loop::run_app(&mut terminal, &mut app, events, Some(startup_timings));
 

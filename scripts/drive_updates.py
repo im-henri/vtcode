@@ -345,6 +345,7 @@ class Terminal:
     def restart(self):
         self.command("Update: Restart to Update")
         self.wait("Restart to update?", 10)
+        check("will close" not in self.text(), f"No terminal is open:\n{self.text()}")
         self.write(TAB)  # "Later" has the focus.
         self.settle(0.3)
         self.write(ENTER)
@@ -400,6 +401,7 @@ def scenario_update_twice_in_one_terminal(work, releases):
             terminal.download(version)
             terminal.restart()
             terminal.wait("unsaved", 60)
+            terminal.wait(f"You are now using VTCode {version}.", 10)
             terminal.settle(3)
             check(install.is_build(version), f"{version} is not in place")
             # The very first key must reach the new editor, exactly once.
@@ -413,6 +415,12 @@ def scenario_update_twice_in_one_terminal(work, releases):
                 check(first[0][0] in [pid for pid, _ in running], "The shell's own process ended")
             else:
                 check(running == first, f"The process changed: {first} to {running}")
+        # A fast check shows that it runs, also when the result is the same.
+        for _ in range(2):
+            terminal.command("Update: Check for Updates")
+            terminal.wait("Checking for updates…", 5)
+            terminal.wait("No updates available", 10)
+            terminal.wait(f"VTCode {NEXT} is up to date.", 5)
         check((install.project / "note.txt").read_text() == "saved line\n", "Restarting saved the file")
         check(install.backup(NEW).exists(), "No backup to roll back to")
         check((install.folder / "README.md").read_text() == f"Readme {NEXT}\n", "The readme is old")
@@ -447,6 +455,37 @@ def scenario_nothing_downloads_without_a_click(work, releases):
         terminal.settle(5)
         check(releases.requests == ["/latest/download/vtcode-update.json"], f"Requests: {releases.requests}")
         check(install.is_build(OLD), "The executable changed")
+    finally:
+        terminal.close()
+
+
+def scenario_progress_is_visible_and_can_be_cancelled(work, releases):
+    install = Install(work, releases)
+    terminal = Terminal(install)
+    releases.delay = 0.7
+    try:
+        terminal.start_editor()
+        terminal.command("Update: Check for Updates")
+        terminal.wait("Update available", 30)
+        terminal.command("Update: Download Update")
+        terminal.wait("Downloading update", 10)
+        terminal.wait("━─", 60)
+        check("Cancel Download" in terminal.text(), f"No way to cancel:\n{terminal.text()}")
+        row = next(i for i, line in enumerate(terminal.screen.display) if "Cancel Download" in line)
+        column = terminal.screen.display[row].index("Cancel Download")
+        # A real click on the notice: press, then release.
+        for end in "Mm":
+            terminal.write(f"\x1b[<0;{column + 2};{row + 1}{end}")
+        terminal.wait("Downloading update", 10, absent=True)
+        terminal.wait("Update available", 30)
+        count = len(releases.downloads())
+        terminal.settle(3)
+        check(len(releases.downloads()) == count, "Still downloading")
+        releases.delay = 0.1
+        terminal.command("Update: Download Update")
+        terminal.wait("Update ready", 180)
+        check("Downloading update" not in terminal.text(), "The old notice is still there")
+        check(install.is_build(OLD), "Installed without a restart")
     finally:
         terminal.close()
 

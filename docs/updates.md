@@ -7,9 +7,11 @@ until you ask, and never restarts by itself.
 
 1. When there is a new version, **↑ Update** appears in the status bar. A
    notice also appears once for each version. To check yourself, run
-   **Help → Check for Updates…**.
+   **Help → Check for Updates…**. A notice shows the result.
 2. Choose **Update**. VTCode downloads the release and checks it while you keep
-   working. An interrupted download continues where it stopped.
+   working. A notice shows the progress. If you close it, choose the progress
+   in the status bar to show it again. An interrupted or cancelled download
+   continues where it stopped.
 3. Choose **Restart to Update**. VTCode lists what the restart will end, then
    restarts in the same terminal with your folders, tabs and unsaved edits. A
    message then shows the version you are using.

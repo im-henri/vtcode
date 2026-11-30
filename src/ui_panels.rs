@@ -518,10 +518,7 @@ pub(crate) fn draw_tooltip(frame: &mut Frame, app: &App) {
     if (!app.show_panel && !terminal_resize && !waiting)
         || app.menu_active
         || app.tab_context_active
-        || app
-            .side_notice
-            .area
-            .is_some_and(|area| area.contains((app.mouse_col, app.mouse_row).into()))
+        || crate::ui_side_notice::covers(app, (app.mouse_col, app.mouse_row).into())
         || crate::ui_modal::active(app).is_some()
         || crate::ui_quick_picker::active(app).is_some()
     {

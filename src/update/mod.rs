@@ -15,9 +15,9 @@ use std::{
     ffi::OsString,
     sync::{
         Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use store::{State, Store};
 
@@ -28,6 +28,9 @@ const CHECK_INTERVAL: u64 = 12 * 60 * 60;
 const RETRY_INTERVAL: u64 = 60 * 60;
 /// How long a new version must run before it counts as working.
 const HEALTHY_AFTER: Duration = Duration::from_secs(10);
+/// A check can finish almost at once. Show that it ran, even if the result
+/// is the same as last time.
+const CHECKING_SHOWN: Duration = Duration::from_millis(800);
 const WITHDRAWN: &str = "The newest release was withdrawn. There is nothing to update to.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -86,6 +89,8 @@ pub(crate) enum Phase {
     Downloading {
         percent: u8,
     },
+    /// Waiting for the download to stop.
+    Cancelling,
     Preparing,
     /// Restarting starts another version: the prepared one, or one that
     /// another window already put in place.
@@ -97,7 +102,7 @@ impl Phase {
     pub(crate) fn busy(&self) -> bool {
         matches!(
             self,
-            Self::Checking | Self::Downloading { .. } | Self::Preparing
+            Self::Checking | Self::Downloading { .. } | Self::Cancelling | Self::Preparing
         )
     }
 }
@@ -130,7 +135,6 @@ impl Status {
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static NEXT_CHECK: AtomicU64 = AtomicU64::new(u64::MAX);
-static CANCEL: AtomicBool = AtomicBool::new(false);
 static WAKE: OnceLock<UiWake> = OnceLock::new();
 static LAUNCH_ARGS: OnceLock<Vec<OsString>> = OnceLock::new();
 
@@ -280,10 +284,11 @@ pub(crate) fn check(asked: bool) {
     if asked {
         edit_status(|status| {
             status.phase = Phase::Checking;
-            status.announce = false;
+            status.announce = true;
         });
     }
     let started = spawn("update-check", move || {
+        let begun = Instant::now();
         let store = Store::current();
         let source = Source::new();
         let result = if asked {
@@ -297,6 +302,9 @@ pub(crate) fn check(asked: bool) {
                 Ok(()) // Another window just checked.
             }
         };
+        if asked {
+            std::thread::sleep(CHECKING_SHOWN.saturating_sub(begun.elapsed()));
+        }
         match result {
             Ok(()) => {
                 NEXT_CHECK.store(now() + CHECK_INTERVAL, Ordering::Release);
@@ -402,10 +410,9 @@ pub(crate) fn download() {
     if phase().busy() {
         return;
     }
-    CANCEL.store(false, Ordering::Release);
     edit_status(|status| {
         status.phase = Phase::Downloading { percent: 0 };
-        status.announce = false;
+        status.announce = true;
     });
     let started = spawn("update-download", || {
         let store = Store::current();
@@ -418,15 +425,13 @@ pub(crate) fn download() {
             })
             .and_then(|release| {
                 prepare(&store, &source, &release, &mut |step| {
-                    if let Step::Percent(percent) = step
-                        && percent != shown
-                    {
-                        shown = percent;
-                        edit_status(|status| status.phase = Phase::Downloading { percent });
-                    } else if step == Step::Preparing {
-                        edit_status(|status| status.phase = Phase::Preparing);
+                    if step != Step::Percent(shown) {
+                        if let Step::Percent(percent) = step {
+                            shown = percent;
+                        }
+                        edit_status(|status| show_step(status, step));
                     }
-                    !CANCEL.load(Ordering::Acquire)
+                    phase() != Phase::Cancelling
                 })
             });
         match result {
@@ -434,8 +439,9 @@ pub(crate) fn download() {
                 status.phase = Phase::Ready;
                 status.announce = true;
             }),
-            Err(error) if error == source::CANCELLED => edit_status(|status| {
+            Err(_) if phase() == Phase::Cancelling => edit_status(|status| {
                 status.phase = Phase::Available;
+                status.announce = true;
             }),
             Err(error) => fail(error),
         }
@@ -445,8 +451,24 @@ pub(crate) fn download() {
     }
 }
 
+/// Once the download is complete, it is too late to cancel.
 pub(crate) fn cancel_download() {
-    CANCEL.store(true, Ordering::Release);
+    edit_status(|status| {
+        if matches!(status.phase, Phase::Downloading { .. }) {
+            status.phase = Phase::Cancelling;
+            status.announce = true;
+        }
+    });
+}
+
+/// Progress can arrive just after the user cancels. Keep the cancellation.
+fn show_step(status: &mut Status, step: Step) {
+    if status.phase != Phase::Cancelling {
+        status.phase = match step {
+            Step::Percent(percent) => Phase::Downloading { percent },
+            Step::Preparing => Phase::Preparing,
+        };
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -476,7 +498,9 @@ fn prepare(
     source.download(release, package, &path, &mut |received| {
         progress(Step::Percent((received * 100 / package.size) as u8))
     })?;
-    progress(Step::Preparing);
+    if !progress(Step::Preparing) {
+        return Err(source::CANCELLED.into());
+    }
     let staged = apply::stage(store, release, &target, package, &path);
     // Verified archives always unpack the same way, so keeping one that
     // failed would not help either.
@@ -621,6 +645,21 @@ mod tests {
         assert!(record(&mut state, &release("2.0.1"), "signed 2.0.1".into()));
         assert_eq!(state.ready, None);
         assert_eq!(state.newest.as_deref(), Some("2.0.1"));
+    }
+
+    #[test]
+    fn cancelling_wins_over_late_progress_but_not_over_a_complete_download() {
+        edit_status(|status| status.phase = Phase::Downloading { percent: 99 });
+        cancel_download();
+        for step in [Step::Percent(100), Step::Preparing] {
+            edit_status(|status| show_step(status, step));
+            assert_eq!(phase(), Phase::Cancelling);
+        }
+        assert!(phase().busy());
+
+        edit_status(|status| status.phase = Phase::Preparing);
+        cancel_download();
+        assert_eq!(phase(), Phase::Preparing);
     }
 
     #[test]

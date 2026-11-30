@@ -4,8 +4,9 @@ use crate::app::{App, NotifyLevel};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Position, Rect},
     style::{Modifier, Style},
+    text::{Line, Span},
     widgets::{Block, BorderType, Clear, Paragraph},
 };
 use unicode_width::UnicodeWidthStr;
@@ -27,6 +28,7 @@ struct Entry {
     notice: Notice,
     dismissed: bool,
     wrap_message: bool,
+    progress: Option<u8>,
 }
 
 /// One exceptional notice at a time. Updating the same producer's notice keeps
@@ -45,11 +47,6 @@ impl State {
         self.entry.as_ref().is_some_and(|entry| !entry.dismissed)
     }
 
-    /// A visible notice that belongs to another producer.
-    pub(crate) fn shows_other(&self, id: &str) -> bool {
-        self.visible() && self.entry.as_ref().is_some_and(|entry| entry.id != id)
-    }
-
     pub(crate) fn publish(&mut self, id: &'static str, notice: Notice) {
         // Until the next paint, the old card still covers this footprint.
         // Disable its stale actions without letting clicks reach the editor.
@@ -63,6 +60,7 @@ impl State {
             notice,
             dismissed,
             wrap_message: false,
+            progress: None,
         });
         self.invalidate_layout();
         self.area = occupied;
@@ -76,6 +74,17 @@ impl State {
     pub(crate) fn show_details(&mut self, id: &'static str, notice: Notice) {
         self.show(id, notice);
         self.entry.as_mut().unwrap().wrap_message = true;
+    }
+
+    /// Add a progress bar to the current notice, until it is next updated.
+    pub(crate) fn set_progress(&mut self, percent: u8) {
+        if let Some(entry) = &mut self.entry {
+            entry.progress = Some(percent.min(100));
+        }
+    }
+
+    fn covers(&self, point: Position) -> bool {
+        self.visible() && self.area.is_some_and(|area| area.contains(point))
     }
 
     pub(crate) fn dismiss(&mut self, id: &'static str) {
@@ -101,6 +110,14 @@ impl State {
     }
 }
 
+pub(crate) fn visible(app: &App) -> bool {
+    app.side_notice.visible() || app.workspaces.notice.visible()
+}
+
+pub(crate) fn covers(app: &App, point: Position) -> bool {
+    app.side_notice.covers(point) || app.workspaces.notice.covers(point)
+}
+
 fn obscured(app: &App) -> bool {
     crate::ui_modal::active(app).is_some()
         || app.palette.active
@@ -119,7 +136,8 @@ fn obscured(app: &App) -> bool {
 
 pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     app.side_notice.invalidate_layout();
-    if !app.side_notice.visible() || obscured(app) {
+    app.workspaces.notice.invalidate_layout();
+    if !visible(app) || obscured(app) {
         return;
     }
     let screen = frame.area();
@@ -136,10 +154,26 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     {
         bottom = bottom.min(panel.y);
     }
-    if screen.width < 16 || bottom.saturating_sub(screen.y) < 6 {
+    // The folder's notice is at the bottom, with the window's above it.
+    let mut folder = std::mem::take(&mut app.side_notice);
+    let mut window = std::mem::take(&mut app.workspaces.notice);
+    draw_card(frame, app, &mut folder, bottom);
+    let bottom = folder.area.map_or(bottom, |area| area.y);
+    draw_card(frame, app, &mut window, bottom);
+    app.side_notice = folder;
+    app.workspaces.notice = window;
+}
+
+fn draw_card(frame: &mut Frame, app: &App, state: &mut State, bottom: u16) {
+    let Some(entry) = state.entry.as_ref().filter(|entry| !entry.dismissed) else {
+        return;
+    };
+    let screen = frame.area();
+    // The borders, title and actions, and the progress bar if there is one.
+    let fixed = 4 + u16::from(entry.progress.is_some());
+    if screen.width < 16 || bottom.saturating_sub(screen.y) < fixed + 2 {
         return;
     }
-    let entry = app.side_notice.entry.as_ref().unwrap();
     let notice = &entry.notice;
     let width = screen
         .width
@@ -154,9 +188,9 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
             message_width as usize,
         )]
     };
-    message.truncate(bottom.saturating_sub(screen.y + 4).min(10) as usize);
+    message.truncate(bottom.saturating_sub(screen.y + fixed).min(10) as usize);
     let rows = message.len().max(1) as u16;
-    let height = rows + 4;
+    let height = rows + fixed;
     let area = Rect::new(screen.x + 1, bottom - height, width, height);
     let bg = app.colors.ui.bg_notification;
     let fg = app
@@ -213,13 +247,26 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         .colors
         .ui
         .readable_foreground(app.colors.fg_accent_blue, bg, 4.5);
+    if let Some(percent) = entry.progress {
+        let width = message_width - 1;
+        let filled = width as usize * percent as usize / 100;
+        let bar = Line::from(vec![
+            Span::styled("━".repeat(filled), style.fg(link)),
+            Span::styled("─".repeat(width as usize - filled), style.fg(dim)),
+        ]);
+        frame.render_widget(
+            Paragraph::new(bar),
+            Rect::new(inner.x + 2, inner.y + 1 + rows, width, 1),
+        );
+    }
+    let mut actions = Vec::new();
     let mut x = inner.x + 2;
     for action in notice.actions {
         let width = action.label.width().min(u16::MAX as usize) as u16;
         if x.saturating_add(width) > inner.right() {
             break;
         }
-        let hit = Rect::new(x, inner.y + 1 + rows, width, 1);
+        let hit = Rect::new(x, inner.bottom() - 1, width, 1);
         frame.render_widget(
             Paragraph::new(action.label).style(style.fg(link).bg(if hit.contains(point) {
                 hover
@@ -228,24 +275,22 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
             })),
             hit,
         );
-        app.side_notice.actions.push((hit, action.command));
+        actions.push((hit, action.command));
         x = x.saturating_add(width + 2);
     }
-    app.side_notice.area = Some(area);
-    app.side_notice.close = close;
+    state.actions = actions;
+    state.area = Some(area);
+    state.close = close;
 }
 
 pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
-    if !app.side_notice.visible() || obscured(app) {
+    if !visible(app) || obscured(app) {
         return false;
     }
-    let Some(area) = app.side_notice.area else {
-        return false;
-    };
     let point = (mouse.column, mouse.row).into();
-    let inside = area.contains(point);
+    let inside = covers(app, point);
     if mouse.kind == MouseEventKind::Moved {
-        app.mouse_hover_changed |= inside || area.contains((app.mouse_col, app.mouse_row).into());
+        app.mouse_hover_changed |= inside || covers(app, (app.mouse_col, app.mouse_row).into());
     }
     if !inside {
         return false;
@@ -257,11 +302,15 @@ pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
         // changes the layout before its drag/release arrives.
         crate::ui_panels::capture_pointer(app, button);
         if button == MouseButton::Left {
-            if app.side_notice.close.contains(point) {
-                let id = app.side_notice.entry.as_ref().unwrap().id;
-                app.side_notice.dismiss(id);
-            } else if let Some(command) = app
-                .side_notice
+            let state = if app.side_notice.covers(point) {
+                &mut app.side_notice
+            } else {
+                &mut app.workspaces.notice
+            };
+            if state.close.contains(point) {
+                let id = state.entry.as_ref().unwrap().id;
+                state.dismiss(id);
+            } else if let Some(command) = state
                 .actions
                 .iter()
                 .find(|(hit, _)| hit.contains(point))

@@ -1150,7 +1150,7 @@ fn editor_selection_drag_state(
         || app.workspaces.popup.open
         || app.hunk_peek.is_some()
         || app.hunk_popup_active
-        || app.side_notice.visible()
+        || crate::ui_side_notice::visible(app)
         || app.inline_blame_hover.is_some()
         || app.background.activity.details_open
         || app.file_deletion.is_some()
