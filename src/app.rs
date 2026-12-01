@@ -2255,6 +2255,7 @@ impl App {
                     | crate::background::BackgroundResult::VtComplete { .. }
                     | crate::background::BackgroundResult::HighlightBatch(_)
                     | crate::background::BackgroundResult::HighlightFragments { .. }
+                    | crate::background::BackgroundResult::HunkPeekSyntax(_)
                     | crate::background::BackgroundResult::LspSemanticTokens { .. }
                     | crate::background::BackgroundResult::WrapLayout { .. }
                     | crate::background::BackgroundResult::BlameCache { .. }
@@ -2710,6 +2711,9 @@ impl App {
                 }
                 crate::background::BackgroundResult::HunkPeek(result) => {
                     has_visual_changes |= self.apply_hunk_preview(result);
+                }
+                crate::background::BackgroundResult::HunkPeekSyntax(done) => {
+                    has_visual_changes |= crate::ui_hunk_peek::syntax::colored(self, done);
                 }
                 crate::background::BackgroundResult::CommitDiff(result) => {
                     has_visual_changes |= self.apply_commit_diff(result);

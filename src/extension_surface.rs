@@ -56,16 +56,22 @@ const MAX_NAME: usize = 1024;
 /// Code whose colors are being computed.
 #[derive(Default)]
 pub(crate) struct Syntax {
-    pending: rustc_hash::FxHashSet<(std::path::PathBuf, u64, String, u64)>,
+    pending: rustc_hash::FxHashSet<(std::path::PathBuf, Option<String>, u64, String, u64)>,
 }
 
 /// Finished colors, with what they were computed for.
 #[derive(Debug)]
 pub(crate) struct Colored {
     file: std::path::PathBuf,
+    language: Option<String>,
     generation: u64,
     theme: String,
     lines: Vec<(u64, crate::highlight::HighlightSpans)>,
+}
+
+/// The language that a file association gives to a name.
+fn associated<'a>(app: &'a crate::app::App, file: &std::path::Path) -> Option<&'a str> {
+    crate::file_associations::resolve(&app.language_associations, file).map(|(_, name)| name)
 }
 
 /// Draw a view's frame, including what only the editor can add to it.
@@ -102,18 +108,25 @@ pub(crate) fn draw(
         {
             code += 1;
             let file = std::path::Path::new(&span.syntax);
+            let language = associated(app, file);
             let hash = Highlighter::line_hash(&span.text);
             if let Some(colors) = app.highlighter.highlighted_fragment_by_hash_if_cached(
                 hash,
                 0,
                 Some(file),
-                None,
+                language,
                 theme,
             ) {
                 extras.insert(place, Extra::Syntax(colors));
                 continue;
             }
-            let key = (file.to_path_buf(), hash, theme.to_owned(), generation);
+            let key = (
+                file.to_path_buf(),
+                language.map(str::to_owned),
+                hash,
+                theme.to_owned(),
+                generation,
+            );
             if app.extension_syntax.pending.insert(key) {
                 let line = (hash, span.text.clone());
                 match missing.iter_mut().find(|(name, _)| *name == span.syntax) {
@@ -125,6 +138,7 @@ pub(crate) fn draw(
     }
     for (name, lines) in missing {
         let file = std::path::PathBuf::from(name);
+        let language = associated(app, &file).map(str::to_owned);
         let theme = theme.to_owned();
         let (syntaxes, themes) = app.highlighter.shared_sets();
         let sender = app.background.sender.clone();
@@ -133,7 +147,7 @@ pub(crate) fn draw(
             let highlighter = crate::highlight::FragmentHighlighter::new(
                 first,
                 Some(&file),
-                None,
+                language.as_deref(),
                 &theme,
                 &syntaxes,
                 &themes,
@@ -147,6 +161,7 @@ pub(crate) fn draw(
                 .collect();
             let colored = Box::new(Colored {
                 file,
+                language,
                 generation,
                 theme,
                 lines,
@@ -162,11 +177,24 @@ pub(crate) fn draw(
 pub(crate) fn colored(app: &mut crate::app::App, done: Colored) {
     let current = done.generation == app.highlighter.registry_generation();
     for (hash, spans) in done.lines {
-        let key = (done.file.clone(), hash, done.theme.clone(), done.generation);
+        let key = (
+            done.file.clone(),
+            done.language.clone(),
+            hash,
+            done.theme.clone(),
+            done.generation,
+        );
         app.extension_syntax.pending.remove(&key);
         if current {
-            app.highlighter
-                .insert_fragment_cached(&done.file, &done.theme, None, 0, hash, spans);
+            let language = done.language.as_deref();
+            app.highlighter.insert_fragment_cached(
+                &done.file,
+                &done.theme,
+                language,
+                0,
+                hash,
+                spans,
+            );
         }
     }
 }
@@ -563,6 +591,22 @@ mod tests {
         let (name, _) = crate::file_icons::for_path(path, &app.language_associations);
         assert!(row(3).starts_with(name.trim_end()) && row(3).contains("name"));
         assert!(row(4).starts_with(" name"), "no room for the icon");
+
+        // File associations apply to code as they do to icons, at once.
+        let unknown = show(&mut app, 43);
+        assert_eq!(unknown[(1, 1)].fg, unknown[(8, 1)].fg);
+        app.language_associations
+            .insert("*.zzz".into(), "Rust".into());
+        show(&mut app, 43);
+        app.wait_for_background(std::time::Duration::from_secs(20), |app| {
+            app.extension_syntax.pending.is_empty()
+        });
+        let known = show(&mut app, 43);
+        for x in 1..40 {
+            assert_eq!(known[(x, 1)].symbol(), unknown[(x, 1)].symbol());
+        }
+        assert_eq!(known[(1, 1)].fg, keyword.fg);
+        assert_ne!(known[(1, 1)].fg, known[(8, 1)].fg);
     }
 
     #[test]

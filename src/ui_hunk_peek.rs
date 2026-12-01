@@ -26,6 +26,11 @@ mod selection;
 #[cfg(test)]
 #[path = "ui_hunk_peek_selection_tests.rs"]
 mod selection_tests;
+#[path = "ui_hunk_peek_syntax.rs"]
+pub(crate) mod syntax;
+#[cfg(test)]
+#[path = "ui_hunk_peek_syntax_tests.rs"]
+mod syntax_tests;
 
 pub(crate) struct PeekRow {
     pub kind: char,
@@ -34,6 +39,8 @@ pub(crate) struct PeekRow {
     pub text: String,
     line_ending: &'static str,
     pub highlighted: crate::highlight::HighlightSpans,
+    /// The colors take the lines above this row into account.
+    parsed: bool,
     emphasis: Option<Vec<bool>>,
     partner: Option<usize>,
     prepared: bool,
@@ -161,6 +168,7 @@ pub(crate) struct HunkPeek {
     selection: selection::Selection,
     context_menu: Option<context::Menu>,
     copy_feedback: Option<CopyFeedback>,
+    syntax: syntax::Syntax,
 }
 
 fn range_start(start: usize, count: usize) -> usize {
@@ -376,6 +384,7 @@ impl HunkPeek {
                     text: text.to_string(),
                     line_ending,
                     highlighted: Vec::new(),
+                    parsed: false,
                     emphasis: None,
                     partner: None,
                     prepared: false,
@@ -446,6 +455,7 @@ impl HunkPeek {
             selection: selection::Selection::default(),
             context_menu: None,
             copy_feedback: None,
+            syntax: syntax::Syntax::default(),
         }
     }
 
@@ -1084,7 +1094,6 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         return;
     }
     let layout = make_layout(app, area);
-    let (syntaxes, themes) = app.highlighter.shared_sets();
     let Some(peek) = &mut app.hunk_peek else {
         return;
     };
@@ -1099,21 +1108,8 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     let end = (peek.scroll + layout.body.height as usize).min(peek.rows.len());
     for index in peek.scroll..end {
         peek.prepare_emphasis(index);
-        let row = &mut peek.rows[index];
-        if row.highlighted.is_empty()
-            && !row.text.is_empty()
-            && row.text.len() <= crate::highlight::MAX_SYNTAX_LINE_CHARS
-        {
-            row.highlighted = crate::highlight::Highlighter::highlight_line_static_pub(
-                &row.text,
-                app.hunk_popup_file.as_deref(),
-                None,
-                &app.syntax_theme,
-                &syntaxes,
-                &themes,
-            );
-        }
     }
+    syntax::refresh(app);
     let Some(peek) = &app.hunk_peek else {
         return;
     };
@@ -2066,6 +2062,7 @@ mod tests {
             text: "a\t界e\u{301}xyz".into(),
             line_ending: "",
             highlighted: Vec::new(),
+            parsed: false,
             emphasis: None,
             partner: None,
             prepared: false,

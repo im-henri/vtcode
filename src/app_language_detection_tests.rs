@@ -159,6 +159,27 @@ fn registered_names_extensions_manual_modes_and_associations_take_precedence() {
 }
 
 #[test]
+fn removing_the_last_association_detects_the_language_again() {
+    let mut app = fixture(
+        "program.language-mystery",
+        "use std::io;\nfn main() { println!(\"hello\"); }\n",
+    );
+    let mut settings = app.current_settings();
+    settings.language_associations =
+        Some([("*.language-mystery".into(), "Plain Text".into())].into());
+    app.apply_resolved_settings(&settings);
+    settle(&mut app);
+    assert_eq!(app.editor().unwrap().language_name(), "Plain Text");
+    settings.language_associations = None;
+    app.apply_resolved_settings(&settings);
+    settle(&mut app);
+    assert_eq!(
+        app.editor().unwrap().language_name(),
+        canonical(&app, "rust")
+    );
+}
+
+#[test]
 fn work_runs_on_a_background_thread_and_wakes_the_ui() {
     let mut app = fixture(
         "program.language-mystery",

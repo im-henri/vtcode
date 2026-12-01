@@ -11,7 +11,12 @@ pub(crate) fn resolve<'a>(
     if associations.is_empty() {
         return None;
     }
-    let filename = path.file_name()?.to_str()?;
+    // Rules name the real file, not the encoded key of a remote one.
+    let decoded = crate::remote::workspace::display_name(path);
+    let filename = match &decoded {
+        Some(name) => name.as_str(),
+        None => path.file_name()?.to_str()?,
+    };
     // Exact filenames always win, independently of hash-map iteration order.
     if let Some((pattern, language)) = associations.get_key_value(filename) {
         return Some((pattern, language));
@@ -128,6 +133,20 @@ mod tests {
             );
         }
         for file in ["a.TS", "a.prod.bak", "unrelated"] {
+            assert!(resolve(&map, Path::new(file)).is_none());
+        }
+    }
+
+    #[test]
+    fn rules_match_the_real_name_of_a_remote_file() {
+        let map = [("what?.c~", "C++"), ("*.x~", "Python")]
+            .map(|(a, b)| (a.into(), b.into()))
+            .into_iter()
+            .collect();
+        let remote = |name: &str| Path::new("\0vtcode-remote-test").join(name);
+        for (file, expected) in [("what%3f.c%7e", "C++"), ("a.x%7e", "Python")] {
+            assert_eq!(resolve(&map, &remote(file)).unwrap().1, expected);
+            // Locally, these are ordinary characters in the name.
             assert!(resolve(&map, Path::new(file)).is_none());
         }
     }

@@ -826,7 +826,7 @@ impl HighlightBatch {
     }
 }
 
-fn select_theme<'a>(theme_set: &'a ThemeSet, theme_key: &str) -> Option<&'a Theme> {
+pub(crate) fn select_theme<'a>(theme_set: &'a ThemeSet, theme_key: &str) -> Option<&'a Theme> {
     theme_set
         .themes
         .get(theme_key)
@@ -2071,6 +2071,7 @@ impl Highlighter {
 
     /// Highlight one isolated fragment with TextMate. This is intentionally
     /// restricted to diff rows, which do not form one parseable document.
+    #[cfg(test)]
     pub(crate) fn highlight_line_static_pub(
         line: &str,
         file_path: Option<&Path>,

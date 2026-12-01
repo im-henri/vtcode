@@ -477,6 +477,7 @@ pub enum BackgroundResult {
         result: Result<crate::remote::workspace::Workspace, String>,
     },
     HunkPeek(crate::hunk_preview::PeekResult),
+    HunkPeekSyntax(crate::ui_hunk_peek::syntax::Colored),
     RemoteDiskChecksFailed {
         paths: Vec<PathBuf>,
     },

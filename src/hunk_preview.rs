@@ -204,6 +204,25 @@ impl App {
         }
     }
 
+    /// The preview shows its editor's file, so it uses the same language: a
+    /// chosen one, a file association or the one detected from the content.
+    pub(crate) fn hunk_preview_language(&mut self) -> (Option<PathBuf>, Option<String>) {
+        if let Some(editor) = self.hunk_preview_editor() {
+            return (
+                editor.syntax_file_path().map(PathBuf::from),
+                editor.syntax_language_token().map(str::to_owned),
+            );
+        }
+        let path = self.hunk_popup_file.clone();
+        let language = path.as_deref().and_then(|path| {
+            self.language_override_for_path(path).or_else(|| {
+                crate::file_associations::resolve(&self.language_associations, path)
+                    .map(|(_, language)| language.to_owned())
+            })
+        });
+        (path, language)
+    }
+
     fn hunk_preview_request(&mut self) -> Request {
         let file = self.hunk_popup_file.clone();
         let repository = file

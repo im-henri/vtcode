@@ -1118,13 +1118,13 @@ impl App {
         }
         if settings.language_associations.is_none() {
             self.language_associations.clear();
-            for tab in &mut self.tabs {
-                tab.editor.language_associations.clear();
-            }
-            for group in &mut self.groups {
-                for tab in &mut group.tabs {
-                    tab.editor.language_associations.clear();
-                }
+            for tab in self
+                .tabs
+                .iter_mut()
+                .chain(self.groups.iter_mut().flat_map(|group| &mut group.tabs))
+            {
+                // This also detects the language from the content again.
+                tab.editor.set_language_associations(&Default::default());
             }
         }
         if settings.formatters.is_none() {

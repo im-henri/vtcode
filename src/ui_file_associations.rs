@@ -136,6 +136,8 @@ impl App {
         let path = editor.and_then(|editor| editor.syntax_file_path());
         let mut suggestions = Vec::new();
         if let Some(path) = path {
+            let decoded = crate::remote::workspace::display_name(path);
+            let path = decoded.as_deref().map_or(path, std::path::Path::new);
             if let Some(ext) = path
                 .extension()
                 .and_then(|ext| ext.to_str())
