@@ -1867,8 +1867,6 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
         end,
         editor.cursor_line,
     );
-    // Whole-document analysis belongs to the active editor. Inactive panes
-    // have their own visible-line cache, not the active file's width estimate.
     let review_diff = crate::commit_review::painting_row(app).is_some()
         && app.diff_mode == crate::app::DiffMode::SideBySide;
     let has_move_labels = app.diff_mode == crate::app::DiffMode::SideBySide
@@ -1876,10 +1874,19 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
         && app.should_render_diff_for_active_editor();
     let max_line_width = if review_diff || has_move_labels {
         crate::commit_review::target_scroll_width(&app.diff_render_cache, true)
-    } else if editor.large_file_mode || app.rendering_inactive_editor {
+    } else if editor.large_file_mode {
         visible_max_line_width
     } else {
-        app.cached_max_line_width.max(visible_max_line_width)
+        // Keep the overview height stable when a split loses focus by using
+        // that editor's last measurement for the horizontal scrollbar.
+        let analyzed_width = if app.rendering_inactive_editor {
+            app.editor_analysis_memo
+                .recall(editor)
+                .map_or(0, |(summary, _)| summary.max_line_width)
+        } else {
+            app.cached_max_line_width
+        };
+        analyzed_width.max(visible_max_line_width)
     };
     // A minified/generated line should use the bounded renderer only while it
     // is actually visible. Keeping the whole document in that mode because of
