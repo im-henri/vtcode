@@ -1259,40 +1259,30 @@ impl DiffRenderCache {
     }
 
     pub(crate) fn next_hunk_target(&self, cursor_line: usize) -> Option<usize> {
-        if let Some(current_hunk) = self
-            .hunks
-            .iter()
-            .position(|hunk| hunk.target_start <= cursor_line && cursor_line <= hunk.target_end)
-        {
-            return self
-                .hunks
-                .get(current_hunk.saturating_add(1))
-                .map(|hunk| hunk.target_start);
-        }
-
-        let next_hunk = self
+        // Deletions can share a target line. Advance to a distinct position.
+        let next = self
             .hunks
             .partition_point(|hunk| hunk.target_start <= cursor_line);
-        self.hunks.get(next_hunk).map(|hunk| hunk.target_start)
+        self.hunks
+            .get(next)
+            .or_else(|| self.hunks.first())
+            .map(|hunk| hunk.target_start)
     }
 
     pub(crate) fn previous_hunk_target(&self, cursor_line: usize) -> Option<usize> {
-        if let Some(current_hunk) = self
+        let before = self
             .hunks
             .iter()
             .position(|hunk| hunk.target_start <= cursor_line && cursor_line <= hunk.target_end)
-        {
-            return current_hunk
-                .checked_sub(1)
-                .and_then(|idx| self.hunks.get(idx))
-                .map(|hunk| hunk.target_start);
-        }
-
-        let previous_hunk = self
-            .hunks
-            .partition_point(|hunk| hunk.target_start < cursor_line)
-            .checked_sub(1)?;
-        self.hunks.get(previous_hunk).map(|hunk| hunk.target_start)
+            .unwrap_or_else(|| {
+                self.hunks
+                    .partition_point(|hunk| hunk.target_start < cursor_line)
+            });
+        before
+            .checked_sub(1)
+            .and_then(|previous| self.hunks.get(previous))
+            .or_else(|| self.hunks.last())
+            .map(|hunk| hunk.target_start)
     }
 }
 
@@ -3115,6 +3105,7 @@ mod tests {
             (' ', "three".to_string()),
             ('-', "deleted before four".to_string()),
             (' ', "four".to_string()),
+            ('-', "deleted after four".to_string()),
         ];
         let cache = DiffRenderCache::new(&diff);
 
@@ -3129,15 +3120,20 @@ mod tests {
                     target_start: 4,
                     target_end: 4,
                 },
+                CachedDiffHunk {
+                    target_start: 4,
+                    target_end: 4,
+                },
             ]
         );
         assert_eq!(cache.target_changes, vec![(1, 'M'), (2, 'M'), (4, 'D')]);
         assert_eq!(cache.next_hunk_target(0), Some(1));
         assert_eq!(cache.next_hunk_target(1), Some(4));
         assert_eq!(cache.next_hunk_target(2), Some(4));
+        assert_eq!(cache.next_hunk_target(4), Some(1));
         assert_eq!(cache.previous_hunk_target(4), Some(1));
         assert_eq!(cache.previous_hunk_target(3), Some(1));
-        assert_eq!(cache.previous_hunk_target(1), None);
+        assert_eq!(cache.previous_hunk_target(1), Some(4));
     }
 
     #[test]

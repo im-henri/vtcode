@@ -229,3 +229,35 @@ fn leaving_navigation_for_editor_clears_hover_and_tooltip() {
         .unwrap();
     assert!(!text(terminal.backend().buffer()).contains("Go Back ("));
 }
+
+#[test]
+fn change_arrow_tooltips_follow_the_pointer_and_clear_over_the_editor() {
+    let mut app = App::test_new();
+    let mut editor = crate::editor::Editor::test_with_text("first\nmodified\nlast\n");
+    editor.file_path = Some("changes.txt".into());
+    editor.set_git_line_status(vec![' ', 'M', ' ', ' ']);
+    app.tabs = vec![Tab::new_file(editor)];
+    let mut terminal = Terminal::new(TestBackend::new(120, 25)).unwrap();
+    let draw = |terminal: &mut Terminal<TestBackend>, app: &mut App| {
+        terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+    };
+    draw(&mut terminal, &mut app);
+    let previous = app.diff_nav_prev_area.unwrap();
+    let next = app.diff_nav_next_area.unwrap();
+    for (area, label, other) in [
+        (previous, "Previous Change", "Next Change"),
+        (next, "Next Change", "Previous Change"),
+    ] {
+        mouse(&mut app, MouseEventKind::Moved, area.x + 1, area.y);
+        draw(&mut terminal, &mut app);
+        let screen = text(terminal.backend().buffer());
+        assert!(screen.contains(label));
+        assert!(!screen.contains(other));
+    }
+    let code = app.code_area.unwrap();
+    app.mouse_hover_changed = false;
+    mouse(&mut app, MouseEventKind::Moved, code.x + 2, code.y + 2);
+    assert!(app.mouse_hover_changed);
+    draw(&mut terminal, &mut app);
+    assert!(!text(terminal.backend().buffer()).contains("Next Change"));
+}

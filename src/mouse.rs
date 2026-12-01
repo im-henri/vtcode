@@ -247,7 +247,13 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
         .and_then(crate::ui_chrome::agent_chat_button_area)
         .is_some_and(|area| area.contains((prev_mouse_col, prev_mouse_row).into()));
     let was_over_navigation =
-        crate::ui_chrome::navigation_button_at(app, prev_mouse_col, prev_mouse_row).is_some();
+        crate::ui_chrome::navigation_button_at(app, prev_mouse_col, prev_mouse_row).is_some()
+            || crate::ui_chrome_tabs::diff_navigation_button_at(
+                app,
+                prev_mouse_col,
+                prev_mouse_row,
+            )
+            .is_some();
     let was_over_source_control = app.source_control_view_area().is_some_and(|area| {
         area.contains((prev_mouse_col, prev_mouse_row).into()) || area.contains((col, row).into())
     });

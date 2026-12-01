@@ -470,17 +470,13 @@ pub(crate) fn handle_popup_click(app: &mut App, col: u16, row: u16) -> bool {
         app.execute_palette_command("toggle_diff_layout");
         return true;
     }
-    if let Some(prev_area) = app.diff_nav_prev_area {
-        if row == prev_area.y && col >= prev_area.x && col < prev_area.x + prev_area.width {
-            app.execute_palette_command("prev_diff_hunk");
-            return true;
-        }
-    }
-    if let Some(next_area) = app.diff_nav_next_area {
-        if row == next_area.y && col >= next_area.x && col < next_area.x + next_area.width {
-            app.execute_palette_command("next_diff_hunk");
-            return true;
-        }
+    if let Some((_, forward)) = crate::ui_chrome_tabs::diff_navigation_button_at(app, col, row) {
+        app.execute_palette_command(if forward {
+            "next_diff_hunk"
+        } else {
+            "prev_diff_hunk"
+        });
+        return true;
     }
 
     if let Some(button_area) = app.breadcrumb_markdown_preview_area {

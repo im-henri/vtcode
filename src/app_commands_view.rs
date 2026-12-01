@@ -1,5 +1,37 @@
 use crate::app::{App, PaletteCommand, TabDropZone, TabKind};
 
+fn git_hunk_target(editor: &crate::editor::Editor, forward: bool) -> Option<usize> {
+    let statuses = editor.git_line_status();
+    let statuses = &statuses[..statuses.len().min(editor.rope.len_lines())];
+    let cursor = editor.cursor_line.min(statuses.len());
+    let current = statuses.get(cursor).copied().unwrap_or(' ');
+    let markers = statuses.iter().copied().enumerate();
+    let same_change = |&(_, marker): &(usize, char)| current != ' ' && marker == current;
+    let changed = |&(_, marker): &(usize, char)| marker != ' ';
+    if forward {
+        return markers
+            .skip(cursor + 1)
+            .skip_while(same_change)
+            .find(changed)
+            .map(|(line, _)| line)
+            .or_else(|| statuses.iter().position(|&marker| marker != ' '));
+    }
+
+    let line = markers
+        .take(cursor)
+        .rev()
+        .skip_while(same_change)
+        .find(changed)
+        .map(|(line, _)| line)
+        .or_else(|| statuses.iter().rposition(|&marker| marker != ' '))?;
+    Some(
+        statuses[..line]
+            .iter()
+            .rposition(|&marker| marker == ' ')
+            .map_or(0, |line| line + 1),
+    )
+}
+
 impl App {
     /// Dispatch view / layout / display-toggle commands.
     pub(crate) fn execute_view_command(&mut self, id: &str) -> bool {
@@ -371,77 +403,25 @@ impl App {
                     self.notify("Place the cursor on a moved line");
                 }
             }
-            "next_diff_hunk" => {
+            "next_diff_hunk" | "prev_diff_hunk" => {
+                let forward = id == "next_diff_hunk";
                 if let Some(editor) = self.editor() {
-                    let cur = editor.cursor_line;
                     let found = if self.should_render_diff_for_active_editor()
                         && !self.diff_render_cache.hunks.is_empty()
                     {
-                        self.diff_render_cache.next_hunk_target(cur)
-                    } else {
-                        let total = editor.rope.len_lines();
-                        let status = editor.git_line_status();
-                        let mut found = None;
-                        if !status.is_empty() {
-                            let mut i = cur + 1;
-                            let cur_s = status.get(cur).copied().unwrap_or(' ');
-                            while i < total
-                                && status.get(i).copied().unwrap_or(' ') == cur_s
-                                && cur_s != ' '
-                            {
-                                i += 1;
-                            }
-                            while i < total && status.get(i).copied().unwrap_or(' ') == ' ' {
-                                i += 1;
-                            }
-                            if i < total {
-                                found = Some(i);
-                            }
+                        if forward {
+                            self.diff_render_cache.next_hunk_target(editor.cursor_line)
+                        } else {
+                            self.diff_render_cache
+                                .previous_hunk_target(editor.cursor_line)
                         }
-                        found
+                    } else {
+                        git_hunk_target(editor, forward)
                     };
                     if let Some(line) = found {
                         self.jump_to_editor_position(line, 0, None);
                     } else {
-                        self.notify("No more changes below");
-                    }
-                }
-            }
-            "prev_diff_hunk" => {
-                if let Some(editor) = self.editor() {
-                    let cur = editor.cursor_line;
-                    let found = if self.should_render_diff_for_active_editor()
-                        && !self.diff_render_cache.hunks.is_empty()
-                    {
-                        self.diff_render_cache.previous_hunk_target(cur)
-                    } else {
-                        let status = editor.git_line_status();
-                        let mut found = None;
-                        if !status.is_empty() && cur > 0 {
-                            let mut i = cur.saturating_sub(1);
-                            let cur_s = status.get(cur).copied().unwrap_or(' ');
-                            while i > 0
-                                && status.get(i).copied().unwrap_or(' ') == cur_s
-                                && cur_s != ' '
-                            {
-                                i -= 1;
-                            }
-                            while i > 0 && status.get(i).copied().unwrap_or(' ') == ' ' {
-                                i -= 1;
-                            }
-                            if status.get(i).copied().unwrap_or(' ') != ' ' {
-                                while i > 0 && status.get(i - 1).copied().unwrap_or(' ') != ' ' {
-                                    i -= 1;
-                                }
-                                found = Some(i);
-                            }
-                        }
-                        found
-                    };
-                    if let Some(line) = found {
-                        self.jump_to_editor_position(line, 0, None);
-                    } else {
-                        self.notify("No more changes above");
+                        self.notify("No changes");
                     }
                 }
             }
@@ -642,6 +622,22 @@ mod tests {
         assert_eq!(app.editor().expect("active editor").cursor_line, 3);
         exec(&mut app, "prev_diff_hunk");
         assert_eq!(app.editor().expect("active editor").cursor_line, 1);
+    }
+
+    #[test]
+    fn git_hunk_commands_wrap_from_inside_the_first_and_last_hunks() {
+        let mut app = App::test_new();
+        let mut editor =
+            crate::editor::Editor::test_with_text("one\ntwo\nthree\nfour\nfive\nsix\n");
+        editor.set_git_line_status(vec!['M', 'M', ' ', 'M', 'M']);
+        editor.set_cursor(1, 0);
+        app.tabs.push(crate::app::Tab::new_file(editor));
+
+        exec(&mut app, "prev_diff_hunk");
+        assert_eq!(app.editor().unwrap().cursor_line, 3);
+        app.editor_mut().unwrap().set_cursor(4, 0);
+        exec(&mut app, "next_diff_hunk");
+        assert_eq!(app.editor().unwrap().cursor_line, 0);
     }
 
     #[test]

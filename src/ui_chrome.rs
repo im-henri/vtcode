@@ -574,13 +574,23 @@ pub(crate) fn draw_navigation_tooltip(f: &mut Frame, app: &App) {
         .render(f, area.x, area.y);
         return;
     }
-    let Some((area, forward)) = navigation_button_at(app, app.mouse_col, app.mouse_row) else {
-        return;
-    };
-    let (label, command) = if forward {
-        ("Go Forward", "navigate_forward")
+    let (area, label, command) = if let Some((area, forward)) =
+        crate::ui_chrome_tabs::diff_navigation_button_at(app, app.mouse_col, app.mouse_row)
+    {
+        if forward {
+            (area, "Next Change", "next_diff_hunk")
+        } else {
+            (area, "Previous Change", "prev_diff_hunk")
+        }
     } else {
-        ("Go Back", "navigate_back")
+        let Some((area, forward)) = navigation_button_at(app, app.mouse_col, app.mouse_row) else {
+            return;
+        };
+        if forward {
+            (area, "Go Forward", "navigate_forward")
+        } else {
+            (area, "Go Back", "navigate_back")
+        }
     };
     let shortcut = app.shortcut_for_command(command);
     let text = if shortcut.is_empty() {
@@ -2729,6 +2739,8 @@ mod tests {
                     (next, 32, false),
                     (next, 90, true),
                     (next, 92, false),
+                    (next, 30, true),
+                    (previous, 92, true),
                     (previous, 90, false),
                     (previous, 32, true),
                     (previous, 30, false),

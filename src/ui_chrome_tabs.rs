@@ -1458,6 +1458,19 @@ fn indicator_blend(
     Color::Rgb(channel(ar, br), channel(ag, bg), channel(ab, bb))
 }
 
+pub(crate) fn diff_navigation_button_at(app: &App, col: u16, row: u16) -> Option<(Rect, bool)> {
+    let point = (col, row).into();
+    [
+        (app.diff_nav_prev_area, false),
+        (app.diff_nav_next_area, true),
+    ]
+    .into_iter()
+    .find_map(|(area, forward)| {
+        area.filter(|area| area.contains(point))
+            .map(|area| (area, forward))
+    })
+}
+
 pub(crate) fn draw_breadcrumb(f: &mut Frame, app: &mut App, area: Rect) {
     let area = crate::editor_blame::header(f, app, area);
     app.breadcrumb_markdown_preview_area = None;
