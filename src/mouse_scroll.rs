@@ -131,26 +131,64 @@ fn scroll_settings_at(app: &mut App, col: u16, row: u16, down: bool) -> bool {
     true
 }
 
-fn scroll_split_editor_at(app: &mut App, col: u16, row: u16, delta: isize) -> bool {
+fn inactive_split_at(app: &App, col: u16, row: u16) -> Option<usize> {
     if !app.split_active() {
-        return false;
+        return None;
     }
-    for (index, group) in app.groups.iter_mut().enumerate() {
+    app.groups.iter().enumerate().find_map(|(index, group)| {
         if index == app.active_group || group.desk != app.desks.active {
-            continue;
+            return None;
         }
-        let Some(code) = group.code_area else {
-            continue;
-        };
+        let code = group.code_area?;
         let area = group.editor_area.unwrap_or(code);
-        if col >= area.x && col < area.right() && row >= code.y && row < code.bottom() {
-            if let Some(tab) = group.tabs.get_mut(group.active_tab) {
-                crate::smooth_scroll::scroll_rows(app.wheel_scroll.as_mut(), tab, None, delta);
-            }
-            return true;
-        }
+        (col >= area.x && col < area.right() && row >= code.y && row < code.bottom())
+            .then_some(index)
+    })
+}
+
+fn scroll_split_editor_at(app: &mut App, col: u16, row: u16, delta: isize) -> bool {
+    let Some(index) = inactive_split_at(app, col, row) else {
+        return false;
+    };
+    let group = &mut app.groups[index];
+    if let Some(tab) = group.tabs.get_mut(group.active_tab) {
+        crate::smooth_scroll::scroll_rows(app.wheel_scroll.as_mut(), tab, None, delta);
     }
-    false
+    true
+}
+
+fn scroll_editor_horizontally_at(
+    app: &mut App,
+    col: u16,
+    row: u16,
+    delta: isize,
+    respect_word_wrap: bool,
+) {
+    let (editor, max_width) = if let Some(index) = inactive_split_at(app, col, row) {
+        let group = &mut app.groups[index];
+        let Some(tab) = group.tabs.get_mut(group.active_tab) else {
+            return;
+        };
+        let editor = &mut tab.editor;
+        editor.refresh_document();
+        let max_width = editor.viewport_max_line_width;
+        (editor, max_width)
+    } else {
+        let max_width = app.cached_max_line_width;
+        let Some(editor) = app.editor_mut() else {
+            return;
+        };
+        (editor, max_width)
+    };
+    if respect_word_wrap && editor.word_wrap {
+        return;
+    }
+    let scroll = editor.horizontal_scroll.saturating_add_signed(delta);
+    editor.horizontal_scroll = if delta > 0 {
+        scroll.min(max_width.saturating_sub(editor.viewport_width))
+    } else {
+        scroll
+    };
 }
 
 fn scroll_active_editor(app: &mut App, delta: isize) {
@@ -209,11 +247,7 @@ pub(crate) fn handle_scroll_up(app: &mut App, col: u16, row: u16, modifiers: Key
         if crate::ui_chrome::scroll_explorer_horizontal_at(app, col, row, -6) {
             return;
         }
-        if let Some(ed) = app.editor_mut() {
-            if !ed.word_wrap {
-                ed.horizontal_scroll = ed.horizontal_scroll.saturating_sub(6);
-            }
-        }
+        scroll_editor_horizontally_at(app, col, row, -6, true);
         return;
     }
     if let Some(exp_area) = app.explorer_area {
@@ -292,13 +326,7 @@ pub(crate) fn handle_scroll_down(app: &mut App, col: u16, row: u16, modifiers: K
         if crate::ui_chrome::scroll_explorer_horizontal_at(app, col, row, 6) {
             return;
         }
-        let max_w = app.cached_max_line_width;
-        if let Some(ed) = app.editor_mut() {
-            if !ed.word_wrap {
-                let max_scroll = max_w.saturating_sub(ed.viewport_width);
-                ed.horizontal_scroll = (ed.horizontal_scroll + 6).min(max_scroll);
-            }
-        }
+        scroll_editor_horizontally_at(app, col, row, 6, true);
         return;
     }
     if let Some(exp_area) = app.explorer_area {
@@ -362,9 +390,7 @@ pub(crate) fn handle_scroll_left(app: &mut App, col: u16, row: u16, modifiers: K
     if app.scroll_diff_at(col, row, true, -6) {
         return;
     }
-    if let Some(ed) = app.editor_mut() {
-        ed.horizontal_scroll = ed.horizontal_scroll.saturating_sub(6);
-    }
+    scroll_editor_horizontally_at(app, col, row, -6, false);
 }
 
 /// Handle scroll-right events.
@@ -381,11 +407,7 @@ pub(crate) fn handle_scroll_right(app: &mut App, col: u16, row: u16, modifiers: 
     if app.scroll_diff_at(col, row, true, 6) {
         return;
     }
-    let max_w = app.cached_max_line_width;
-    if let Some(ed) = app.editor_mut() {
-        let max_scroll = max_w.saturating_sub(ed.viewport_width);
-        ed.horizontal_scroll = (ed.horizontal_scroll + 6).min(max_scroll);
-    }
+    scroll_editor_horizontally_at(app, col, row, 6, false);
 }
 
 #[cfg(test)]
@@ -452,6 +474,83 @@ mod tests {
         app.editor_mut().unwrap().horizontal_scroll = 0;
         handle_scroll_down(&mut app, 50, 10, KeyModifiers::SHIFT);
         assert!(app.editor().unwrap().horizontal_scroll > 0);
+    }
+
+    #[test]
+    fn horizontal_wheel_scrolls_the_split_under_the_pointer() {
+        use crate::app::TabDropZone;
+        use crossterm::event::{MouseEvent, MouseEventKind};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = App::test_new();
+        app.tabs = vec![Tab::new_file(Editor::test_with_text(&"a".repeat(200)))];
+        app.show_explorer = false;
+        app.show_activity_bar = false;
+        app.show_panel = false;
+        app.show_minimap = false;
+        app.open_tab_in_split(
+            Tab::new_file(Editor::test_with_text(&"b".repeat(90))),
+            TabDropZone::Right,
+        );
+        app.open_tab_in_split(
+            Tab::new_file(Editor::test_with_text(&"c".repeat(120))),
+            TabDropZone::Bottom,
+        );
+        app.switch_group(0);
+        let mut terminal = Terminal::new(TestBackend::new(160, 40)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        app.cached_max_line_width = 200;
+        app.editor_mut().unwrap().horizontal_scroll = 10;
+
+        for (index, line_width, right, left, modifiers) in [
+            (
+                1,
+                90,
+                MouseEventKind::ScrollDown,
+                MouseEventKind::ScrollUp,
+                KeyModifiers::SHIFT,
+            ),
+            (
+                2,
+                120,
+                MouseEventKind::ScrollRight,
+                MouseEventKind::ScrollLeft,
+                KeyModifiers::NONE,
+            ),
+        ] {
+            let group = &mut app.groups[index];
+            let code = group.code_area.unwrap();
+            let editor = &mut group.tabs[group.active_tab].editor;
+            let max_scroll = line_width - editor.viewport_width;
+            editor.horizontal_scroll = max_scroll - 2;
+            let other = 3 - index;
+            let other_tab = app.groups[other].active_tab;
+            let other_scroll = app.groups[other].tabs[other_tab].editor.horizontal_scroll;
+
+            for (kind, expected) in [(right, max_scroll), (left, max_scroll - 6)] {
+                crate::mouse::handle_mouse(
+                    &mut app,
+                    MouseEvent {
+                        kind,
+                        column: code.x + 2,
+                        row: code.y + 1,
+                        modifiers,
+                    },
+                );
+                let group = &app.groups[index];
+                let editor = &group.tabs[group.active_tab].editor;
+                assert_eq!(editor.horizontal_scroll, expected);
+                assert_eq!(editor.scroll_offset, 0);
+                assert_eq!(
+                    app.groups[other].tabs[other_tab].editor.horizontal_scroll,
+                    other_scroll
+                );
+                assert_eq!(app.active_group, 0);
+                assert_eq!(app.editor().unwrap().horizontal_scroll, 10);
+            }
+        }
     }
 
     // --- Tab bar scroll ---

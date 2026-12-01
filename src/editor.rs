@@ -667,6 +667,7 @@ pub(crate) struct Editor {
     pub overwrite_mode: bool,
     pub viewport_height: usize,
     pub viewport_width: usize,
+    pub(crate) viewport_max_line_width: usize,
     pub(crate) ai_review: crate::editor_ai_review::ReviewView,
     /// Visible source rows in a compact diff; the complete rope stays intact.
     pub(crate) diff_display_rows: Option<Vec<Option<WrappedRowInfo>>>,
@@ -885,6 +886,7 @@ impl Editor {
             overwrite_mode: false,
             viewport_height: 24,
             viewport_width: 80,
+            viewport_max_line_width: 0,
             ai_review: Default::default(),
             diff_display_rows: None,
             diff_text_inset: 0,

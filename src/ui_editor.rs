@@ -2021,6 +2021,7 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
         let editor = &mut app.tabs[app.active_tab].editor;
         editor.viewport_height = code_area.height as usize;
         editor.viewport_width = code_area.width as usize;
+        editor.viewport_max_line_width = max_line_width;
         editor.restore_reopen_wrap_scroll();
         editor.scroll_past_end = app.scroll_past_end;
         editor.clamp_cursor();
