@@ -679,7 +679,7 @@ impl App {
             "theme" => "Select the active color theme for the whole editor.",
             "explorer" => "Show or hide the left sidebar explorer.",
             "sidebar_auto_hide" => {
-                "Automatically hide the sidebar when it is not in use. Move the pointer to its edge or the Activity Bar to reveal it. Keyboard focus and menus keep it open. Off by default."
+                "Move the pointer to the sidebar edge or Activity Bar to reveal it. Moving away hides the sidebar and returns keyboard focus to the editor. Menus and active drags keep it open. Off by default."
             }
             "sidebar_auto_hide_animation" => {
                 "Animate the sidebar as it opens and closes with Auto-hide Sidebar. On by default."

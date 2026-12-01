@@ -31,6 +31,7 @@ pub(crate) struct AutoHide {
     pub edge: Option<Rect>,
     open_area: Option<Rect>,
     revealed: bool,
+    pointer_inside: bool,
     slide: Slide,
 }
 
@@ -43,6 +44,7 @@ impl Default for AutoHide {
             edge: None,
             open_area: None,
             revealed: false,
+            pointer_inside: false,
             slide: Slide::default(),
         }
     }
@@ -127,6 +129,7 @@ impl App {
         if self.sidebar_auto_hide.enabled != enabled {
             self.sidebar_auto_hide.enabled = enabled;
             self.sidebar_auto_hide.revealed = false;
+            self.sidebar_auto_hide.pointer_inside = false;
         }
     }
 
@@ -148,6 +151,9 @@ impl App {
         let visible = !self.zen_mode && self.sidebar_is_visible();
         if self.rendering_background_window {
             return if visible { full_width } else { 0 };
+        }
+        if !visible {
+            self.sidebar_auto_hide.pointer_inside = false;
         }
         self.sidebar_auto_hide.open_area = (full_width > 0 && !area.is_empty()).then(|| {
             Rect::new(
@@ -292,8 +298,8 @@ impl App {
         }
     }
 
-    /// A reveal never changes keyboard focus. Freeze layout during gestures and
-    /// popups, whose hit regions must remain stable until the interaction ends.
+    /// Hover reveals without taking keyboard focus. Leaving a focused sidebar
+    /// returns focus to the editor once gestures and popups release the pointer.
     pub(crate) fn update_sidebar_auto_hide(&mut self, mouse: MouseEvent) -> bool {
         if !self.sidebar_auto_hide.enabled
             || self.detached_window_id().is_some()
@@ -317,19 +323,30 @@ impl App {
         };
         // The leading toggle can sit on the reveal edge while the sidebar is
         // hidden. Keep the button under the pointer until it is clicked.
-        self.sidebar_auto_hide.revealed = if crate::ui_desks::sidebar_toggle_area(self)
-            .is_some_and(|area| area.contains(position))
-        {
-            visible
+        if crate::ui_desks::sidebar_toggle_area(self).is_some_and(|area| area.contains(position)) {
+            self.sidebar_auto_hide.revealed = visible;
         } else {
-            self.sidebar_auto_hide
+            let inside = self
+                .sidebar_auto_hide
                 .edge
                 .is_some_and(|area| area.contains(position))
                 || self
                     .activity_bar_area
                     .is_some_and(|area| area.contains(position))
-                || sidebar.is_some_and(|area| area.contains(position))
-        };
+                || sidebar.is_some_and(|area| area.contains(position));
+            let left_sidebar = self.sidebar_auto_hide.pointer_inside && !inside;
+            self.sidebar_auto_hide.pointer_inside = inside;
+            self.sidebar_auto_hide.revealed = inside;
+            if left_sidebar
+                && self.active_pane == ActivePane::Explorer
+                && !self.docked_terminal_has_focus()
+            {
+                self.active_pane = ActivePane::Editor;
+                if self.sidebar_view == SidebarView::Search {
+                    self.close_global_search();
+                }
+            }
+        }
         let changed = visible != self.sidebar_is_visible();
         if changed {
             self.reset_hover_states();
@@ -350,6 +367,7 @@ impl App {
             || self.explorer_context_active
             || self.sc_context_active
             || self.context_menu_active
+            || crate::ui_logs::dropdown_open(self)
             || self.desks.popup.mode.is_some()
             || self.workspaces.popup.open
             || self.text_input_context_menu.is_some()

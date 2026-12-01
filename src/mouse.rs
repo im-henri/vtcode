@@ -126,13 +126,14 @@ fn handle_mouse_workbench(app: &mut App, mouse: event::MouseEvent) {
     if crate::ui_commit_details::captured_scrollbar_mouse(app, mouse) {
         return;
     }
-    if crate::ui_side_notice::handle_mouse(app, mouse) {
-        return;
-    }
-    if crate::ui_logs::mouse(app, mouse) {
-        return;
-    }
-    if crate::ui_remote_connection::handle_mouse(app, mouse) {
+    if crate::ui_side_notice::handle_mouse(app, mouse)
+        || crate::ui_logs::mouse(app, mouse)
+        || crate::ui_remote_connection::handle_mouse(app, mouse)
+    {
+        if mouse.kind == MouseEventKind::Moved && app.update_sidebar_auto_hide(mouse) {
+            app.mouse_col = mouse.column;
+            app.mouse_row = mouse.row;
+        }
         return;
     }
     if app.custom_exit_remaining > 0 {

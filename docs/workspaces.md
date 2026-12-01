@@ -172,8 +172,9 @@ way, without requiring a language server.
 ## Layout
 
 **View → Auto-hide Sidebar** hides the sidebar until you move the pointer to
-its edge or the vertical Activity Bar in Left mode. It stays open while you use
-sidebar fields or menus.
+its edge or the vertical Activity Bar in Left mode. Moving away after clicking
+the sidebar hides it and returns focus to the editor. Menus and active drags keep
+the sidebar in place.
 This is off by default and can also be changed in **Settings → Workbench → Layout**
 with **Auto-hide Sidebar** (`sidebarAutoHide` in `settings.json`).
 **Auto-hide Sidebar Animation** is on by default and makes the sidebar slide

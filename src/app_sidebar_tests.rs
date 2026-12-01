@@ -293,7 +293,7 @@ fn top_activity_bar_follows_the_auto_hidden_sidebar() {
 }
 
 #[test]
-fn sidebar_search_stays_open_while_typing_and_hides_after_editor_focus_returns() {
+fn keyboard_opened_sidebar_search_stays_focused_until_the_pointer_enters_and_leaves() {
     let mut app = instant_fixture();
     app.set_sidebar_auto_hide(true);
     app.focus_global_search();
@@ -305,9 +305,16 @@ fn sidebar_search_stays_open_while_typing_and_hides_after_editor_focus_returns()
     key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
     assert_eq!(app.global_search_query, "x");
     assert_eq!(app.tabs[0].editor.rope.to_string(), "unchanged document\n");
-    click(&mut app, code.x + 10, code.y + 2);
+    let field = app.text_input_area(TextInputId::GlobalSearch(0)).unwrap();
+    click(&mut app, field.x + 2, field.y);
+    assert_eq!(
+        app.focused_text_input_id(),
+        Some(TextInputId::GlobalSearch(0))
+    );
+    hover(&mut app, code.x + 10, code.y + 2);
     draw(&mut app);
     assert!(app.explorer_area.is_none());
+    assert_eq!(app.active_pane, ActivePane::Editor);
     assert!(app.focused_text_input_id().is_none());
     key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
     assert_eq!(app.global_search_query, "x");
@@ -326,6 +333,51 @@ fn sidebar_search_stays_open_while_typing_and_hides_after_editor_focus_returns()
         app.focused_text_input_id(),
         Some(TextInputId::GlobalSearch(0))
     );
+}
+
+#[test]
+fn clicked_explorer_hides_and_returns_focus_when_the_pointer_leaves() {
+    fn finish_slide(app: &mut App) {
+        draw(app);
+        if let Some(motion) = &mut app.sidebar_auto_hide.slide.motion {
+            motion.elapsed = motion.duration;
+            motion.last_frame = None;
+            draw(app);
+        }
+    }
+
+    for (right, animated) in [(false, true), (true, false)] {
+        let mut app = fixture();
+        app.sidebar_right = right;
+        app.show_open_editors = false;
+        app.set_sidebar_auto_hide(true);
+        app.sidebar_auto_hide.animation_enabled = animated;
+        draw(&mut app);
+        let edge = app.sidebar_auto_hide.edge.unwrap();
+        hover(&mut app, edge.x, edge.y + 2);
+        finish_slide(&mut app);
+        let sidebar = app.explorer_area.unwrap();
+        click(&mut app, sidebar.x + 3, sidebar.y);
+        assert_eq!(app.active_pane, ActivePane::Explorer);
+        hover(&mut app, sidebar.x + 4, sidebar.y);
+        assert!(app.sidebar_is_visible());
+
+        let editor = app.code_area.unwrap();
+        hover(&mut app, editor.x + editor.width / 2, editor.y + 2);
+        assert_eq!(app.active_pane, ActivePane::Editor);
+        assert!(!app.sidebar_is_visible());
+        if animated {
+            draw(&mut app);
+            assert!(app.sidebar_animation_wait(Instant::now()).is_some());
+        }
+        finish_slide(&mut app);
+        assert!(app.explorer_area.is_none());
+        assert!(app.show_explorer);
+        hover(&mut app, edge.x, edge.y + 2);
+        finish_slide(&mut app);
+        assert!(app.explorer_area.is_some());
+        assert_eq!(app.active_pane, ActivePane::Editor);
+    }
 }
 
 #[test]
