@@ -530,8 +530,6 @@ impl App {
             }
             tab.editor.blame.enabled = false;
             tab.editor.blame.selected = None;
-            tab.editor.blame.history_loading = false;
-            tab.editor.blame.history_request = tab.editor.blame.history_request.wrapping_add(1);
         }
         self.source_control_repository_state = if !self.has_open_folder() {
             crate::app::SourceControlRepositoryState::NoFolder
@@ -582,6 +580,7 @@ impl App {
         self.bg_git_diff_running = false;
         self.bg_git_diff_pending = false;
         self.bg_blame_running = false;
+        crate::git_blame::interrupt(self);
         self.bg_git_branch_picker_running = false;
         self.git_compare_generation = self.git_compare_generation.wrapping_add(1);
         self.bg_git_compare_running = false;

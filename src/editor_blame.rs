@@ -65,8 +65,8 @@ pub(crate) struct View {
     pub detail_scroll: u16,
     pub detail_max_scroll: u16,
     pub rows: Vec<Option<WrappedRowInfo>>,
-    pub history_request: u64,
-    pub history_loading: bool,
+    /// Set while this tab waits for a historical file or comparison.
+    pub opening: Option<Box<git_blame::Opening>>,
 }
 
 impl View {
@@ -118,8 +118,16 @@ impl View {
         .any(|area| area.contains(point))
     }
 
+    fn contains_retry(&self, point: Position) -> bool {
+        self.opening
+            .as_ref()
+            .and_then(|opening| opening.retry)
+            .is_some_and(|area| area.contains(point))
+    }
+
     fn contains(&self, point: Position) -> bool {
         self.contains_header(point)
+            || self.contains_retry(point)
             || self.hits.iter().any(|(area, _)| area.contains(point))
             || self.panel.is_some_and(|area| area.contains(point))
     }
@@ -237,10 +245,6 @@ pub(crate) fn toggle(app: &mut App) {
     let editor = app.editor_mut().unwrap();
     editor.blame.enabled = enabled;
     editor.blame.dismiss_details();
-    if editor.blame.history_loading {
-        editor.blame.history_request = editor.blame.history_request.wrapping_add(1);
-        editor.blame.history_loading = false;
-    }
 }
 
 /// Reserve one stable toggle in the existing file breadcrumb, not another row.
@@ -284,6 +288,7 @@ pub(crate) fn header(f: &mut Frame, app: &mut App, mut area: Rect) -> Rect {
     }
     let button = Rect::new(area.right() - 9, area.y, 9, 1);
     let enabled = app.editor().unwrap().blame.enabled;
+    let loading = enabled && history_document(app).is_none();
     let hovered = button.contains((app.mouse_col, app.mouse_row).into());
     let style = crate::ui_widgets::action_button_style(
         &app.colors,
@@ -293,7 +298,9 @@ pub(crate) fn header(f: &mut Frame, app: &mut App, mut area: Rect) -> Rect {
         ready,
     );
     f.render_widget(
-        Paragraph::new(if enabled {
+        Paragraph::new(if loading {
+            " Blame … "
+        } else if enabled {
             " Blame ✓ "
         } else if ready {
             " Blame   "
@@ -460,10 +467,13 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect) {
                     label,
                     rail.width.saturating_sub(2) as usize,
                 );
-                f.render_widget(
-                    Paragraph::new(text).style(style),
-                    Rect::new(rail.x + 1, rail.y, rail.width.saturating_sub(2), 1),
-                );
+                let label = Rect::new(rail.x + 1, rail.y, rail.width.saturating_sub(2), 1);
+                f.render_widget(Paragraph::new(text).style(style), label);
+                // Later refreshes after edits are brief; only the first load
+                // can keep the rail empty for long.
+                if history_document(app).is_none() {
+                    crate::ui_loading::draw_header(f, app, label);
+                }
             }
             continue;
         };
@@ -992,6 +1002,13 @@ pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
     let Some(editor) = app.editor() else {
         return false;
     };
+    if mouse.kind == MouseEventKind::Down(MouseButton::Left) && editor.blame.contains_retry(point) {
+        app.terminal_panel_focused = false;
+        app.search_input_focused = false;
+        app.search_pre_cursor = None;
+        app.active_pane = ActivePane::Editor;
+        return git_blame::retry(app);
+    }
     if mouse.kind == MouseEventKind::Down(MouseButton::Left) && editor.blame.contains_header(point)
     {
         app.terminal_panel_focused = false;
@@ -1239,6 +1256,14 @@ pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
 }
 
 pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> bool {
+    if key.code == KeyCode::Enter
+        && key.modifiers.is_empty()
+        && app.active_pane == ActivePane::Editor
+        && !app.terminal_panel_focused
+        && git_blame::retry(app)
+    {
+        return true;
+    }
     if key.code == KeyCode::Esc
         && app.active_pane == ActivePane::Editor
         && app.editor().is_some_and(|editor| editor.blame.enabled)

@@ -2178,14 +2178,8 @@ impl App {
 
 impl App {
     fn tab_ui_width(tab: &Tab) -> usize {
-        let display_width = if let Some(revision) = tab
-            .editor
-            .blame
-            .revision
-            .as_ref()
-            .filter(|_| tab.kind == TabKind::GitRevision)
-        {
-            revision.tab_title().width()
+        let display_width = if let Some(title) = crate::git_blame::tab_title(tab) {
+            title.width()
         } else if tab.kind == TabKind::CommitDetails {
             "Commit details".width()
         } else if tab.kind == TabKind::MarkdownPreview {

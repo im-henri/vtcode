@@ -1018,13 +1018,18 @@ pub enum BackgroundResult {
     },
     BlameHistory {
         navigation_id: u64,
-        generation: u64,
+        attempt: u64,
         result: Result<crate::git_blame::History, String>,
     },
     BlameSnapshot {
         navigation_id: u64,
-        generation: u64,
+        attempt: u64,
         result: Result<crate::git_blame::Snapshot, String>,
+    },
+    BlameLine {
+        navigation_id: u64,
+        cursor: (usize, usize),
+        line: usize,
     },
 }
 

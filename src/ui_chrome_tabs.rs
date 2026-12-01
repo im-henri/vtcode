@@ -376,14 +376,8 @@ fn tab_display_name_with_duplicates<'a>(
     if tab.kind == crate::app::TabKind::CommitDetails {
         return std::borrow::Cow::Borrowed("Commit details");
     }
-    if let Some(revision) = tab
-        .editor
-        .blame
-        .revision
-        .as_ref()
-        .filter(|_| tab.kind == crate::app::TabKind::GitRevision)
-    {
-        return role_name_with_context(app, tab, revision.tab_title(), duplicates);
+    if let Some(title) = crate::git_blame::tab_title(tab) {
+        return role_name_with_context(app, tab, title, duplicates);
     }
     if let crate::app::TabKind::Chat(key) = tab.kind {
         return std::borrow::Cow::Owned(app.chat.editor_tab_title(key));
@@ -1535,7 +1529,8 @@ pub(crate) fn draw_breadcrumb(f: &mut Frame, app: &mut App, area: Rect) {
             .file_path
             .as_deref()
             .is_some_and(|p| app.has_markdown_preview_for_path(p));
-    let path: String = match editor.file_path.as_ref() {
+    let opening = editor.blame.opening.as_ref().map(|opening| &opening.file);
+    let path: String = match editor.file_path.as_ref().or(opening) {
         Some(p) => {
             let rel = p.strip_prefix(&app.explorer.root).unwrap_or(p);
             rel.to_string_lossy().into_owned()

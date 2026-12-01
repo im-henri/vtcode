@@ -418,6 +418,11 @@ fn pointer(app: &mut App, area: Rect, kind: MouseEventKind) {
     );
 }
 
+fn opened(app: &App) -> bool {
+    app.editor()
+        .is_some_and(|editor| editor.blame.opening.is_none() && !editor.bg_loading)
+}
+
 fn author(document: &git_blame::Document, line: usize) -> Option<&str> {
     match document.lines.get(line)? {
         git_blame::Line::Committed(commit) => Some(&commit.author),
@@ -580,14 +585,14 @@ fn blame_popup_compare_opens_the_previous_revision_without_touching_unsaved_work
         .unwrap()
         .0;
     pointer(&mut app, hit, MouseEventKind::Down(MouseButton::Left));
-    assert!(!app.editor().unwrap().blame.history_loading);
     assert_eq!(app.tabs.len(), 1);
     render(&mut app, &mut terminal);
     let compare = app.editor().unwrap().blame.previous.unwrap();
     pointer(&mut app, compare, MouseEventKind::Down(MouseButton::Left));
-    assert!(app.editor().unwrap().blame.history_loading);
+    assert_eq!(app.tabs.len(), 2, "the click must open a tab at once");
+    assert!(!opened(&app));
     app.wait_for_background(Duration::from_secs(10), |app| {
-        matches!(app.tabs[app.active_tab].kind, TabKind::Diff(_))
+        matches!(app.tabs[app.active_tab].kind, TabKind::Diff(_)) && opened(app)
     });
     assert_eq!(app.tabs.len(), 2);
     assert_eq!(app.compare_base_content.as_deref(), Some(SOURCE));
@@ -636,7 +641,7 @@ fn blame_popup_compare_opens_the_previous_revision_without_touching_unsaved_work
     render(&mut app, &mut terminal);
     git_blame::open_previous(&mut app, line);
     app.wait_for_background(Duration::from_secs(10), |app| {
-        matches!(app.tabs[app.active_tab].kind, TabKind::Diff(_))
+        matches!(app.tabs[app.active_tab].kind, TabKind::Diff(_)) && opened(app)
     });
     assert_eq!(
         app.tabs.len(),
@@ -709,37 +714,241 @@ fn blame_previous_version_follows_a_rename_and_handles_an_initial_commit() {
 }
 
 #[test]
-fn blame_late_history_results_do_not_take_focus_from_another_tab() {
+fn blame_comparison_loads_in_its_own_tab_without_taking_focus() {
     let (_root, path, _) = fixture(SOURCE);
     let mut app = loaded_app(&path, SOURCE);
-    let doc = git_blame::cached(&app, app.editor().unwrap()).unwrap();
-    let git_blame::Line::Committed(info) = &doc.lines[0] else {
-        panic!("missing commit")
-    };
-    let history = git_blame::prepare_history(path, info, 0, 1024 * 1024).unwrap();
-    let nav = app.editor().unwrap().navigation_id;
-    app.editor_mut().unwrap().blame.history_request = 42;
-    app.editor_mut().unwrap().blame.history_loading = true;
-    app.tabs
-        .push(Tab::new_file(Editor::test_with_text("another editor")));
-    app.active_tab = 1;
-    app.background
-        .sender
-        .send(BackgroundResult::BlameHistory {
-            navigation_id: nav,
-            generation: 42,
-            result: Ok(history),
-        })
-        .unwrap();
-    app.poll_background_results();
-    assert_eq!(app.active_tab, 1);
+    app.enable_preview_tabs = false;
+    git_blame::open_previous(&mut app, 0);
+    let loading = app.active_tab;
     assert_eq!(app.tabs.len(), 2);
-    assert!(!app.tabs[0].editor.blame.history_loading);
-    assert_eq!(app.editor().unwrap().rope.to_string(), "another editor");
+    assert!(matches!(app.tabs[loading].kind, TabKind::Diff(_)));
+    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    render(&mut app, &mut terminal);
+    let text = output(&terminal);
+    assert!(
+        text.contains("Comparing example.c with its previous version…")
+            && text.contains("Add array summation")
+            && text.contains("example.c (Diff)"),
+        "{text}"
+    );
+    assert!(app.loading.active(), "the progress bar must be moving");
+
+    // Another comparison owns the active diff state when this one is ready.
+    app.active_tab = 0;
+    app.sync_diff_tab();
+    app.new_snapshot_diff_tab();
+    let other = app.active_tab;
+    let nav = app.editor().unwrap().navigation_id;
+    app.compare_base_content = Some("other base".into());
+    app.wait_for_background(Duration::from_secs(10), |app| {
+        app.tabs
+            .iter()
+            .all(|tab| tab.editor.blame.opening.is_none())
+    });
+    assert_eq!(app.active_tab, other);
+    assert_eq!(app.editor().unwrap().navigation_id, nav);
+    assert_eq!(app.compare_base_content.as_deref(), Some("other base"));
+
+    let ready = app
+        .tabs
+        .iter()
+        .position(|tab| app.diff_tabs.blame_files_for_tab(tab).is_some())
+        .unwrap();
+    app.active_tab = ready;
+    app.sync_diff_tab();
+    assert_eq!(app.editor().unwrap().rope.to_string(), SOURCE);
+    assert_eq!(app.compare_base_content.as_deref(), Some(""));
+    assert!(app.should_render_diff_for_active_editor());
+    assert!(app.pending_git_compare_path.is_none());
 }
 
 #[test]
-fn blame_dates_use_the_commit_timezone_and_cancelled_navigation_stays_cancelled() {
+fn blame_open_file_answers_the_click_and_retries_in_its_tab() {
+    let (root, path, _) = fixture(SOURCE);
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let latest = SOURCE.replace("return sum;", "return sum + 1;");
+    let second = commit(&repo, &latest, "Jamie Lee", "Correct the summation result");
+    let mut app = loaded_app(&path, &latest);
+    app.editor_mut().unwrap().blame.enabled = true;
+    app.editor_mut().unwrap().blame.selected = Some(7);
+    let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
+    render(&mut app, &mut terminal);
+    let open = app.editor().unwrap().blame.open_file.unwrap();
+    pointer(&mut app, open, MouseEventKind::Down(MouseButton::Left));
+
+    // Nothing has been read yet, but the tab is there and explains itself.
+    assert_eq!((app.tabs.len(), app.active_tab), (2, 1));
+    let nav = app.editor().unwrap().navigation_id;
+    let short = &second.to_string()[..7];
+    for width in [110, 60, 24, 3, 1] {
+        for height in [28, 8, 5, 4, 3] {
+            terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            render(&mut app, &mut terminal);
+            if width == 110 {
+                let text = output(&terminal);
+                assert!(text.contains("Opening example.c…"), "{height}: {text}");
+                assert!(text.contains(&format!("example.c @ {short}")), "{text}");
+                assert!(!text.contains("Blame"), "{text}");
+            }
+        }
+    }
+    terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
+    render(&mut app, &mut terminal);
+    capture(&terminal, "opening-file");
+    let text = output(&terminal);
+    assert!(text.contains(&format!("{short} · ")) && text.contains("Correct the summation result"));
+    assert!(text.contains("You can switch tabs while this loads."));
+    assert_eq!(
+        crate::ui_loading::editor_label(&app, app.editor().unwrap()),
+        Some("Opening file…")
+    );
+
+    // Loading the working file never fills the revision's tab.
+    app.background
+        .sender
+        .send(BackgroundResult::FileLoaded {
+            workspace_generation: 0,
+            path: path.clone(),
+            rope: Rope::from_str("unrelated"),
+            encoding: "UTF-8",
+            file_size: 9,
+            last_disk_modified: None,
+            session_restores: Vec::new(),
+            skip_open_prompt: true,
+        })
+        .unwrap();
+    // Asking for it again returns to the same tab.
+    app.active_tab = 0;
+    git_blame::open_line_file(&mut app, 7);
+    assert_eq!((app.tabs.len(), app.active_tab), (2, 1));
+
+    let error = "The disk stopped responding.\n".repeat(3);
+    assert!(git_blame::finish_snapshot(&mut app, nav, 0, Err(error)));
+    for (width, height) in [(110, 28), (30, 12), (16, 6), (16, 4), (9, 4), (1, 3)] {
+        terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        render(&mut app, &mut terminal);
+        let retry = app.editor().unwrap().blame.opening.as_ref().unwrap().retry;
+        let bounds = terminal.backend().buffer().area;
+        if height > 3 {
+            let retry = retry.unwrap();
+            assert_eq!(retry.intersection(bounds), retry, "{width}x{height}");
+            assert!(retry.y > 2, "the title must stay visible");
+        }
+    }
+    terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
+    render(&mut app, &mut terminal);
+    capture(&terminal, "opening-failed");
+    let text = output(&terminal);
+    assert!(text.contains("Could not open example.c"), "{text}");
+    assert!(text.contains("The disk stopped responding."), "{text}");
+    assert_eq!(
+        crate::ui_loading::editor_label(&app, app.editor().unwrap()),
+        None
+    );
+
+    let retry = app
+        .editor()
+        .unwrap()
+        .blame
+        .opening
+        .as_ref()
+        .unwrap()
+        .retry
+        .unwrap();
+    pointer(&mut app, retry, MouseEventKind::Moved);
+    assert!(hovered(&app, retry.x, retry.y));
+    pointer(&mut app, retry, MouseEventKind::Down(MouseButton::Left));
+    assert!(app.editor().unwrap().bg_loading);
+    assert!(
+        !git_blame::finish_snapshot(&mut app, nav, 0, Err("An old attempt".into())),
+        "a result of the failed attempt must not end the new one"
+    );
+
+    // Turning Source Control off cancels readers; Enter starts over once it
+    // is back on.
+    app.cancel_source_control_reads();
+    assert!(!app.editor().unwrap().bg_loading);
+    render(&mut app, &mut terminal);
+    assert!(output(&terminal).contains("interrupted"));
+    assert!(handle_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+    ));
+    app.active_pane = ActivePane::Chat;
+    app.wait_for_background(Duration::from_secs(10), |app| opened(app));
+    assert_eq!(app.active_pane, ActivePane::Chat);
+    assert_eq!((app.tabs.len(), app.active_tab), (2, 1));
+    let editor = app.editor().unwrap();
+    assert_eq!(editor.navigation_id, nav);
+    assert_eq!(editor.rope.to_string(), latest);
+    assert_eq!(editor.cursor_line, 7);
+    assert!(editor.read_only && editor.blame.enabled);
+    assert_eq!(
+        editor.blame.revision.as_ref().unwrap().hash,
+        second.to_string()
+    );
+    assert!(git_blame::cached(&app, editor).is_some());
+    render(&mut app, &mut terminal);
+    assert!(output(&terminal).contains("return sum + 1;"));
+    app.active_pane = ActivePane::Editor;
+    assert!(!handle_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+    ));
+
+    // An open revision is shown immediately, without reading Git again.
+    app.active_tab = 0;
+    git_blame::open_line_file(&mut app, 2);
+    assert_eq!((app.tabs.len(), app.active_tab), (3, 1));
+    assert!(!opened(&app), "line 2 belongs to another commit");
+    app.active_tab = 0;
+    git_blame::open_line_file(&mut app, 7);
+    assert_eq!(app.editor().unwrap().navigation_id, nav);
+    assert!(opened(&app));
+}
+
+#[test]
+fn blame_loading_tabs_can_be_closed_copied_or_left_in_another_pane() {
+    let (_root, path, _) = fixture(SOURCE);
+    let mut app = loaded_app(&path, SOURCE);
+    git_blame::open_line_file(&mut app, 0);
+    let copy = app.clone_desk_tab(&app.tabs[1]);
+    assert!(!copy.editor.bg_loading, "nothing is loading the copy");
+    let index = app.active_tab;
+    app.force_close_tab(index);
+    app.wait_for_background(Duration::from_secs(10), |app| {
+        !app.background.has_active_jobs() && !app.background.has_pending_results()
+    });
+    assert_eq!(app.tabs.len(), 1, "a closed tab must not come back");
+
+    app.tabs.push(copy);
+    app.active_tab = 1;
+    assert!(git_blame::retry(&mut app));
+    app.create_split_group_at(1, TabDropZone::Right);
+    let nav = app.editor().unwrap().navigation_id;
+    app.switch_group(0);
+    let focused = app.editor().unwrap().navigation_id;
+    assert_ne!(focused, nav);
+    let mut terminal = Terminal::new(TestBackend::new(160, 30)).unwrap();
+    terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    assert!(
+        output(&terminal).contains("Opening example.c…"),
+        "{}",
+        output(&terminal)
+    );
+    app.wait_for_background(Duration::from_secs(10), |app| {
+        app.groups
+            .iter()
+            .flat_map(|group| &group.tabs)
+            .any(|tab| tab.editor.navigation_id == nav && tab.editor.blame.revision.is_some())
+    });
+    assert_eq!(app.editor().unwrap().navigation_id, focused);
+    terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    assert!(!output(&terminal).contains("Opening example.c…"));
+}
+
+#[test]
+fn blame_dates_use_the_commit_timezone() {
     let (root, path, _) = fixture(SOURCE);
     let repository = git2::Repository::open(root.path()).unwrap();
     let tree = repository.head().unwrap().peel_to_tree().unwrap();
@@ -756,29 +965,13 @@ fn blame_dates_use_the_commit_timezone_and_cancelled_navigation_stays_cancelled(
         )
         .unwrap();
     repository.set_head_detached(id).unwrap();
-    let mut app = loaded_app(&path, SOURCE);
+    let app = loaded_app(&path, SOURCE);
     let doc = git_blame::cached(&app, app.editor().unwrap()).unwrap();
     let git_blame::Line::Committed(info) = &doc.lines[0] else {
         panic!("missing commit")
     };
     assert_eq!(info.date, "1969-12-31");
     assert_eq!(info.committed_at, "1969-12-31 23:00:00 -01:00");
-    let history = git_blame::prepare_history(path, info, 0, 1024 * 1024).unwrap();
-    let nav = app.editor().unwrap().navigation_id;
-    app.editor_mut().unwrap().blame.history_request = 7;
-    app.editor_mut().unwrap().blame.history_loading = true;
-    toggle(&mut app);
-    app.background
-        .sender
-        .send(BackgroundResult::BlameHistory {
-            navigation_id: nav,
-            generation: 7,
-            result: Ok(history),
-        })
-        .unwrap();
-    app.poll_background_results();
-    assert_eq!(app.tabs.len(), 1);
-    assert!(!app.editor().unwrap().blame.history_loading);
 }
 
 #[test]
@@ -1841,7 +2034,7 @@ fn current_revision_file_action(remote_mode: bool) {
     let open = app.editor().unwrap().blame.open_file.unwrap();
     pointer(&mut app, open, MouseEventKind::Down(MouseButton::Left));
     app.wait_for_background(Duration::from_secs(10), |app| {
-        app.tabs[app.active_tab].kind == TabKind::GitRevision
+        app.tabs[app.active_tab].kind == TabKind::GitRevision && opened(app)
     });
     let current_tab = app.active_tab;
     assert_eq!(
@@ -1891,14 +2084,12 @@ fn current_revision_file_action(remote_mode: bool) {
             buffer[(copy.x, copy.y)].fg,
             "current file must use disabled styling"
         );
-        let request = app.editor().unwrap().blame.history_request;
         let cursor = app.editor().unwrap().cursor_line;
         pointer(&mut app, label, MouseEventKind::Down(MouseButton::Left));
         git_blame::open_line_file(&mut app, 7);
         assert_eq!(app.active_tab, current_tab);
         assert_eq!(app.tabs.len(), 2);
-        assert_eq!(app.editor().unwrap().blame.history_request, request);
-        assert!(!app.editor().unwrap().blame.history_loading);
+        assert!(opened(&app));
         assert_eq!(app.editor().unwrap().cursor_line, cursor);
         assert_eq!(app.editor().unwrap().blame.selected, Some(7));
     }
@@ -1908,7 +2099,9 @@ fn current_revision_file_action(remote_mode: bool) {
     render(&mut app, &mut terminal);
     let open = app.editor().unwrap().blame.open_file.unwrap();
     pointer(&mut app, open, MouseEventKind::Down(MouseButton::Left));
-    app.wait_for_background(Duration::from_secs(10), |app| app.active_tab != current_tab);
+    app.wait_for_background(Duration::from_secs(10), |app| {
+        opened(app) && app.active_tab != current_tab
+    });
     assert_eq!(
         app.editor().unwrap().blame.revision.as_ref().unwrap().hash,
         first.to_string()
@@ -2196,7 +2389,7 @@ fn revision_header_actions(remote_mode: bool) {
     let open = app.editor().unwrap().blame.open_file.unwrap();
     pointer(&mut app, open, MouseEventKind::Down(MouseButton::Left));
     app.wait_for_background(Duration::from_secs(10), |app| {
-        app.tabs[app.active_tab].kind == TabKind::GitRevision
+        app.tabs[app.active_tab].kind == TabKind::GitRevision && opened(app)
     });
     let revision_tab = app.active_tab;
     let revision = app.editor().unwrap().blame.revision.clone().unwrap();
@@ -2259,12 +2452,10 @@ fn revision_header_actions(remote_mode: bool) {
     }
     assert!(app.editor().unwrap().blame.previous_revision.is_none());
     render(&mut app, &mut terminal);
-    let request = app.editor().unwrap().blame.history_request;
     let previous = app.editor().unwrap().blame.revision_previous.unwrap();
     let tabs = app.tabs.len();
     pointer(&mut app, previous, MouseEventKind::Down(MouseButton::Left));
-    assert_eq!(app.editor().unwrap().blame.history_request, request);
-    assert!(!app.editor().unwrap().blame.history_loading);
+    assert!(opened(&app));
     assert_eq!(app.tabs.len(), tabs);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), latest);
     assert_eq!(repo.head().unwrap().target(), Some(third));
@@ -2315,7 +2506,7 @@ fn blame_files_walk_multiple_revisions_and_return_to_unsaved_work() {
     let open = app.editor().unwrap().blame.open_file.unwrap();
     pointer(&mut app, open, MouseEventKind::Down(MouseButton::Left));
     app.wait_for_background(Duration::from_secs(10), |app| {
-        app.tabs[app.active_tab].kind == TabKind::GitRevision
+        app.tabs[app.active_tab].kind == TabKind::GitRevision && opened(app)
     });
     assert_eq!(app.editor().unwrap().rope.to_string(), third_text);
     assert_eq!(app.editor().unwrap().cursor_line, 7);
@@ -2349,7 +2540,7 @@ fn blame_files_walk_multiple_revisions_and_return_to_unsaved_work() {
     let count = app.tabs.len();
     pointer(&mut app, previous, MouseEventKind::Down(MouseButton::Left));
     assert_eq!(app.tabs.len(), count);
-    assert!(!app.editor().unwrap().blame.history_loading);
+    assert!(opened(&app));
     app.execute_palette_command("read_only");
     app.execute_palette_command("read_only");
     assert!(app.editor().unwrap().read_only);
@@ -2406,7 +2597,7 @@ fn blame_comparison_opens_either_file_and_reuses_revision_tabs() {
     let after_button = app.editor().unwrap().blame.diff_committed.unwrap();
     pointer(&mut app, before, MouseEventKind::Down(MouseButton::Left));
     app.wait_for_background(Duration::from_secs(10), |app| {
-        app.tabs[app.active_tab].kind == TabKind::GitRevision
+        app.tabs[app.active_tab].kind == TabKind::GitRevision && opened(app)
     });
     assert_eq!(app.editor().unwrap().rope.to_string(), SOURCE);
     assert_eq!(
@@ -2422,7 +2613,7 @@ fn blame_comparison_opens_either_file_and_reuses_revision_tabs() {
         MouseEventKind::Down(MouseButton::Left),
     );
     app.wait_for_background(Duration::from_secs(10), |app| {
-        app.tabs[app.active_tab].kind == TabKind::GitRevision
+        app.tabs[app.active_tab].kind == TabKind::GitRevision && opened(app)
     });
     assert_eq!(app.editor().unwrap().rope.to_string(), after);
     assert_eq!(
@@ -2439,7 +2630,7 @@ fn blame_comparison_opens_either_file_and_reuses_revision_tabs() {
         MouseEventKind::Down(MouseButton::Left),
     );
     app.wait_for_background(Duration::from_secs(10), |app| {
-        app.tabs[app.active_tab].kind == TabKind::GitRevision
+        app.tabs[app.active_tab].kind == TabKind::GitRevision && opened(app)
     });
     assert_eq!(app.tabs.len(), count);
 }
@@ -2487,34 +2678,6 @@ fn blame_historical_blame_survives_head_changes_and_disk_reloads() {
     ));
     assert_eq!(app.editor().unwrap().rope.to_string(), SOURCE);
     assert_eq!(std::fs::read_to_string(path).unwrap(), replacement);
-}
-
-#[test]
-fn blame_late_snapshot_results_and_cancelled_requests_do_not_navigate() {
-    let (_root, path, _) = fixture(SOURCE);
-    let mut app = loaded_app(&path, SOURCE);
-    let doc = git_blame::cached(&app, app.editor().unwrap()).unwrap();
-    let git_blame::Line::Committed(info) = &doc.lines[0] else {
-        panic!("missing commit");
-    };
-    let revision = git_blame::prepare_history(path, info, 0, 1024 * 1024)
-        .unwrap()
-        .revision;
-    let nav = app.editor().unwrap().navigation_id;
-    app.editor_mut().unwrap().blame.history_request = 42;
-    app.editor_mut().unwrap().blame.history_loading = true;
-    app.active_pane = ActivePane::Chat;
-    let snapshot = git_blame::prepare_snapshot(revision.clone(), 0, 1024 * 1024).unwrap();
-    assert!(!git_blame::finish_snapshot(&mut app, nav, 42, Ok(snapshot)));
-    assert_eq!(app.tabs.len(), 1);
-    assert!(!app.editor().unwrap().blame.history_loading);
-    app.active_pane = ActivePane::Editor;
-    app.editor_mut().unwrap().blame.history_request = 43;
-    app.editor_mut().unwrap().blame.history_loading = true;
-    toggle(&mut app);
-    let snapshot = git_blame::prepare_snapshot(revision, 0, 1024 * 1024).unwrap();
-    assert!(!git_blame::finish_snapshot(&mut app, nav, 43, Ok(snapshot)));
-    assert_eq!(app.tabs.len(), 1);
 }
 
 #[test]
@@ -2611,7 +2774,7 @@ fn blame_navigation_keeps_unicode_separators_within_a_git_line() {
     let mut app = loaded_app(&path, &latest);
     git_blame::open_line_file(&mut app, 2);
     app.wait_for_background(Duration::from_secs(10), |app| {
-        app.tabs[app.active_tab].kind == TabKind::GitRevision
+        app.tabs[app.active_tab].kind == TabKind::GitRevision && opened(app)
     });
     assert_eq!(app.editor().unwrap().cursor_line, 1);
     assert_eq!(
@@ -2621,7 +2784,7 @@ fn blame_navigation_keeps_unicode_separators_within_a_git_line() {
     app.active_tab = 0;
     git_blame::open_previous(&mut app, 2);
     app.wait_for_background(Duration::from_secs(10), |app| {
-        matches!(app.tabs[app.active_tab].kind, TabKind::Diff(_))
+        matches!(app.tabs[app.active_tab].kind, TabKind::Diff(_)) && opened(app)
     });
     assert_eq!(app.editor().unwrap().cursor_line, 1);
 }

@@ -104,10 +104,9 @@ fn draw_inactive_pane_chrome(
     // begin directly beneath their tab, like VS Code.
     if show_breadcrumb {
         let breadcrumb_area = layout[1];
-        let file_path = app.groups[group_idx].tabs[split_idx]
-            .editor
-            .file_path
-            .as_deref();
+        let editor = &app.groups[group_idx].tabs[split_idx].editor;
+        let opening = editor.blame.opening.as_ref().map(|opening| &opening.file);
+        let file_path = editor.file_path.as_ref().or(opening);
         let bg = app.colors.ui.bg_breadcrumb;
         let fg = app
             .colors

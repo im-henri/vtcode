@@ -190,6 +190,14 @@ pub(crate) fn editor_label(app: &App, editor: &Editor) -> Option<&'static str> {
             .is_some_and(|active| active.navigation_id == editor.navigation_id)
     {
         Some("Loading diff…")
+    } else if editor.bg_loading
+        && editor
+            .blame
+            .opening
+            .as_ref()
+            .is_some_and(|opening| opening.comparison())
+    {
+        Some("Loading diff…")
     } else if editor.bg_loading {
         Some("Opening file…")
     } else if app.paste_pending_for(editor.navigation_id) {
@@ -209,8 +217,9 @@ pub(crate) fn editor_label(app: &App, editor: &Editor) -> Option<&'static str> {
     }
 }
 
-/// Keep an unfinished comparison distinct from a file with no changes.
-pub(crate) fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
+/// Blank the editor and drop the previous tab's pointer targets, before
+/// drawing a notice in place of text that is not there yet.
+pub(crate) fn clear_editor(f: &mut Frame, app: &mut App, area: Rect) {
     if !app.rendering_inactive_editor {
         app.editor_area = Some(area);
     }
@@ -227,14 +236,19 @@ pub(crate) fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
     if let Some(editor) = app.editor_mut() {
         editor.fold_buttons.clear();
     }
+    f.render_widget(
+        Block::default().style(Style::default().bg(app.colors.bg_editor)),
+        area.intersection(f.area()),
+    );
+}
+
+/// Keep an unfinished comparison distinct from a file with no changes.
+pub(crate) fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
+    clear_editor(f, app, area);
     let area = area.intersection(f.area());
     if area.is_empty() {
         return;
     }
-    f.render_widget(
-        Block::default().style(Style::default().bg(app.colors.bg_editor)),
-        area,
-    );
     let width = area.width.min(24);
     let notice = Rect::new(
         area.x + (area.width - width) / 2,

@@ -1863,71 +1863,63 @@ impl App {
             })
     }
 
-    /// Compare a blamed commit with its parent without changing the working file.
-    pub(crate) fn open_blame_history(&mut self, history: crate::git_blame::History) {
-        self.push_nav_history();
-        if let Some(index) = self.tabs.iter().position(|tab| match tab.kind {
-            TabKind::Diff(id) => {
-                self.diff_tabs
-                    .blame_revisions
-                    .get(&id)
-                    .is_some_and(|(_, revision)| {
-                        revision.path == history.revision.path
-                            && revision.workdir == history.revision.workdir
-                            && revision.hash == history.hash
-                    })
-            }
-            _ => false,
-        }) {
-            self.active_tab = index;
-            self.sync_diff_tab();
-            if let Some(editor) = self.editor_mut() {
-                editor.set_cursor(history.line, 0);
-            }
-            self.reveal_opened_diff_tab();
-            return;
-        }
-        self.suspend_diff_tab();
-        let mut editor = self.new_editor();
-        editor.language_override = self.language_override_for_path(&history.file_path);
-        editor.file_path = Some(history.file_path.clone());
-        editor.file_size = history.contents.len_bytes() as u64;
-        editor.rope = history.contents;
-        editor.saved_rope = Some(editor.rope.clone());
-        editor.read_only = true;
-        editor.modified = false;
-        editor.syntax_dirty_from = Some(0);
-        editor.syntax_dirty_through = Some(editor.rope.len_lines());
-        editor.set_cursor(history.line, 0);
+    /// Open the tab of a blame comparison that is still being read. Its view is
+    /// empty but complete, so focusing the tab never starts a comparison with
+    /// the working tree.
+    pub(crate) fn open_loading_comparison(&mut self, editor: crate::editor::Editor) {
         self.diff_tabs.next_id += 1;
         let id = self.diff_tabs.next_id;
+        let view = DiffViewState::take(self);
+        self.cache_diff_view(id, view);
         let mut tab = Tab::new_file(editor);
         tab.kind = TabKind::Diff(id);
         self.open_previewable_tab(tab, self.enable_preview_tabs);
-        self.clear_diff_state();
-        self.diff_tabs.owner = Some(id);
+        self.sync_diff_tab();
+    }
+
+    /// Compare a blamed commit with its parent without changing the working
+    /// file. The tab may be in the background: only its own view changes.
+    pub(crate) fn install_blame_comparison(
+        &mut self,
+        id: u64,
+        target_version: u64,
+        name: &str,
+        history: crate::git_blame::History,
+    ) {
+        let view = DiffViewState {
+            mode: self.preferred_diff_mode,
+            base_path: None,
+            base: Some(history.diff.base_content),
+            base_rope: None,
+            lines: history.diff.diff_lines,
+            cache: Arc::new(history.diff.render_cache),
+            target_version: Some(target_version),
+            base_revision: Some(DiffBaseRevision::Snapshot),
+            label: Some(format!(
+                "{name} ({} · {})",
+                history.hash.chars().take(7).collect::<String>(),
+                history.summary
+            )),
+            labels: Some(DiffLabels::new(history.before_label, history.after_label)),
+            target: Some(history.file_path),
+            left_scroll: 0,
+            split_area: None,
+            left_code_area: None,
+            inline_scroll: Default::default(),
+            selection: Default::default(),
+            scope_source: Default::default(),
+            split_ratio: self.diff_split_ratio,
+            pending: false,
+        };
         self.diff_tabs
             .blame_revisions
             .insert(id, (history.previous_revision, history.revision));
-        self.compare_base_content = Some(history.diff.base_content);
-        self.diff_labels = Some(DiffLabels::new(history.before_label, history.after_label));
-        self.diff_target_path = Some(history.file_path.clone());
-        self.diff_tab_label = Some(format!(
-            "{} ({} · {})",
-            self.tabs[self.active_tab].editor.file_display_name(),
-            history.hash.chars().take(7).collect::<String>(),
-            history.summary
-        ));
-        self.diff_mode = self.preferred_diff_mode;
-        self.apply_prepared_compare_diff(
-            history.diff.diff_lines,
-            history.diff.render_cache,
-            history.diff.target_line_markers,
-        );
-        self.active_pane = ActivePane::Editor;
-        self.terminal_panel_focused = false;
-        self.touch_tab_mru(self.active_tab);
-        self.reveal_opened_diff_tab();
+        if self.diff_tabs.owner == Some(id) {
+            self.clear_diff_state();
+            view.install(self);
+        } else {
+            self.cache_diff_view(id, view);
+        }
     }
 
     /// An immutable agent-provided snapshot uses the native diff renderer but

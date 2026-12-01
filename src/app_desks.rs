@@ -970,6 +970,15 @@ impl App {
     pub(crate) fn clone_desk_tab(&self, tab: &Tab) -> Tab {
         let source = &tab.editor;
         let mut editor = self.new_editor();
+        if let Some(opening) = &source.blame.opening {
+            return Tab {
+                preview: false,
+                pinned: tab.pinned,
+                text_color: tab.text_color,
+                kind: tab.kind,
+                ..Tab::new_file(opening.copy(editor))
+            };
+        }
         editor.copy_document_from(source);
         editor.cursor_line = source.cursor_line;
         editor.cursor_col = source.cursor_col;

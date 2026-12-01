@@ -2260,6 +2260,7 @@ impl App {
                     | crate::background::BackgroundResult::BlameCache { .. }
                     | crate::background::BackgroundResult::BlameHistory { .. }
                     | crate::background::BackgroundResult::BlameSnapshot { .. }
+                    | crate::background::BackgroundResult::BlameLine { .. }
                     | crate::background::BackgroundResult::RemoteTransferProgress { .. }
             );
             has_visual_changes |= redraws_by_default;
@@ -4918,19 +4919,27 @@ impl App {
                 }
                 crate::background::BackgroundResult::BlameHistory {
                     navigation_id,
-                    generation,
+                    attempt,
                     result,
                 } => {
                     has_visual_changes |=
-                        crate::git_blame::finish_history(self, navigation_id, generation, result);
+                        crate::git_blame::finish_history(self, navigation_id, attempt, result);
                 }
                 crate::background::BackgroundResult::BlameSnapshot {
                     navigation_id,
-                    generation,
+                    attempt,
                     result,
                 } => {
                     has_visual_changes |=
-                        crate::git_blame::finish_snapshot(self, navigation_id, generation, result);
+                        crate::git_blame::finish_snapshot(self, navigation_id, attempt, result);
+                }
+                crate::background::BackgroundResult::BlameLine {
+                    navigation_id,
+                    cursor,
+                    line,
+                } => {
+                    has_visual_changes |=
+                        crate::git_blame::finish_line(self, navigation_id, cursor, line);
                 }
                 crate::background::BackgroundResult::BlameCache {
                     navigation_id,

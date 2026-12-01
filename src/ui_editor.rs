@@ -1606,6 +1606,9 @@ pub(crate) fn draw_editor(f: &mut Frame, app: &mut App, area: Rect) {
         crate::ui_loading::draw_diff(f, app, area);
         return;
     }
+    if crate::git_blame::draw_opening(f, app, area) {
+        return;
+    }
     crate::editor_blame::draw(f, app, area);
 }
 
