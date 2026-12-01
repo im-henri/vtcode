@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -15,6 +16,7 @@ pub(crate) enum Focus {
     Regex,
     Collapse,
     Workspace,
+    Search,
     Close,
 }
 
@@ -25,7 +27,7 @@ pub(crate) struct State {
     pub path: String,
     pub path_cursor: usize,
     pub path_anchor: Option<usize>,
-    pub path_dirty: bool,
+    pub pending_scope: Option<(Instant, Option<PathBuf>)>,
     pub path_error: Option<String>,
     pub cursor: usize,
     pub anchor: Option<usize>,
@@ -34,6 +36,7 @@ pub(crate) struct State {
     pub fuzzy: bool,
     pub regex: bool,
     pub loading: bool,
+    pub stopped: bool,
     pub select_first: bool,
     pub results: Matches,
     pub collapsed: FxHashSet<PathBuf>,
@@ -50,7 +53,7 @@ impl Default for State {
             path: String::new(),
             path_cursor: 0,
             path_anchor: None,
-            path_dirty: false,
+            pending_scope: None,
             path_error: None,
             cursor: 0,
             anchor: None,
@@ -59,6 +62,7 @@ impl Default for State {
             fuzzy: true,
             regex: false,
             loading: false,
+            stopped: false,
             select_first: false,
             results: Matches::default(),
             collapsed: FxHashSet::default(),
@@ -93,8 +97,16 @@ pub(crate) struct Query {
 }
 
 impl State {
+    pub fn searching(&self) -> bool {
+        self.loading || self.pending_scope.is_some()
+    }
+
+    pub fn can_search(&self) -> bool {
+        self.open && !self.query.is_empty() && !self.stopped
+    }
+
     pub fn request(&self) -> Option<Query> {
-        (self.open && !self.query.is_empty()).then(|| Query {
+        self.can_search().then(|| Query {
             text: self.query.clone(),
             directory: self.directory.clone(),
             filter: self.filter,

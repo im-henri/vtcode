@@ -770,6 +770,11 @@ impl FileExplorer {
         &mut self,
         mut snapshot: ExplorerRefresh,
     ) -> ExplorerRefresh {
+        // A stopped filtered search still displays its last result tree.
+        // Ordinary refreshes must not replace it with an unfiltered tree.
+        if self.find.stopped && self.find.filtering() {
+            return snapshot;
+        }
         let selected_path = self
             .entries
             .get(self.selected)
@@ -780,7 +785,11 @@ impl FileExplorer {
             .filter(|_| self.scroll_offset > 0)
             .map(|entry| entry.path.clone());
         std::mem::swap(&mut self.canonical_root, &mut snapshot.canonical_root);
-        std::mem::swap(&mut self.find.results, &mut snapshot.matches);
+        if !self.find.stopped {
+            std::mem::swap(&mut self.find.results, &mut snapshot.matches);
+        } else if !self.find.results.rows.is_empty() {
+            snapshot.widths = width::measure_rows(&snapshot.entries, &self.find.results, true);
+        }
         std::mem::swap(&mut self.entries, &mut snapshot.entries);
         std::mem::swap(&mut self.indices, &mut snapshot.indices);
         self.find.loading = false;
@@ -849,6 +858,22 @@ impl FileExplorer {
         true
     }
 
+    pub(crate) fn find_result_folders(&self) -> impl Iterator<Item = &FileEntry> {
+        self.entries.iter().filter(|entry| {
+            entry.is_dir
+                && self
+                    .find
+                    .results
+                    .rows
+                    .get(&entry.path)
+                    .is_some_and(|row| row.descendants > 0)
+        })
+    }
+
+    pub(crate) fn find_results_expanded(&self) -> bool {
+        self.find.filtering() && self.entries.iter().any(|entry| entry.depth > 0)
+    }
+
     fn find_visible_selection(&self, path: &Path) -> Option<usize> {
         if self.find.filtering() {
             // Collapse All can hide the selection. Select its visible ancestor
@@ -882,7 +907,7 @@ impl FileExplorer {
         self.rebuild_parent_indices();
         self.find.results = Default::default();
         self.find.collapsed.clear();
-        self.find.loading = self.find.request().is_some();
+        self.find.loading = self.find.can_search();
         self.find.select_first = self.find.loading;
     }
 

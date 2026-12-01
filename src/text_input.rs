@@ -1395,10 +1395,7 @@ impl App {
             }
             TextInputId::QuickOpen => self.update_quick_open(),
             TextInputId::ExplorerFind => self.update_explorer_find(),
-            TextInputId::ExplorerFindPath => {
-                self.explorer.find.path_dirty = true;
-                self.explorer.find.path_error = None;
-            }
+            TextInputId::ExplorerFindPath => self.schedule_explorer_find_path(),
             TextInputId::GitBranch => {
                 self.git_branch_dialog.field_changed();
                 self.git_branch_picker_selected = 0;

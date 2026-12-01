@@ -4226,6 +4226,9 @@ fn next_event_wait_with_output(
     if let Some(wait) = app.global_search_debounce_wait(std::time::Instant::now()) {
         include(wait);
     }
+    if let Some(wait) = app.explorer_find_path_wait(std::time::Instant::now()) {
+        include(wait);
+    }
     if let Some(wait) = app.language_detection_wait(std::time::Instant::now()) {
         include(wait);
     }
@@ -5035,6 +5038,9 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
             needs_redraw = true;
         }
         if app.poll_pending_global_search(std::time::Instant::now()) {
+            needs_redraw = true;
+        }
+        if app.poll_pending_explorer_find_path(std::time::Instant::now()) {
             needs_redraw = true;
         }
         if app.poll_git_watcher_refresh(std::time::Instant::now()) {

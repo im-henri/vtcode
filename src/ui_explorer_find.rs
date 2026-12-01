@@ -30,6 +30,7 @@ pub(crate) struct Layout {
     pub fuzzy: Rect,
     pub regex: Rect,
     pub collapse: Rect,
+    pub search: Rect,
     pub close: Rect,
     pub status: Rect,
     pub error: Rect,
@@ -40,8 +41,15 @@ pub(crate) fn layout(app: &App, area: Rect) -> Layout {
     let inner = Block::bordered().inner(panel);
     let top = Rect::new(inner.x, panel.y, inner.width, panel.height.min(1));
     let close_width = top.width.min(if top.width >= 27 { 12 } else { 3 });
-    let title = Rect::new(top.x, top.y, top.width - close_width, top.height);
-    let close = Rect::new(title.right(), top.y, close_width, top.height);
+    let search_width = (top.width - close_width).min(if top.width >= 18 { 3 } else { 2 });
+    let title = Rect::new(
+        top.x,
+        top.y,
+        top.width - close_width - search_width,
+        top.height,
+    );
+    let search = Rect::new(title.right(), top.y, search_width, top.height);
+    let close = Rect::new(search.right(), top.y, close_width, top.height);
     let row = |index: u16| {
         Rect::new(
             inner.x,
@@ -136,6 +144,7 @@ pub(crate) fn layout(app: &App, area: Rect) -> Layout {
         fuzzy,
         regex,
         collapse,
+        search,
         close,
         status,
         error,
@@ -176,6 +185,11 @@ impl App {
     }
 
     pub(crate) fn update_explorer_find(&mut self) {
+        let find = &mut self.explorer.find;
+        if let Some((_, directory)) = find.pending_scope.take() {
+            find.directory = directory;
+        }
+        find.stopped = false;
         self.explorer.prepare_find();
         self.explorer_multi_selected.clear();
         self.explorer_selection_anchor = None;
@@ -187,6 +201,23 @@ impl App {
             self.set_explorer_single_selection(self.explorer.selected);
         }
         self.refresh_explorer_tree_async();
+    }
+
+    pub(crate) fn stop_explorer_find(&mut self) {
+        let find = &mut self.explorer.find;
+        if !find.searching() {
+            return;
+        }
+        if find.loading {
+            self.explorer_refresh_generation = self.explorer_refresh_generation.wrapping_add(1);
+            if let Some(cancel) = &find.cancel {
+                cancel.cancel();
+            }
+        }
+        find.pending_scope = None;
+        find.loading = false;
+        find.select_first = false;
+        find.stopped = true;
     }
 
     pub(crate) fn close_explorer_find(&mut self) {
@@ -210,9 +241,8 @@ impl App {
 
 fn can_collapse_results(app: &App) -> bool {
     app.explorer.find.filtering()
-        && !app.explorer.find.loading
         && app.explorer.find.results.filtered_tree.is_some()
-        && !app.explorer.entries.is_empty()
+        && app.explorer.find_result_folders().next().is_some()
 }
 
 fn activate(app: &mut App, focus: Focus) {
@@ -232,7 +262,15 @@ fn activate(app: &mut App, focus: Focus) {
         }
         Focus::Collapse => {
             if can_collapse_results(app) {
-                app.collapse_all_explorer_async();
+                app.toggle_explorer_find_results();
+            }
+            return;
+        }
+        Focus::Search => {
+            if app.explorer.find.searching() {
+                app.stop_explorer_find();
+            } else {
+                app.restart_explorer_find();
             }
             return;
         }
@@ -277,7 +315,11 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> bool {
     }
     let focus = app.explorer.find.focus;
     if key.code == KeyCode::Esc {
-        app.close_explorer_find();
+        if app.explorer.find.searching() {
+            app.stop_explorer_find();
+        } else {
+            app.close_explorer_find();
+        }
         return true;
     }
     if key.modifiers == KeyModifiers::ALT {
@@ -318,6 +360,7 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> bool {
             Focus::Regex,
             Focus::Collapse,
             Focus::Workspace,
+            Focus::Search,
             Focus::Close,
             Focus::Tree,
         ];
@@ -335,6 +378,7 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> bool {
             | Focus::Regex
             | Focus::Collapse
             | Focus::Workspace
+            | Focus::Search
             | Focus::Close
     ) {
         if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) {
@@ -362,7 +406,7 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> bool {
     if from_input || navigating_matches || key.code == KeyCode::F(3) {
         // Do not transfer focus onto an old, unmatched row while a replacement
         // search is still running. Its first match is selected on completion.
-        if app.explorer.find.loading {
+        if app.explorer.find.searching() {
             return true;
         }
         let backwards = key.code == KeyCode::Up || key.modifiers.contains(KeyModifiers::SHIFT);
@@ -398,6 +442,7 @@ pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
             (layout.regex, Focus::Regex),
             (layout.collapse, Focus::Collapse),
             (layout.workspace, Focus::Workspace),
+            (layout.search, Focus::Search),
             (layout.close, Focus::Close),
         ] {
             if rect.contains((mouse.column, mouse.row).into()) {
@@ -530,7 +575,22 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect) {
             Focus::Regex,
             find.regex,
         ),
-        (layout.collapse, " ⊟ ", Focus::Collapse, false),
+        (
+            layout.collapse,
+            if app.explorer.find_results_expanded() {
+                " ⊟ "
+            } else {
+                " ⊞ "
+            },
+            Focus::Collapse,
+            false,
+        ),
+        (
+            layout.search,
+            if find.searching() { " ■ " } else { " ↻ " },
+            Focus::Search,
+            false,
+        ),
         (
             layout.workspace,
             if layout.workspace.width < 11 {
@@ -554,7 +614,11 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect) {
             false,
         ),
     ] {
-        let disabled = focus == Focus::Collapse && !can_collapse_results(app);
+        let disabled = match focus {
+            Focus::Collapse => !can_collapse_results(app),
+            Focus::Search => find.query.is_empty(),
+            _ => false,
+        };
         let hovered = !disabled && rect.contains((app.mouse_col, app.mouse_row).into());
         let mut style = app.colors.ui.input_option_style(
             app.colors.ui.sidebar_text_color(bg),
@@ -620,17 +684,17 @@ fn scope_text(app: &App) -> Option<String> {
 
 fn status_text(find: &crate::explorer_find::State) -> Cow<'static, str> {
     if find.path_error.is_some() {
-        return "Folder path not applied".into();
+        return "Invalid folder path".into();
     }
-    if find.path_dirty {
-        return Cow::Borrowed(if find.focus == Focus::Path {
-            "Enter to apply folder path"
+    if find.stopped && !find.searching() {
+        return Cow::Borrowed(if find.filtering() {
+            "Search stopped · files hidden"
         } else {
-            "Folder path not applied"
+            "Search stopped"
         });
     }
     if find.filtering() {
-        if find.loading {
+        if find.searching() {
             "Files hidden · searching…".into()
         } else if find.results.error.is_some() {
             "Files hidden · invalid pattern".into()
@@ -653,7 +717,7 @@ fn status_text(find: &crate::explorer_find::State) -> Cow<'static, str> {
             "Type a file or folder name"
         }
         .into()
-    } else if find.loading {
+    } else if find.searching() {
         "Searching names…".into()
     } else if find.results.error.is_some() {
         "Invalid pattern".into()
@@ -709,7 +773,7 @@ pub(crate) fn draw_tooltip(f: &mut Frame, app: &App) {
             ));
         }
         if app.explorer.find.filtering() {
-            lines.push(Line::raw("Show All or Escape restores the full Explorer."));
+            lines.push(Line::raw("Show All restores the full Explorer."));
         }
         Tooltip::hover(lines, &app.colors).prefer_below().render(
             f,
@@ -720,7 +784,7 @@ pub(crate) fn draw_tooltip(f: &mut Frame, app: &App) {
     }
     if layout.scope.contains((app.mouse_col, app.mouse_row).into()) {
         let mut lines = vec![
-            Line::raw("Folder path (Alt+P). Press Enter to apply."),
+            Line::raw("Folder path (Alt+P). Search updates as you edit."),
             Line::raw("Use a workspace-relative or absolute path. Empty searches the workspace."),
         ];
         if let Some(directory) = &app.explorer.find.directory {
@@ -738,14 +802,31 @@ pub(crate) fn draw_tooltip(f: &mut Frame, app: &App) {
         (layout.filter, "Filter / Highlight (Alt+F)"),
         (layout.fuzzy, "Fuzzy Match (Alt+M)"),
         (layout.regex, "Use Regular Expression (Alt+R)"),
-        (layout.collapse, "Collapse All Results"),
+        (
+            layout.collapse,
+            if app.explorer.find_results_expanded() {
+                "Collapse All Results"
+            } else {
+                "Expand All Results"
+            },
+        ),
+        (
+            layout.search,
+            if app.explorer.find.searching() {
+                "Stop Search (Escape)"
+            } else if app.explorer.find.stopped {
+                "Restart Search"
+            } else {
+                "Refresh Search"
+            },
+        ),
         (layout.workspace, "Search Workspace (Alt+W)"),
         (
             layout.close,
             if app.explorer.find.filtering() {
-                "Show All Files and Close Find by Name (Escape)"
+                "Show All Files and Close Find by Name"
             } else {
-                "Close Find by Name (Escape)"
+                "Close Find by Name"
             },
         ),
     ] {

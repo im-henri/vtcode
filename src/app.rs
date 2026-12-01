@@ -2598,7 +2598,7 @@ impl App {
                         self.explorer.find.loading = false;
                         self.explorer.find.select_first = false;
                         self.finish_terminal_directory_reveal(Some(&error));
-                        if self.explorer.find.open {
+                        if self.explorer.find.open && !self.explorer.find.stopped {
                             self.explorer.find.results.error = Some(error.clone());
                         }
                         if let Some(log) = self
@@ -5295,7 +5295,7 @@ impl App {
         self.explorer_refresh_generation = self.explorer_refresh_generation.wrapping_add(1);
         if self.explorer.find.open {
             self.clear_explorer_selection();
-            self.explorer.find.select_first = true;
+            self.explorer.find.select_first = self.explorer.find.can_search();
             self.refresh_explorer_tree_async();
             return;
         }
@@ -5408,6 +5408,7 @@ impl App {
             self.finish_terminal_directory_reveal(Some("Connection lost; cannot reveal folder"));
             return;
         }
+        self.explorer.find.loading = self.explorer.find.can_search();
         self.explorer_refresh_generation = self.explorer_refresh_generation.wrapping_add(1);
         if self.bg_explorer_refresh_running {
             self.bg_explorer_refresh_pending = true;
@@ -5526,6 +5527,15 @@ impl App {
     pub(crate) fn collapse_all_explorer_async(&mut self) {
         self.explorer_expanding.clear();
         if self.explorer.collapse_all_deferred() {
+            self.refresh_explorer_expansion();
+        }
+    }
+
+    pub(crate) fn toggle_explorer_find_results(&mut self) {
+        if self.explorer.find_results_expanded() {
+            self.collapse_all_explorer_async();
+        } else {
+            self.explorer.find.collapsed.clear();
             self.refresh_explorer_expansion();
         }
     }
@@ -5990,6 +6000,7 @@ impl App {
             // A queued reply can start another worker. Check readiness after
             // applying replies, never followed by one more unobserved poll.
             self.poll_pending_global_search(std::time::Instant::now());
+            self.poll_pending_explorer_find_path(std::time::Instant::now());
             self.poll_git_watcher_refresh(std::time::Instant::now());
             self.poll_background_results();
             if ready(self)
@@ -6019,6 +6030,9 @@ impl App {
                     .map_or(remaining, |wait| remaining.min(wait));
                 let wait = self
                     .global_search_debounce_wait(std::time::Instant::now())
+                    .map_or(wait, |search_wait| wait.min(search_wait));
+                let wait = self
+                    .explorer_find_path_wait(std::time::Instant::now())
                     .map_or(wait, |search_wait| wait.min(search_wait));
                 let wait = self
                     .git_watcher_refresh_wait(std::time::Instant::now())

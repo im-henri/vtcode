@@ -138,7 +138,9 @@ impl Fixture {
     fn wait(&mut self) {
         self.app
             .wait_for_background(Duration::from_secs(10), |app| {
-                !app.bg_explorer_refresh_running && !app.bg_explorer_refresh_pending
+                !app.bg_explorer_refresh_running
+                    && !app.bg_explorer_refresh_pending
+                    && !app.explorer.find.searching()
             });
     }
     fn toggle(&mut self, name: &str) {
@@ -495,7 +497,6 @@ fn editable_remote_filename_scope_uses_node_paths_and_preserves_the_query() {
     f.app
         .text_input_changed(crate::text_input::TextInputId::ExplorerFindPath);
     assert_eq!(f.app.explorer_refresh_generation, generation);
-    f.app.apply_explorer_find_path();
     f.wait();
     assert_eq!(f.app.explorer.find.results.count, 1);
     assert_eq!(f.names(), ["b", "second.txt"]);

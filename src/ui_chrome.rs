@@ -756,7 +756,7 @@ fn draw_explorer_impl(f: &mut Frame, app: &mut App, area: Rect, indexed_selectio
     } else if app.bg_filesystem_action_running {
         " Explorer · working…"
     } else if app.bg_explorer_refresh_running {
-        if app.explorer.find.loading {
+        if app.explorer.find.searching() {
             " Explorer · searching…"
         } else {
             " Explorer · loading…"
@@ -1133,8 +1133,10 @@ fn draw_explorer_impl(f: &mut Frame, app: &mut App, area: Rect, indexed_selectio
             && app.explorer.find.results.error.is_none()
         {
             f.render_widget(
-                Paragraph::new(if app.explorer.find.loading {
+                Paragraph::new(if app.explorer.find.searching() {
                     "  Searching…"
+                } else if app.explorer.find.stopped {
+                    "  Search stopped"
                 } else if app.bg_explorer_refresh_running {
                     "  Loading…"
                 } else {

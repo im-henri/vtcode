@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use crate::{app::App, text_input::TextInputId};
 
@@ -24,7 +25,7 @@ impl App {
         find.path_cursor = path.len();
         find.path = path;
         find.path_anchor = None;
-        find.path_dirty = false;
+        find.pending_scope = None;
         find.path_error = None;
     }
 
@@ -79,20 +80,78 @@ impl App {
         Ok((!relative.as_os_str().is_empty()).then_some(directory))
     }
 
-    pub(crate) fn apply_explorer_find_path(&mut self) {
-        let directory = match self.resolve_explorer_find_path() {
-            Ok(directory) => directory,
+    fn validated_explorer_find_path(&mut self) -> Option<Option<PathBuf>> {
+        match self.resolve_explorer_find_path() {
+            Ok(directory) => {
+                self.explorer.find.path_error = None;
+                Some(directory)
+            }
             Err(error) => {
                 self.explorer.find.path_error = Some(error);
-                return;
+                None
             }
+        }
+    }
+
+    pub(crate) fn schedule_explorer_find_path(&mut self) {
+        let directory = self.validated_explorer_find_path();
+        let find = &mut self.explorer.find;
+        find.pending_scope = directory
+            .filter(|directory| *directory != find.directory || find.stopped)
+            .map(|directory| (Instant::now(), directory));
+        if find.query.is_empty() {
+            if let Some((_, directory)) = find.pending_scope.take() {
+                find.directory = directory;
+            }
+        } else if self.search_debounce_ms == 0 && find.pending_scope.is_some() {
+            self.update_explorer_find();
+        }
+    }
+
+    pub(crate) fn explorer_find_path_wait(&self, now: Instant) -> Option<Duration> {
+        let (start, _) = self.explorer.find.pending_scope.as_ref()?;
+        self.workspace_visible.then(|| {
+            Duration::from_millis(self.search_debounce_ms)
+                .saturating_sub(now.saturating_duration_since(*start))
+        })
+    }
+
+    pub(crate) fn poll_pending_explorer_find_path(&mut self, now: Instant) -> bool {
+        if self.explorer_find_path_wait(now) != Some(Duration::ZERO) {
+            return false;
+        }
+        self.update_explorer_find();
+        true
+    }
+
+    pub(crate) fn apply_explorer_find_path(&mut self) {
+        self.explorer.find.pending_scope = None;
+        let Some(directory) = self.validated_explorer_find_path() else {
+            return;
         };
         let changed = self.explorer.find.directory != directory;
         self.explorer.find.directory = directory;
         self.sync_explorer_find_path();
-        if changed {
+        if !self.explorer.find.query.is_empty() && (changed || self.explorer.find.stopped) {
             self.update_explorer_find();
         }
         self.focus_text_input(TextInputId::ExplorerFind);
+    }
+
+    pub(crate) fn restart_explorer_find(&mut self) {
+        if self.explorer.find.query.is_empty() {
+            return;
+        }
+        let Some(directory) = self.validated_explorer_find_path() else {
+            return;
+        };
+        self.explorer.find.pending_scope = None;
+        if self.explorer.find.directory != directory {
+            self.explorer.find.directory = directory;
+            self.update_explorer_find();
+        } else {
+            self.explorer.find.stopped = false;
+            self.refresh_explorer_async();
+        }
     }
 }

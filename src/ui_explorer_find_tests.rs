@@ -72,7 +72,7 @@ fn fixture() -> (tempfile::TempDir, App) {
 
 fn wait(app: &mut App) {
     app.wait_for_background(std::time::Duration::from_secs(10), |app| {
-        !app.bg_explorer_refresh_running
+        !app.bg_explorer_refresh_running && !app.explorer.find.searching()
     });
 }
 
@@ -462,6 +462,8 @@ fn scoped_find_can_change_folder_and_reset_with_keyboard_or_root_context() {
     assert_eq!(app.explorer.find.results.count, 3);
     app.open_explorer_find_in(dir.path().join("src"));
     key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.explorer.find.stopped);
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     wait(&mut app);
     assert!(app.explorer.find.directory.is_none());
     app.open_explorer_find();
@@ -482,7 +484,7 @@ fn edit_path(app: &mut App, text: &str) {
 }
 
 #[test]
-fn editable_folder_path_applies_relative_absolute_and_empty_paths_on_enter() {
+fn editable_folder_path_applies_relative_absolute_and_empty_paths() {
     let (dir, mut app) = fixture();
     app.open_explorer_find_in(dir.path().join("src"));
     app.explorer.find.filter = true;
@@ -492,13 +494,12 @@ fn editable_folder_path_applies_relative_absolute_and_empty_paths_on_enter() {
     edit_path(&mut app, "src/deep");
     assert_eq!(
         app.explorer_refresh_generation, generation,
-        "typing a path must not start scans"
+        "scope edits coalesce before starting a scan"
     );
     assert_eq!(app.explorer.find.directory, Some(dir.path().join("src")));
     let buffer = draw(&mut app, 100, 28);
     let controls = layout(&app, app.explorer_area.unwrap());
-    assert!(rect_text(&buffer, controls.status).contains("Enter to apply"));
-    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(rect_text(&buffer, controls.status).contains("searching"));
     wait(&mut app);
     assert_eq!(
         app.explorer.find.directory,
@@ -506,17 +507,22 @@ fn editable_folder_path_applies_relative_absolute_and_empty_paths_on_enter() {
     );
     assert_eq!(app.explorer.find.results.count, 1);
     assert_eq!(app.explorer.find.query, "app");
-    assert!(!app.explorer.find.path_dirty);
-    assert_eq!(app.focused_text_input_id(), Some(TextInputId::ExplorerFind));
+    assert!(app.explorer.find.pending_scope.is_none());
+    assert_eq!(app.explorer.find.path, "src/deep");
+    assert_eq!(app.explorer.find.path_cursor, "src/deep".len());
+    assert_eq!(
+        app.focused_text_input_id(),
+        Some(TextInputId::ExplorerFindPath)
+    );
 
     let absolute = dir.path().join("src/deep/..").display().to_string();
     edit_path(&mut app, &absolute);
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.focused_text_input_id(), Some(TextInputId::ExplorerFind));
     wait(&mut app);
     assert_eq!(app.explorer.find.directory, Some(dir.path().join("src")));
     assert_eq!(app.explorer.find.results.count, 2);
     edit_path(&mut app, "");
-    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     wait(&mut app);
     assert!(app.explorer.find.directory.is_none());
     assert_eq!(app.explorer.find.results.count, 3);
@@ -574,7 +580,7 @@ fn invalid_folder_paths_preserve_the_applied_scope_and_workspace_reset_clears_dr
     );
     assert!(app.explorer.find.directory.is_none());
     assert!(app.explorer.find.path.is_empty());
-    assert!(!app.explorer.find.path_dirty);
+    assert!(app.explorer.find.pending_scope.is_none());
     assert!(app.explorer.find.path_error.is_none());
     assert_eq!(
         app.explorer_refresh_generation, generation,
@@ -912,6 +918,7 @@ fn regex_errors_are_visible_and_clear_on_edit_mode_change_and_close() {
     assert!(app.explorer.find.fuzzy && !app.explorer.find.regex);
     key(&mut app, KeyCode::Char('r'), KeyModifiers::ALT);
     key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     wait(&mut app);
     assert!(app.explorer.find.results.error.is_none());
     assert!(!app.explorer.find.open);
@@ -1111,18 +1118,54 @@ fn collapse_results_button_is_local_and_accessible_on_both_sides() {
             );
             assert_eq!(app.focused_text_input_id(), Some(TextInputId::ExplorerFind));
             let hovered = draw(&mut app, 100, 28);
+            assert_eq!(
+                hovered[(controls.collapse.x + 1, controls.collapse.y)].symbol(),
+                "⊞"
+            );
             assert!(
                 hovered
                     .content
                     .iter()
                     .map(|cell| cell.symbol())
                     .collect::<String>()
-                    .contains("Collapse All Results")
+                    .contains("Expand All Results")
             );
             mouse(&mut app, MouseEventKind::Moved, 50, 2);
             capture(
                 &draw(&mut app, 100, 28),
                 &format!("collapsed-width-{width}-right-{right}"),
+            );
+            mouse(
+                &mut app,
+                MouseEventKind::Down(MouseButton::Left),
+                controls.collapse.x + 1,
+                controls.collapse.y,
+            );
+            assert!(app.explorer.find.collapsed.is_empty());
+            assert!(
+                app.explorer
+                    .entries
+                    .iter()
+                    .any(|entry| entry.name == "app_input.rs")
+            );
+            let expanded = draw(&mut app, 100, 28);
+            assert_eq!(
+                expanded[(controls.collapse.x + 1, controls.collapse.y)].symbol(),
+                "⊟"
+            );
+            assert!(
+                expanded
+                    .content
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect::<String>()
+                    .contains("Collapse All Results")
+            );
+            mouse(
+                &mut app,
+                MouseEventKind::Down(MouseButton::Left),
+                controls.collapse.x + 1,
+                controls.collapse.y,
             );
 
             // Collapse All also folds descendants hidden by an already folded parent.
@@ -1298,6 +1341,69 @@ fn superseded_searches_and_filesystem_refreshes_use_the_current_query() {
 }
 
 #[test]
+fn stop_and_restart_controls_preserve_results_and_use_the_edited_scope() {
+    let (dir, mut app) = fixture();
+    app.open_explorer_find();
+    app.explorer.find.filter = true;
+    query(&mut app, "app");
+    std::fs::write(dir.path().join("src/deep/app_new.rs"), "new").unwrap();
+    app.refresh_explorer_async();
+    let cancel = app.explorer.find.cancel.clone().unwrap();
+    let buffer = draw(&mut app, 100, 28);
+    let controls = layout(&app, app.explorer_area.unwrap());
+    assert!(rect_text(&buffer, controls.search).contains('■'));
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        controls.search.x + 1,
+        controls.search.y,
+    );
+    assert!(cancel.is_cancelled());
+    assert!(app.explorer.find.stopped);
+    assert_eq!(app.explorer.find.query, "app");
+    wait(&mut app);
+    app.refresh_explorer_async();
+    wait(&mut app);
+    assert_eq!(app.explorer.find.results.count, 3);
+
+    for _ in 0..7 {
+        key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    }
+    assert!(app.explorer.find.focus == Focus::Search);
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    wait(&mut app);
+    assert_eq!(app.explorer.find.results.count, 4);
+
+    edit_path(&mut app, "src/deep");
+    assert!(app.explorer.find.pending_scope.is_some());
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.explorer.find.open && app.explorer.find.stopped);
+    assert!(app.explorer.find.pending_scope.is_none());
+    let buffer = draw(&mut app, 100, 28);
+    assert!(rect_text(&buffer, controls.search).contains('↻'));
+    assert!(rect_text(&buffer, controls.status).contains("Search stopped"));
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        controls.search.x + 1,
+        controls.search.y,
+    );
+    wait(&mut app);
+    assert!(!app.explorer.find.stopped);
+    assert_eq!(
+        app.explorer.find.directory,
+        Some(dir.path().join("src/deep"))
+    );
+    assert_eq!(app.explorer.find.results.count, 2);
+    assert!(
+        app.explorer
+            .entries
+            .iter()
+            .any(|entry| entry.name == "app_new.rs")
+    );
+}
+
+#[test]
 fn find_geometry_keeps_scrollbar_drags_off_the_resize_seam_on_both_sides() {
     for right in [false, true] {
         let (dir, mut app) = fixture();
@@ -1380,6 +1486,7 @@ fn controls_remain_inside_short_and_narrow_explorers() {
                     controls.fuzzy,
                     controls.regex,
                     controls.collapse,
+                    controls.search,
                     controls.close,
                     controls.status,
                     controls.error,
