@@ -600,8 +600,10 @@ fn draw_workbench(f: &mut Frame, app: &mut App, pending_diff: bool) {
             workbench_area.height,
         )
     });
-    let sidebar_width = responsive_sidebar_width(workbench_area.width, app.explorer_width);
-    if !app.zen_mode && app.sidebar_is_visible() && sidebar_width > 0 {
+    let full_width = responsive_sidebar_width(workbench_area.width, app.explorer_width);
+    let sidebar_width =
+        app.sidebar_width_for_frame(workbench_area, full_width, std::time::Instant::now());
+    if sidebar_width > 0 {
         let (sidebar_area, editor_area) = if app.sidebar_right {
             let body = Layout::default()
                 .direction(Direction::Horizontal)

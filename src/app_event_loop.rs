@@ -4076,6 +4076,12 @@ fn next_event_wait_with_output(
             include(wait.max(app.animations.background_frame_wait(now)));
         }
     }
+    if output_ready {
+        let now = std::time::Instant::now();
+        if let Some(wait) = app.sidebar_animation_wait(now) {
+            include(wait.max(app.animations.background_frame_wait(now)));
+        }
+    }
     if let Some(wait) = app.background_workspace_wait() {
         include(wait);
     }
@@ -5213,6 +5219,7 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
         // and selection hit tests must still see the last presented rows.
         if can_draw {
             needs_redraw |= app.advance_wheel_scroll(now);
+            needs_redraw |= app.sidebar_animation_wait(now) == Some(Duration::ZERO);
         }
         // Startup animation ticks transform the cached workbench frame; the
         // workbench renderer runs only for real changes and the final frame.

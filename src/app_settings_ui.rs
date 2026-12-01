@@ -185,7 +185,8 @@ impl App {
             | "animation_exit" => "checkbox",
             "animation_copy_duration_ms"
             | "animation_startup_duration_ms"
-            | "animation_exit_duration_ms" => "number",
+            | "animation_exit_duration_ms"
+            | "sidebar_auto_hide_animation_duration_ms" => "number",
             "lsp_enabled" | "source_control_enabled" | "source_control_show_untracked" => {
                 "checkbox"
             }
@@ -225,6 +226,7 @@ impl App {
             | "vim_system_clipboard"
             | "show_open_editors"
             | "sidebar_auto_hide"
+            | "sidebar_auto_hide_animation"
             | "minimap"
             | "minimap_overview"
             | "line_numbers"
@@ -324,6 +326,8 @@ impl App {
             "theme" => "theme",
             "explorer" => "showExplorer",
             "sidebar_auto_hide" => "sidebarAutoHide",
+            "sidebar_auto_hide_animation" => "sidebarAutoHideAnimation",
+            "sidebar_auto_hide_animation_duration_ms" => "sidebarAutoHideAnimationDurationMs",
             "show_open_editors" => "showOpenEditors",
             "minimap" => "showMinimap",
             "minimap_width" => "minimapWidth",
@@ -676,6 +680,12 @@ impl App {
             "explorer" => "Show or hide the left sidebar explorer.",
             "sidebar_auto_hide" => {
                 "Automatically hide the sidebar when it is not in use. Move the pointer to its edge or the Activity Bar to reveal it. Keyboard focus and menus keep it open. Off by default."
+            }
+            "sidebar_auto_hide_animation" => {
+                "Animate the sidebar as it opens and closes with Auto-hide Sidebar. On by default."
+            }
+            "sidebar_auto_hide_animation_duration_ms" => {
+                "Set the duration of a full sidebar transition in milliseconds (1–5000). Defaults to 180 ms."
             }
             "show_open_editors" => "Show the Open Editors section above the file tree.",
             "minimap" => "Show or hide the minimap preview in editor panes.",
@@ -1194,6 +1204,16 @@ impl App {
                 "Auto-hide Sidebar".into(),
                 on_off(self.sidebar_auto_hide.enabled),
                 "sidebar_auto_hide".into(),
+            ),
+            (
+                "Auto-hide Sidebar Animation".into(),
+                on_off(self.sidebar_auto_hide.animation_enabled),
+                "sidebar_auto_hide_animation".into(),
+            ),
+            (
+                "Auto-hide Sidebar Animation Duration".into(),
+                self.sidebar_auto_hide.animation_duration_ms.to_string(),
+                "sidebar_auto_hide_animation_duration_ms".into(),
             ),
             (
                 "Show Open Editors".into(),

@@ -227,6 +227,10 @@ impl App {
                 self.show_explorer = !self.show_explorer;
             }
             "sidebar_auto_hide" => self.set_sidebar_auto_hide(!self.sidebar_auto_hide.enabled),
+            "sidebar_auto_hide_animation" => {
+                self.sidebar_auto_hide.animation_enabled =
+                    !self.sidebar_auto_hide.animation_enabled;
+            }
             "show_open_editors" => {
                 self.show_open_editors = !self.show_open_editors;
             }
@@ -709,6 +713,10 @@ impl App {
             }
             "animation_exit_duration_ms" => {
                 value.animation_exit_duration_ms = Some(clamp_animation_duration_ms(raw))
+            }
+            "sidebar_auto_hide_animation_duration_ms" => {
+                value.sidebar_auto_hide_animation_duration_ms =
+                    Some(clamp_animation_duration_ms(raw))
             }
             id if crate::animation_config::AnimationSettings::effect_for_duration_id(id)
                 .is_some() =>

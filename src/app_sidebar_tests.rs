@@ -18,6 +18,12 @@ fn fixture() -> App {
     app
 }
 
+fn instant_fixture() -> App {
+    let mut app = fixture();
+    app.sidebar_auto_hide.animation_enabled = false;
+    app
+}
+
 fn draw(app: &mut App) {
     let mut terminal = Terminal::new(TestBackend::new(140, 35)).unwrap();
     terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
@@ -140,7 +146,7 @@ fn top_sidebar_toggle_stays_visible_in_the_active_compact_split() {
 
 #[test]
 fn top_sidebar_toggle_can_open_an_auto_hidden_sidebar() {
-    let mut app = fixture();
+    let mut app = instant_fixture();
     app.set_sidebar_auto_hide(true);
     draw(&mut app);
     assert!(!app.sidebar_is_visible());
@@ -165,6 +171,15 @@ fn sidebar_auto_hide_is_off_by_default_and_disabled_hover_preserves_layout() {
     let mut app = fixture();
     assert!(!app.sidebar_auto_hide.enabled);
     assert_eq!(app.current_settings().sidebar_auto_hide, Some(false));
+    assert_eq!(
+        app.current_settings().sidebar_auto_hide_animation,
+        Some(true)
+    );
+    assert_eq!(
+        app.current_settings()
+            .sidebar_auto_hide_animation_duration_ms,
+        Some(180)
+    );
     draw(&mut app);
     let sidebar = app
         .explorer_area
@@ -189,7 +204,7 @@ fn sidebar_hover_reveals_every_view_and_restores_editor_space_without_taking_foc
     ] {
         for right in [false, true] {
             for activity_bar in [false, true] {
-                let mut app = fixture();
+                let mut app = instant_fixture();
                 app.sidebar_view = view;
                 app.global_search_active = view == SidebarView::Search;
                 app.sidebar_right = right;
@@ -234,7 +249,7 @@ fn sidebar_hover_reveals_every_view_and_restores_editor_space_without_taking_foc
 
 #[test]
 fn activity_bar_reveals_sidebar_and_menu_and_status_edges_do_not() {
-    let mut app = fixture();
+    let mut app = instant_fixture();
     app.activity_bar_position = crate::settings::ActivityBarPosition::Left;
     app.set_sidebar_auto_hide(true);
     draw(&mut app);
@@ -254,7 +269,7 @@ fn activity_bar_reveals_sidebar_and_menu_and_status_edges_do_not() {
 
 #[test]
 fn top_activity_bar_follows_the_auto_hidden_sidebar() {
-    let mut app = fixture();
+    let mut app = instant_fixture();
     app.set_sidebar_auto_hide(true);
     draw(&mut app);
     assert!(app.activity_bar_area.is_none());
@@ -279,7 +294,7 @@ fn top_activity_bar_follows_the_auto_hidden_sidebar() {
 
 #[test]
 fn sidebar_search_stays_open_while_typing_and_hides_after_editor_focus_returns() {
-    let mut app = fixture();
+    let mut app = instant_fixture();
     app.set_sidebar_auto_hide(true);
     app.focus_global_search();
     draw(&mut app);
@@ -315,7 +330,7 @@ fn sidebar_search_stays_open_while_typing_and_hides_after_editor_focus_returns()
 
 #[test]
 fn sidebar_context_menu_and_resize_keep_the_sidebar_stable() {
-    let mut app = fixture();
+    let mut app = instant_fixture();
     app.set_sidebar_auto_hide(true);
     draw(&mut app);
     let edge = app.sidebar_auto_hide.edge.unwrap();
@@ -343,7 +358,7 @@ fn sidebar_context_menu_and_resize_keep_the_sidebar_stable() {
 
 #[test]
 fn hidden_source_control_does_not_keep_repository_hit_regions_over_the_editor() {
-    let mut app = fixture();
+    let mut app = instant_fixture();
     app.sidebar_view = SidebarView::SourceControl;
     app.set_sidebar_auto_hide(true);
     app.reveal_sidebar();
@@ -373,7 +388,7 @@ fn hidden_source_control_does_not_keep_repository_hit_regions_over_the_editor() 
 
 #[test]
 fn sidebar_toggle_and_keyboard_focus_work_while_auto_hidden_and_manual_hiding_is_respected() {
-    let mut app = fixture();
+    let mut app = instant_fixture();
     app.set_sidebar_auto_hide(true);
     draw(&mut app);
     let edge = app.sidebar_auto_hide.edge.unwrap();
@@ -449,7 +464,7 @@ fn sidebar_auto_hide_opens_from_palette_and_the_view_menu_and_is_a_workbench_che
 
 #[test]
 fn sidebar_hover_layout_changes_request_a_redraw_even_for_repeated_pointer_coordinates() {
-    let mut app = fixture();
+    let mut app = instant_fixture();
     app.set_sidebar_auto_hide(true);
     draw(&mut app);
     let edge = app.sidebar_auto_hide.edge.unwrap();
@@ -497,5 +512,101 @@ fn sidebar_auto_hide_respects_zen_and_small_viewports() {
                 assert!(app.explorer_area.is_none());
             }
         }
+    }
+}
+
+#[test]
+fn sidebar_animation_uses_the_configured_duration_and_pauses_during_gestures() {
+    let mut app = fixture();
+    app.set_sidebar_auto_hide(true);
+    app.sidebar_auto_hide.animation_duration_ms = 400;
+    let area = Rect::new(0, 0, 120, 25);
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    assert_eq!(app.sidebar_width_for_frame(area, 40, start), 0);
+    assert_eq!(app.sidebar_animation_wait(start), None);
+
+    app.reveal_sidebar();
+    assert_eq!(app.sidebar_width_for_frame(area, 40, start), 0);
+    assert_eq!(app.sidebar_animation_wait(start), Some(FRAME_INTERVAL));
+    assert_eq!(app.sidebar_width_for_frame(area, 40, at(200)), 20);
+    app.drag_start_pos = Some((10, 5));
+    assert_eq!(app.sidebar_width_for_frame(area, 40, at(215)), 20);
+    assert_eq!(app.sidebar_animation_wait(at(800)), None);
+    app.drag_start_pos = None;
+    assert_eq!(app.sidebar_animation_wait(at(800)), Some(Duration::ZERO));
+    assert_eq!(app.sidebar_width_for_frame(area, 40, at(800)), 20);
+    assert!(app.sidebar_width_for_frame(area, 40, at(950)) < 40);
+    assert_eq!(app.sidebar_width_for_frame(area, 40, at(1000)), 40);
+    assert_eq!(app.sidebar_animation_wait(at(1000)), None);
+
+    app.set_sidebar_auto_hide(false);
+    assert_eq!(app.sidebar_width_for_frame(area, 40, at(1100)), 40);
+    app.set_sidebar_auto_hide(true);
+    assert_eq!(app.sidebar_width_for_frame(area, 40, at(1100)), 40);
+    assert_eq!(app.sidebar_width_for_frame(area, 40, at(1300)), 20);
+    app.sidebar_auto_hide.animation_enabled = false;
+    assert_eq!(app.sidebar_width_for_frame(area, 40, at(1300)), 0);
+    assert_eq!(app.sidebar_animation_wait(at(1300)), None);
+}
+
+#[test]
+fn sidebar_slides_on_both_edges_and_reverses_without_jumping() {
+    let advance = |app: &mut App, progress: f32| {
+        let motion = app.sidebar_auto_hide.slide.motion.as_mut().unwrap();
+        motion.elapsed = motion.duration.mul_f32(progress);
+        motion.last_frame = None;
+        draw(app);
+    };
+    for (view, right) in [
+        (SidebarView::Explorer, false),
+        (SidebarView::Search, true),
+        (SidebarView::SourceControl, false),
+        (SidebarView::Settings, true),
+        (SidebarView::Extensions, false),
+        (SidebarView::Remote, true),
+    ] {
+        let mut app = fixture();
+        app.sidebar_right = right;
+        app.sidebar_view = view;
+        app.explorer_width = 40;
+        app.set_sidebar_auto_hide(true);
+        draw(&mut app);
+        let editor = app.code_area.unwrap();
+        let edge = app.sidebar_auto_hide.edge.unwrap();
+        hover(&mut app, edge.x, edge.y + 2);
+        draw(&mut app);
+        advance(&mut app, 0.1);
+        assert_eq!(app.explorer_area.unwrap().width, 1);
+        let open = app.sidebar_auto_hide.open_area.unwrap();
+        hover(&mut app, open.x + 20, open.y + 2);
+        assert!(
+            app.sidebar_is_visible(),
+            "keep opening as the pointer enters {view:?}"
+        );
+        advance(&mut app, 0.5);
+        let halfway = app.explorer_area.unwrap();
+        assert_eq!(halfway.width, 20);
+        assert!(app.code_area.unwrap().width < editor.width);
+
+        let away = (editor.x + editor.width / 2, editor.y + 2);
+        hover(&mut app, away.0, away.1);
+        draw(&mut app);
+        assert_eq!(app.explorer_area.unwrap().width, halfway.width);
+        advance(&mut app, 0.5);
+        let closing = app.explorer_area.unwrap();
+        assert_eq!(closing.width, 10);
+        hover(&mut app, closing.x + closing.width / 2, closing.y + 2);
+        draw(&mut app);
+        assert_eq!(app.explorer_area.unwrap().width, closing.width);
+        advance(&mut app, 1.0);
+        assert_eq!(app.explorer_area.unwrap().width, 40);
+
+        hover(&mut app, away.0, away.1);
+        draw(&mut app);
+        advance(&mut app, 1.0);
+        assert!(app.explorer_area.is_none());
+        assert_eq!(app.code_area, Some(editor));
+        assert_eq!(app.active_pane, ActivePane::Editor);
     }
 }

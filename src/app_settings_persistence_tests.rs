@@ -670,7 +670,7 @@ fn sidebar_auto_hide_persists_scopes_without_saving_hover_visibility() {
     terminal
         .draw(|frame| crate::ui::draw(frame, &mut app))
         .unwrap();
-    assert!(app.explorer_area.is_some());
+    assert!(app.sidebar_is_visible());
     let code = app.code_area.unwrap();
     crate::mouse::handle_mouse(&mut app, moved(code.right() - 2, code.y + 2));
     terminal
@@ -708,6 +708,54 @@ fn sidebar_auto_hide_persists_scopes_without_saving_hover_visibility() {
     app.settings_scope = SettingsScope::Global;
     assert!(app.reset_setting_in_selected_scope("sidebar_auto_hide"));
     assert!(!app.sidebar_auto_hide.enabled, "default remains off");
+}
+
+#[test]
+fn sidebar_auto_hide_animation_and_duration_persist_independently_by_scope() {
+    let (directory, mut app) = fixture();
+    let toggle = "sidebar_auto_hide_animation";
+    let duration = "sidebar_auto_hide_animation_duration_ms";
+    assert_eq!(App::setting_field_kind(toggle), "checkbox");
+    assert_eq!(App::setting_field_kind(duration), "number");
+    assert_eq!(App::settings_section_for_id(toggle), Some("Layout"));
+    assert_eq!(App::settings_section_for_id(duration), Some("Layout"));
+
+    app.flush_live_settings();
+    assert_eq!(
+        saved(&app, SettingsScope::Global).sidebar_auto_hide_animation,
+        None
+    );
+    assert_eq!(
+        saved(&app, SettingsScope::Global).sidebar_auto_hide_animation_duration_ms,
+        None
+    );
+    app.toggle_setting(toggle);
+    assert!(!app.sidebar_auto_hide.animation_enabled);
+    assert_eq!(
+        saved(&app, SettingsScope::Global).sidebar_auto_hide_animation,
+        Some(false)
+    );
+
+    app.settings_scope = SettingsScope::Workspace;
+    app.toggle_setting(toggle);
+    app.begin_numeric_setting_edit(duration, "420");
+    assert!(app.commit_numeric_setting_edit());
+    let mut restarted = App::new(directory.path().to_owned());
+    restarted.settings_global = saved(&app, SettingsScope::Global);
+    restarted.settings_workspace = saved(&app, SettingsScope::Workspace);
+    restarted.apply_effective_settings();
+    assert!(restarted.sidebar_auto_hide.animation_enabled);
+    assert_eq!(restarted.sidebar_auto_hide.animation_duration_ms, 420);
+    assert!(!restarted.sidebar_auto_hide.enabled);
+
+    app.begin_numeric_setting_edit(duration, "99999");
+    assert!(app.commit_numeric_setting_edit());
+    assert_eq!(app.sidebar_auto_hide.animation_duration_ms, 5000);
+    assert!(app.reset_setting_in_selected_scope(duration));
+    assert_eq!(app.sidebar_auto_hide.animation_duration_ms, 180);
+    assert!(app.reset_setting_in_selected_scope(toggle));
+    assert!(!app.sidebar_auto_hide.animation_enabled);
+    assert!(!app.sidebar_auto_hide.enabled);
 }
 
 #[test]

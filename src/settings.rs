@@ -168,6 +168,10 @@ pub struct Settings {
     pub show_explorer: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sidebar_auto_hide: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_auto_hide_animation: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_auto_hide_animation_duration_ms: Option<u64>,
     pub show_open_editors: Option<bool>,
     pub show_minimap: Option<bool>,
     pub minimap_width: Option<u16>,
@@ -548,6 +552,12 @@ impl Settings {
             ),
             show_explorer: other.show_explorer.or(self.show_explorer),
             sidebar_auto_hide: other.sidebar_auto_hide.or(self.sidebar_auto_hide),
+            sidebar_auto_hide_animation: other
+                .sidebar_auto_hide_animation
+                .or(self.sidebar_auto_hide_animation),
+            sidebar_auto_hide_animation_duration_ms: other
+                .sidebar_auto_hide_animation_duration_ms
+                .or(self.sidebar_auto_hide_animation_duration_ms),
             show_open_editors: other.show_open_editors.or(self.show_open_editors),
             show_minimap: other.show_minimap.or(self.show_minimap),
             minimap_width: other.minimap_width.or(self.minimap_width),
@@ -862,6 +872,7 @@ impl Settings {
         for v in [
             &mut self.animation_startup_duration_ms,
             &mut self.animation_exit_duration_ms,
+            &mut self.sidebar_auto_hide_animation_duration_ms,
         ]
         .into_iter()
         .flatten()

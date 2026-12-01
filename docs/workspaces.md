@@ -176,6 +176,10 @@ its edge or the vertical Activity Bar in Left mode. It stays open while you use
 sidebar fields or menus.
 This is off by default and can also be changed in **Settings → Workbench → Layout**
 with **Auto-hide Sidebar** (`sidebarAutoHide` in `settings.json`).
+**Auto-hide Sidebar Animation** is on by default and makes the sidebar slide
+in and out when auto-hide is enabled. Use **Auto-hide Sidebar Animation Duration**
+to change the default 180 ms transition (`sidebarAutoHideAnimation` and
+`sidebarAutoHideAnimationDurationMs` in `settings.json`).
 
 The Activity Bar uses its own row above the sidebar contents by default. The
 editor tabs start alongside it directly below the menu. Hover an icon to see its

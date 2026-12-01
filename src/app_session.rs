@@ -203,6 +203,10 @@ impl App {
                 .clone(),
             show_explorer: Some(show_explorer),
             sidebar_auto_hide: Some(self.sidebar_auto_hide.enabled),
+            sidebar_auto_hide_animation: Some(self.sidebar_auto_hide.animation_enabled),
+            sidebar_auto_hide_animation_duration_ms: Some(
+                self.sidebar_auto_hide.animation_duration_ms,
+            ),
             show_open_editors: Some(self.show_open_editors),
             show_minimap: Some(show_minimap),
             minimap_width: Some(self.minimap_width),
@@ -581,6 +585,13 @@ impl App {
         }
         if let Some(v) = s.sidebar_auto_hide {
             self.set_sidebar_auto_hide(v);
+        }
+        if let Some(v) = s.sidebar_auto_hide_animation {
+            self.sidebar_auto_hide.animation_enabled = v;
+        }
+        if let Some(v) = s.sidebar_auto_hide_animation_duration_ms {
+            self.sidebar_auto_hide.animation_duration_ms =
+                crate::animation_config::clamp_animation_duration_ms(v);
         }
         if let Some(v) = s.show_open_editors {
             self.show_open_editors = v;
@@ -1070,6 +1081,11 @@ impl App {
         self.animation_settings = crate::animation_config::AnimationSettings::default();
         self.copy_animation.enabled = settings.animation_copy.unwrap_or(true);
         self.set_sidebar_auto_hide(settings.sidebar_auto_hide.unwrap_or(false));
+        self.sidebar_auto_hide.animation_enabled =
+            settings.sidebar_auto_hide_animation.unwrap_or(true);
+        self.sidebar_auto_hide.animation_duration_ms = settings
+            .sidebar_auto_hide_animation_duration_ms
+            .unwrap_or(crate::app_sidebar::DEFAULT_AUTO_HIDE_ANIMATION_MS);
         self.copy_animation.duration_ms = settings
             .animation_copy_duration_ms
             .unwrap_or(crate::copy_animation::DEFAULT_DURATION_MS);
@@ -1600,6 +1616,13 @@ impl App {
             before.keybindings = Self::shortcut_snapshot(&Self::keybindings_for_settings(&before));
         }
         before.animation_copy = Some(before.animation_copy.unwrap_or(true));
+        before.sidebar_auto_hide_animation =
+            Some(before.sidebar_auto_hide_animation.unwrap_or(true));
+        before.sidebar_auto_hide_animation_duration_ms = Some(
+            before
+                .sidebar_auto_hide_animation_duration_ms
+                .unwrap_or(crate::app_sidebar::DEFAULT_AUTO_HIDE_ANIMATION_MS),
+        );
         before.animation_copy_duration_ms = Some(
             before
                 .animation_copy_duration_ms
