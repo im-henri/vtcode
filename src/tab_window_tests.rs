@@ -230,8 +230,11 @@ fn opening_a_file_in_a_new_window_loads_it_only_in_that_window() {
             launch: None,
         },
     );
+    let workspace_id = app.workspaces.active;
+    windows.update_launch_notice(&mut app, workspace_id, true);
     windows.poll(&mut app);
     assert!(windows.windows.contains_key(&1));
+    assert!(app.window_launch_notice.visible());
     assert_eq!(app.tabs.len(), 1);
     assert_eq!(app.editor().unwrap().navigation_id, original);
 
@@ -269,6 +272,7 @@ fn opening_a_file_in_a_new_window_loads_it_only_in_that_window() {
     });
 
     assert_eq!(windows.active(), 1);
+    assert!(!app.window_launch_notice.visible());
     assert_eq!(app.detached_window_id(), Some(1));
     app.wait_for_background(Duration::from_secs(5), |app| {
         !app.editor().unwrap().bg_loading
@@ -1482,7 +1486,7 @@ fn closing_a_source_tab_cancels_a_launch_even_during_a_partial_handshake() {
 }
 
 #[test]
-fn failed_start_keeps_the_dirty_tab_in_its_original_window() {
+fn move_to_new_window_shows_progress_until_launch_failure_and_keeps_the_dirty_tab() {
     let mut app = app_with_tabs(&["original.txt"]);
     let view = app.tabs[0].editor.navigation_id;
     app.tabs[0].editor.insert_char('X');
@@ -1499,14 +1503,58 @@ fn failed_start_keeps_the_dirty_tab_in_its_original_window() {
             launch: None,
         },
     );
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    let draw = |terminal: &mut Terminal<TestBackend>, app: &mut App| {
+        terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+    };
+    let click = |app: &mut App, button, column, row| {
+        crate::mouse::handle_mouse(
+            app,
+            MouseEvent {
+                kind: MouseEventKind::Down(button),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+    };
+    draw(&mut terminal, &mut app);
+    let strip = app.tab_bar_area.unwrap();
+    let title = crate::ui_chrome_tabs::TabBarHits::new(&app, strip).tabs[0].1;
+    click(&mut app, MouseButton::Right, title.x + 1, title.y);
+    draw(&mut terminal, &mut app);
+    let index = App::tab_context_items()
+        .iter()
+        .position(|(_, command, _)| *command == "tab_new_window")
+        .unwrap();
+    let menu = app.tab_context_inner.unwrap();
+    let row = menu.y + (index - app.tab_context_scroll) as u16;
+    click(&mut app, MouseButton::Left, menu.x + 1, row);
+    assert!(!app.tab_context_active);
+    assert!(windows.poll(&mut app));
+    assert!(!windows.poll(&mut app), "the terminal is still connecting");
+    draw(&mut terminal, &mut app);
+    assert!(screen_text(&terminal).contains("Opening a new window…"));
+    assert!(app.window_launch_notice.area.is_some());
+    assert_eq!(app.tab_window(view), Some(MAIN_WINDOW));
+
     windows
         .notices
         .send((
             1,
-            frontend::Notice::Closed(Err(io::Error::other("launcher failed"))),
+            frontend::Notice::Closed(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "launcher timed out",
+            ))),
         ))
         .unwrap();
     assert!(windows.poll(&mut app));
+    draw(&mut terminal, &mut app);
+    let screen = screen_text(&terminal);
+    assert!(!screen.contains("Opening a new window…"));
+    assert!(screen.contains("Could not open a new window"));
+    assert!(screen.contains("The new window took too long to open. Try again."));
     assert!(windows.windows.is_empty());
     assert_eq!(app.tab_window(view), Some(MAIN_WINDOW));
     assert!(app.tabs[app.active_tab].has_unsaved_changes());

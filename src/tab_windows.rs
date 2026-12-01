@@ -21,10 +21,11 @@ use ratatui::{Frame, Terminal, TerminalOptions, Viewport, layout::Rect};
 use rustc_hash::FxHashSet;
 
 use crate::{
-    app::App,
+    app::{App, NotifyLevel},
     app_event_loop::TerminalEventPump,
     background::UiWake,
     terminal_output::{AnsiBackend, CursorBackend, queue_ansi},
+    ui_side_notice::Notice,
 };
 
 #[path = "tab_window_desktop.rs"]
@@ -42,6 +43,8 @@ pub(crate) use desktop::Tracker as DesktopTracker;
 
 pub(crate) type WindowId = u64;
 pub(crate) const MAIN_WINDOW: WindowId = 0;
+const LAUNCH_NOTICE: &str = "window-launch";
+const LAUNCH_ERROR_NOTICE: &str = "window-launch-error";
 
 pub(crate) enum Request {
     FocusSourceControl {
@@ -235,6 +238,24 @@ fn workspace_mut(app: &mut App, id: u64) -> Option<&mut App> {
 
 fn transfer_blocked(app: &App) -> bool {
     crate::ui_modal::active(app).is_some() || app.change_dir_active || app.paste_receiving()
+}
+
+fn show_launch_error(app: &mut App, operation: &str, error: io::Error) {
+    app.notify_warn(format!("Could not {operation}: {error}"));
+    let message = if error.kind() == io::ErrorKind::TimedOut {
+        String::from("The new window took too long to open. Try again.")
+    } else {
+        error.to_string()
+    };
+    app.side_notice.show_details(
+        LAUNCH_ERROR_NOTICE,
+        Notice {
+            title: "Could not open a new window",
+            message,
+            level: NotifyLevel::Warning,
+            actions: &[],
+        },
+    );
 }
 
 impl Windows {
@@ -712,9 +733,24 @@ impl Windows {
                 owner.return_detached_tabs(id);
             }
             self.invalidate_workspace(workspace_id);
+        } else {
+            self.update_launch_notice(app, workspace_id, false);
         }
         if id == self.id {
             self.activate(app, MAIN_WINDOW, false);
+        }
+        true
+    }
+
+    fn fail_launch(&mut self, app: &mut App, id: WindowId, error: io::Error) -> bool {
+        let Some(window) = self.windows.get(&id) else {
+            return false;
+        };
+        let workspace_id = window.workspace;
+        let operation = window.source.operation();
+        self.close(app, id);
+        if let Some(owner) = workspace_mut(app, workspace_id) {
+            show_launch_error(owner, operation, error);
         }
         true
     }
@@ -782,8 +818,48 @@ impl Windows {
         });
         window.launch = None;
         let workspace_id = window.workspace;
+        self.update_launch_notice(app, workspace_id, false);
         self.invalidate_workspace(workspace_id);
         Ok(true)
+    }
+
+    fn update_launch_notice(&self, app: &mut App, workspace_id: u64, reveal: bool) {
+        let Some(owner) = workspace_mut(app, workspace_id) else {
+            return;
+        };
+        let pending = self
+            .windows
+            .values()
+            .filter(|window| window.workspace == workspace_id && window.surface.is_none())
+            .count();
+        let state = &mut owner.window_launch_notice;
+        if pending == 0 {
+            state.remove(LAUNCH_NOTICE);
+            return;
+        }
+        let (title, message) = if pending == 1 {
+            (
+                "Opening a new window…",
+                "Waiting for the terminal to connect.".into(),
+            )
+        } else {
+            (
+                "Opening new windows…",
+                format!("Waiting for {pending} terminals to connect."),
+            )
+        };
+        let notice = Notice {
+            title,
+            message,
+            level: NotifyLevel::Info,
+            actions: &[],
+        };
+        if reveal {
+            state.show(LAUNCH_NOTICE, notice);
+        } else {
+            state.publish(LAUNCH_NOTICE, notice);
+        }
+        state.set_indeterminate_progress();
     }
 
     fn launch_window(
@@ -796,7 +872,8 @@ impl Windows {
         if self.windows.values().any(|window| {
             window.surface.is_none() && window.workspace == workspace && window.source == source
         }) {
-            return false;
+            self.update_launch_notice(app, workspace, true);
+            return true;
         }
         if self.is_main() && self.main_host.is_none() {
             self.main_host = desktop::foreground_host();
@@ -823,8 +900,10 @@ impl Windows {
                         launch: Some(launch),
                     },
                 );
+                app.side_notice.remove(LAUNCH_ERROR_NOTICE);
+                self.update_launch_notice(app, workspace, true);
             }
-            Err(error) => app.notify_warn(format!("Could not {}: {error}", source.operation())),
+            Err(error) => show_launch_error(app, source.operation(), error),
         }
         true
     }
@@ -897,31 +976,20 @@ impl Windows {
             match notice {
                 frontend::Notice::Ready(ready) => match self.attach(app, id, ready) {
                     Ok(attached) => changed |= attached,
-                    Err(error) => {
-                        let operation = self
-                            .windows
-                            .get(&id)
-                            .map_or("open window", |window| window.source.operation());
-                        self.close(app, id);
-                        app.notify_warn(format!("Could not {operation}: {error}"));
-                        changed = true;
-                    }
+                    Err(error) => changed |= self.fail_launch(app, id, error),
                 },
                 frontend::Notice::Closed(result) => {
-                    let pending_operation = self
+                    let pending = self
                         .windows
                         .get(&id)
-                        .filter(|window| window.surface.is_none())
-                        .map(|window| window.source.operation());
-                    if self.close(app, id) {
-                        if let Some(operation) = pending_operation {
-                            let error = result.err().map_or_else(
-                                || "the terminal closed".to_owned(),
-                                |e| e.to_string(),
-                            );
-                            app.notify_warn(format!("Could not {operation}: {error}"));
-                        }
-                        changed = true;
+                        .is_some_and(|window| window.surface.is_none());
+                    if pending {
+                        let error = result.err().unwrap_or_else(|| {
+                            io::Error::other("The terminal closed before connecting.")
+                        });
+                        changed |= self.fail_launch(app, id, error);
+                    } else {
+                        changed |= self.close(app, id);
                     }
                 }
             }

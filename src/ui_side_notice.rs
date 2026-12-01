@@ -28,7 +28,13 @@ struct Entry {
     notice: Notice,
     dismissed: bool,
     wrap_message: bool,
-    progress: Option<u8>,
+    progress: Option<Progress>,
+}
+
+#[derive(Clone, Copy)]
+enum Progress {
+    Percent(u8),
+    Indeterminate,
 }
 
 /// One exceptional notice at a time. Updating the same producer's notice keeps
@@ -79,7 +85,13 @@ impl State {
     /// Add a progress bar to the current notice, until it is next updated.
     pub(crate) fn set_progress(&mut self, percent: u8) {
         if let Some(entry) = &mut self.entry {
-            entry.progress = Some(percent.min(100));
+            entry.progress = Some(Progress::Percent(percent.min(100)));
+        }
+    }
+
+    pub(crate) fn set_indeterminate_progress(&mut self) {
+        if let Some(entry) = &mut self.entry {
+            entry.progress = Some(Progress::Indeterminate);
         }
     }
 
@@ -111,11 +123,15 @@ impl State {
 }
 
 pub(crate) fn visible(app: &App) -> bool {
-    app.side_notice.visible() || app.workspaces.notice.visible()
+    app.window_launch_notice.visible()
+        || app.side_notice.visible()
+        || app.workspaces.notice.visible()
 }
 
 pub(crate) fn covers(app: &App, point: Position) -> bool {
-    app.side_notice.covers(point) || app.workspaces.notice.covers(point)
+    app.window_launch_notice.covers(point)
+        || app.side_notice.covers(point)
+        || app.workspaces.notice.covers(point)
 }
 
 fn obscured(app: &App) -> bool {
@@ -135,6 +151,7 @@ fn obscured(app: &App) -> bool {
 }
 
 pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
+    app.window_launch_notice.invalidate_layout();
     app.side_notice.invalidate_layout();
     app.workspaces.notice.invalidate_layout();
     if !visible(app) || obscured(app) {
@@ -154,17 +171,23 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     {
         bottom = bottom.min(panel.y);
     }
-    // The folder's notice is at the bottom, with the window's above it.
-    let mut folder = std::mem::take(&mut app.side_notice);
-    let mut window = std::mem::take(&mut app.workspaces.notice);
-    draw_card(frame, app, &mut folder, bottom);
-    let bottom = folder.area.map_or(bottom, |area| area.y);
-    draw_card(frame, app, &mut window, bottom);
-    app.side_notice = folder;
-    app.workspaces.notice = window;
+    let mut notices = [
+        std::mem::take(&mut app.window_launch_notice),
+        std::mem::take(&mut app.side_notice),
+        std::mem::take(&mut app.workspaces.notice),
+    ];
+    for notice in &mut notices {
+        draw_card(frame, app, notice, bottom);
+        bottom = notice.area.map_or(bottom, |area| area.y);
+    }
+    [
+        app.window_launch_notice,
+        app.side_notice,
+        app.workspaces.notice,
+    ] = notices;
 }
 
-fn draw_card(frame: &mut Frame, app: &App, state: &mut State, bottom: u16) {
+fn draw_card(frame: &mut Frame, app: &mut App, state: &mut State, bottom: u16) {
     let Some(entry) = state.entry.as_ref().filter(|entry| !entry.dismissed) else {
         return;
     };
@@ -247,17 +270,20 @@ fn draw_card(frame: &mut Frame, app: &App, state: &mut State, bottom: u16) {
         .colors
         .ui
         .readable_foreground(app.colors.fg_accent_blue, bg, 4.5);
-    if let Some(percent) = entry.progress {
+    if let Some(progress) = entry.progress {
         let width = message_width - 1;
-        let filled = width as usize * percent as usize / 100;
-        let bar = Line::from(vec![
-            Span::styled("━".repeat(filled), style.fg(link)),
-            Span::styled("─".repeat(width as usize - filled), style.fg(dim)),
-        ]);
-        frame.render_widget(
-            Paragraph::new(bar),
-            Rect::new(inner.x + 2, inner.y + 1 + rows, width, 1),
-        );
+        let area = Rect::new(inner.x + 2, inner.y + 1 + rows, width, 1);
+        match progress {
+            Progress::Percent(percent) => {
+                let filled = width as usize * percent as usize / 100;
+                let bar = Line::from(vec![
+                    Span::styled("━".repeat(filled), style.fg(link)),
+                    Span::styled("─".repeat(width as usize - filled), style.fg(dim)),
+                ]);
+                frame.render_widget(Paragraph::new(bar), area);
+            }
+            Progress::Indeterminate => crate::ui_loading::draw_header(frame, app, area),
+        }
     }
     let mut actions = Vec::new();
     let mut x = inner.x + 2;
@@ -302,11 +328,14 @@ pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
         // changes the layout before its drag/release arrives.
         crate::ui_panels::capture_pointer(app, button);
         if button == MouseButton::Left {
-            let state = if app.side_notice.covers(point) {
-                &mut app.side_notice
-            } else {
-                &mut app.workspaces.notice
-            };
+            let state = [
+                &mut app.window_launch_notice,
+                &mut app.side_notice,
+                &mut app.workspaces.notice,
+            ]
+            .into_iter()
+            .find(|state| state.covers(point))
+            .unwrap();
             if state.close.contains(point) {
                 let id = state.entry.as_ref().unwrap().id;
                 state.dismiss(id);
