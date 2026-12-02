@@ -743,6 +743,7 @@ pub(crate) struct Editor {
     /// newline edits can shift their own suffix without shifting earlier edits.
     pub(crate) syntax_dirty_from: Option<usize>,
     pub(crate) syntax_dirty_through: Option<usize>,
+    syntax_dirty_line_count: usize,
     /// Cached unsaved-changes diff (computed via `similar` crate).
     /// Tuple: (version_at_compute_time, exact sparse change ranges).
     unsaved_diff_cache: (u64, UnsavedDiff),
@@ -938,6 +939,7 @@ impl Editor {
             merge_conflicts: Default::default(),
             syntax_dirty_from: None,
             syntax_dirty_through: None,
+            syntax_dirty_line_count: 0,
             unsaved_diff_cache: (u64::MAX, UnsavedDiff::default()),
             live_unsaved_diff_attempt: None,
             insertion_anchors: None,
@@ -1952,6 +1954,21 @@ impl Editor {
         self.line_len(self.cursor_line)
     }
 
+    pub(crate) fn syntax_dirty_range(&self) -> Option<(usize, usize)> {
+        let start = self.syntax_dirty_from?;
+        let through = self.pending_syntax_dirty_through(self.rope.len_lines());
+        Some((start, through.unwrap_or(start)))
+    }
+
+    fn pending_syntax_dirty_through(&self, line_count: usize) -> Option<usize> {
+        // An insertion can push a pending edit down before the syntax cache
+        // sees either change. Preserve that possible displacement so the
+        // parser cannot converge on an old checkpoint above the moved edit.
+        let added_lines = line_count.saturating_sub(self.syntax_dirty_line_count);
+        self.syntax_dirty_through
+            .map(|through| through.saturating_add(added_lines).min(line_count - 1))
+    }
+
     /// Accumulate the full line range an upcoming/just-applied edit can affect.
     pub(crate) fn mark_syntax_dirty_range(&mut self, start: usize, end: usize) {
         self.wrap_revision = self.wrap_revision.wrapping_add(1);
@@ -1970,7 +1987,8 @@ impl Editor {
         );
         self.fold_hint_cache.get_mut().mark_dirty(start, end);
         self.minimap_cache.get_mut().mark_dirty(start, end);
-        let last_line = self.rope.len_lines().saturating_sub(1);
+        let line_count = self.rope.len_lines();
+        let last_line = line_count - 1;
         let start = start.min(last_line);
         let end = end.max(start).min(last_line);
         self.syntax_dirty_from = Some(
@@ -1978,9 +1996,10 @@ impl Editor {
                 .map_or(start, |previous| previous.min(start)),
         );
         self.syntax_dirty_through = Some(
-            self.syntax_dirty_through
+            self.pending_syntax_dirty_through(line_count)
                 .map_or(end, |previous| previous.max(end)),
         );
+        self.syntax_dirty_line_count = line_count;
         self.unsaved_diff_dirty_from = Some(
             self.unsaved_diff_dirty_from
                 .map_or(start, |previous| previous.min(start)),

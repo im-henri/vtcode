@@ -862,9 +862,7 @@ impl App {
         let viewport_height = editor.viewport_height.max(50);
         let language = editor.syntax_language_token();
         let content_version = editor.content_version;
-        let changed_range = editor
-            .syntax_dirty_from
-            .map(|start| (start, editor.syntax_dirty_through.unwrap_or(start)));
+        let changed_range = editor.syntax_dirty_range();
         let theme_key = self.syntax_theme.as_str();
         let inline_diff = diff_active && self.diff_mode == crate::app::DiffMode::Inline;
         let (visible_start, row_count, source_generation) = if diff_active {

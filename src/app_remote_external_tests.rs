@@ -264,6 +264,67 @@ fn ssh_external_unchanged_hints_preserve_dirty_selection_history_and_do_not_tran
 }
 
 #[test]
+fn ssh_external_reloads_keep_syntax_current_when_a_later_edit_shifts_an_earlier_one() {
+    let root = tempfile::tempdir().unwrap();
+    let native = root.path().join("file.rs");
+    let mut lines = vec!["let value = 42;\n"; 450];
+    lines[20] = "// insertion point\n";
+    lines[180] = "/* block\n";
+    lines[275] = "*/\n";
+    std::fs::write(&native, lines.concat()).unwrap();
+    let (mut app, workspace) = setup(root.path());
+    app.highlighter = crate::highlight::Highlighter::new();
+    app.syntax_theme = "dark-plus".into();
+    let path = workspace.target_key("file.rs").unwrap();
+    let timeout = Duration::from_secs(10);
+    app.open_file(&path);
+    app.wait_for_background(timeout, |app| !app.editor().unwrap().bg_loading);
+    let editor = app.editor_mut().unwrap();
+    editor.cursor_line = 215;
+    editor.scroll_offset = 155;
+    editor.viewport_height = 115;
+
+    let settled =
+        |app: &App| !app.background.has_active_jobs() && !app.background.has_pending_results();
+    let colors = |app: &mut App, line| {
+        let editor = app.editor().unwrap();
+        let version = editor.content_version;
+        let language = editor.syntax_language_token().map(str::to_owned);
+        app.highlighter
+            .highlighted_line_by_index_if_cached(
+                line,
+                Some(&path),
+                language.as_deref(),
+                &app.syntax_theme,
+                version,
+            )
+            .expect("visible line should have syntax colors")
+            .0
+    };
+    app.refresh_visible_highlights_async();
+    app.wait_for_background(timeout, settled);
+    let code_colors = colors(&mut app, 145);
+    assert_ne!(colors(&mut app, 196), code_colors);
+
+    // Both disk snapshots reach the editor before the next highlight refresh.
+    // The insertion moves the removed comment opener past an old checkpoint.
+    lines[180] = "// opener removed\n";
+    let first = lines.concat();
+    lines.splice(20..20, std::iter::repeat_n("// additional\n", 80));
+    for source in [first, lines.concat()] {
+        std::fs::write(&native, &source).unwrap();
+        app.queue_remote_file_change(path.clone());
+        app.wait_for_background(timeout, |app| app.editor().unwrap().rope == source);
+    }
+
+    app.refresh_visible_highlights_async();
+    app.wait_for_background(timeout, settled);
+    assert_eq!(colors(&mut app, 276), code_colors);
+    assert!(!app.editor().unwrap().modified);
+    workspace.client.call(remote::Command::Shutdown).unwrap();
+}
+
+#[test]
 fn ssh_external_same_metadata_dirty_edit_warns_once_and_save_never_overwrites() {
     let root = tempfile::tempdir().unwrap();
     let native = root.path().join("file.txt");
