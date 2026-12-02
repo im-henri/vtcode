@@ -138,7 +138,11 @@ fn without_deleted_marker(path: PathBuf) -> PathBuf {
 
 /// Reject links: replacing one would leave the real executable unchanged.
 pub(crate) fn require_regular_executable() -> io::Result<()> {
-    let metadata = std::fs::symlink_metadata(executable())?;
+    require_regular(executable())
+}
+
+pub(crate) fn require_regular(executable: &Path) -> io::Result<()> {
+    let metadata = std::fs::symlink_metadata(executable)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(io::Error::other(
             "VTCode was started through a link. Update the folder the link points to.",

@@ -57,11 +57,27 @@ impl Source {
     /// The newest release and the signed bytes it came from. Cache the bytes,
     /// never the parsed result, so a cached release is verified again.
     pub(crate) fn latest(&self) -> Result<(Release, Vec<u8>), String> {
-        let url = format!("{}/latest/download/{}", self.base, manifest::FILE_NAME);
-        let mut response = self.agent.get(&url).call().map_err(|error| match error {
-            ureq::Error::StatusCode(404) => {
-                "The latest release has no update information yet".into()
-            }
+        self.manifest(
+            &format!("{}/latest/download/{}", self.base, manifest::FILE_NAME),
+            "The latest release has no update information yet",
+        )
+    }
+
+    /// The release of one version, such as the one running here.
+    pub(crate) fn version(&self, version: &str) -> Result<(Release, Vec<u8>), String> {
+        let (release, bytes) = self.manifest(
+            &format!("{}/download/v{version}/{}", self.base, manifest::FILE_NAME),
+            "That version has no release",
+        )?;
+        if release.version != version {
+            return Err("The release information names another version".into());
+        }
+        Ok((release, bytes))
+    }
+
+    fn manifest(&self, url: &str, missing: &str) -> Result<(Release, Vec<u8>), String> {
+        let mut response = self.agent.get(url).call().map_err(|error| match error {
+            ureq::Error::StatusCode(404) => missing.into(),
             error => describe(error),
         })?;
         let mut bytes = Vec::new();

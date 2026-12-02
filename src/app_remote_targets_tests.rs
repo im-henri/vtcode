@@ -440,6 +440,7 @@ fn preview_login(app: &mut App) -> u64 {
         input_error: None,
         focus: 0,
         pending_output: None,
+        update: None,
     };
     for &byte in b"Connecting to devbox...\r\nhenri@devbox's password: " {
         attempt.parser.advance(&mut attempt.grid, byte);

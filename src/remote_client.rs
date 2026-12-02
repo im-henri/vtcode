@@ -254,6 +254,35 @@ impl Shared {
         self.wake.lock().unwrap().notify();
     }
 }
+/// The headless service speaks another protocol. Kept as the error's source
+/// so the UI can offer to update the server.
+#[derive(Debug)]
+pub(crate) struct Mismatch(pub Hello);
+impl std::fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hello = &self.0;
+        let headless_version = if hello.app_version.is_empty() {
+            "unknown (version not reported)".into()
+        } else {
+            hello.app_version.escape_debug().to_string()
+        };
+        write!(
+            f,
+            "VTCode version mismatch: local {} (protocol {}), headless {} (protocol {}). Install VTCode versions with the same protocol on both machines.",
+            env!("CARGO_PKG_VERSION"),
+            VERSION,
+            headless_version,
+            hello.version,
+        )
+    }
+}
+impl std::error::Error for Mismatch {}
+impl Mismatch {
+    pub(crate) fn of(error: &io::Error) -> Option<&Hello> {
+        Some(&error.get_ref()?.downcast_ref::<Self>()?.0)
+    }
+}
+
 struct Handle {
     sender: Arc<mpsc::SyncSender<Option<Request>>>,
     controls: mpsc::SyncSender<Request>,
@@ -323,18 +352,7 @@ impl Client {
             .map_err(io::Error::other)?;
         let hello: Hello = serde_json::from_slice(&data)?;
         if hello.version != VERSION {
-            let headless_version = if hello.app_version.is_empty() {
-                "unknown (version not reported)".into()
-            } else {
-                hello.app_version.escape_debug().to_string()
-            };
-            return Err(io::Error::other(format!(
-                "VTCode version mismatch: local {} (protocol {}), headless {} (protocol {}). Install VTCode versions with the same protocol on both machines.",
-                env!("CARGO_PKG_VERSION"),
-                VERSION,
-                headless_version,
-                hello.version,
-            )));
+            return Err(io::Error::other(Mismatch(hello)));
         }
         let root = url::Url::parse(&hello.root_uri).map_err(io::Error::other)?;
         if root.scheme() != "file" || !root.path().starts_with('/') || hello.root.contains('\0') {

@@ -589,6 +589,22 @@ pub(crate) fn run_cli() -> Result<(), String> {
     Ok(())
 }
 
+/// `vtcode --install-over EXECUTABLE MANIFEST ARCHIVE`, run from an unpacked
+/// release on a server. The client already checked the release; this checks
+/// it again with this build's keys.
+pub(crate) fn install_over_cli(
+    executable: &std::path::Path,
+    manifest: &std::path::Path,
+    archive: &std::path::Path,
+) -> Result<String, String> {
+    use std::io::Read;
+    let mut signed = Vec::new();
+    std::fs::File::open(manifest)
+        .and_then(|file| file.take(manifest::MAX_BYTES + 1).read_to_end(&mut signed))
+        .map_err(|error| format!("Cannot read the release information: {error}"))?;
+    apply::install_over(executable, &signed, archive, &Source::new().keys)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

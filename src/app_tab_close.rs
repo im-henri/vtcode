@@ -417,6 +417,9 @@ impl App {
                         self.remote_connection.details = false;
                         self.remote_connection.area = None;
                         self.remote_connection.buttons.clear();
+                    } else if id == crate::app_remote_update::TAB {
+                        // Closing the tab cancels the update.
+                        self.remote_update = None;
                     } else if self
                         .remote_targets
                         .attempt

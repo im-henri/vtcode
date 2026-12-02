@@ -65,11 +65,17 @@ pub(crate) fn check_install(install: &Path, keys: &[Vec<u8>]) -> Result<(), Stri
                 .into(),
         );
     }
+    check_folder(install, install::executable())
+}
+
+/// The parts of [`check_install`] that depend on the install, not on this
+/// build.
+fn check_folder(install: &Path, executable: &Path) -> Result<(), String> {
     if let Some(reason) = disabled(install) {
         return Err(reason);
     }
-    install::require_regular_executable().map_err(|error| error.to_string())?;
-    check_ownership(install, install::executable())?;
+    install::require_regular(executable).map_err(|error| error.to_string())?;
+    check_ownership(install, executable)?;
     tempfile::Builder::new()
         .prefix(".vtcode-check-")
         .tempfile_in(install)
@@ -204,7 +210,7 @@ pub(crate) fn is_network(_path: &Path) -> bool {
     true
 }
 
-fn archive_root(release: &Release, target: &str) -> String {
+pub(crate) fn archive_root(release: &Release, target: &str) -> String {
     let archive = manifest::archive_name(&release.version, target);
     archive
         .trim_end_matches(".zip")
@@ -221,6 +227,27 @@ pub(crate) fn stage(
     package: &Package,
     archive: &Path,
 ) -> Result<(), String> {
+    stage_for(
+        store,
+        release,
+        target,
+        package,
+        archive,
+        install::executable(),
+    )
+}
+
+/// [`stage`] for the install whose executable is `current`.
+fn stage_for(
+    store: &Store,
+    release: &Release,
+    target: &str,
+    package: &Package,
+    archive: &Path,
+    current: &Path,
+) -> Result<(), String> {
+    #[cfg(not(unix))]
+    let _ = current; // Windows gives the new file the folder's permissions.
     let root = archive_root(release, target);
     let staged = store.staged(&release.version);
     let binary = format!("{root}/vtcode{}", std::env::consts::EXE_SUFFIX);
@@ -236,9 +263,7 @@ pub(crate) fn stage(
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let current = install::executable()
-            .metadata()
-            .map_err(|error| error.to_string())?;
+        let current = current.metadata().map_err(|error| error.to_string())?;
         // Best effort: keep a shared group. The owner was already checked.
         let _ = std::os::unix::fs::fchown(temporary.as_file(), None, Some(current.gid()));
         let mode = (current.mode() & 0o777) | 0o500;
@@ -391,42 +416,120 @@ pub(crate) fn install_ready(store: &Store, keys: &[Vec<u8>]) -> Result<Installed
         .map_err(|error| format!("Cannot open the prepared update: {error}"))?;
     matches_package(&mut file, package)?;
     drop(file);
-    back_up_config(store, install::VERSION);
+    // If this version is still on trial, its own exit must not end the new
+    // version's trial.
+    attempt_lock().take();
+    put_in_place(store, version, install::executable(), install::VERSION)?;
+    Ok(Installed::Replaced)
+}
+
+/// Replace `current`, which runs `current_version`, with the staged and
+/// checked `version`. Call with [`Store::lock`]. An error means nothing
+/// changed.
+fn put_in_place(
+    store: &Store,
+    version: &str,
+    current: &Path,
+    current_version: &str,
+) -> Result<(), String> {
+    let staged = store.staged(version);
+    let previous = store.read().previous;
+    back_up_config(store, current_version);
 
     // Everything that can fail for lack of space or access comes before the
     // rename. Until then this record names a version that isn't running,
     // which makes it harmless.
     let trial = Trial {
-        version: version.clone(),
-        previous: install::VERSION.into(),
+        version: version.into(),
+        previous: current_version.into(),
     };
-    // If this version is still on trial, its own exit must not end the new
-    // version's trial.
-    attempt_lock().take();
     clear_trial(store);
     store
         .write_atomic(
             TRIAL,
             &serde_json::to_vec(&trial).map_err(|error| error.to_string())?,
         )
-        .and_then(|()| store.update(|state| state.previous = Some(install::VERSION.into())))
+        .and_then(|()| store.update(|state| state.previous = Some(current_version.into())))
         .map_err(source::write_error)?;
-    let backup = install::previous_executable(&store.install, install::VERSION);
-    if let Err(error) = replace(install::executable(), &staged, &backup) {
+    let backup = install::previous_executable(&store.install, current_version);
+    if let Err(error) = replace(current, &staged, &backup) {
         clear_trial(store);
-        let previous = state.previous;
         let _ = store.update(|state| state.previous = previous); // Error OK: cleaned up later
         return Err(error);
     }
-    let version = version.clone();
     // Error OK: the swap is done, and starting the new version corrects this.
     let _ = store.update(|state| {
         state.ready = None;
         state.ready_release = None;
-        state.skipped.retain(|skipped| *skipped != version);
+        state.skipped.retain(|skipped| skipped != version);
     });
-    refresh_documents(store, &version);
-    Ok(Installed::Replaced)
+    refresh_documents(store, version);
+    Ok(())
+}
+
+/// Install this build, which came from `archive`, over the VTCode at
+/// `current`. A client that downloaded the release sends it over SSH for a
+/// server that cannot reach GitHub, then runs this from the unpacked archive.
+/// Returns what changed, for the user.
+pub(crate) fn install_over(
+    current: &Path,
+    signed: &[u8],
+    archive: &Path,
+    keys: &[Vec<u8>],
+) -> Result<String, String> {
+    let release = manifest::verify(signed, keys)?;
+    let target =
+        install::package_target().ok_or("This VTCode build has no release for this system")?;
+    let package = release
+        .packages
+        .get(&target)
+        .filter(|_| release.version == install::VERSION)
+        .ok_or("This VTCode build does not match the release it came with")?;
+    let mut file = std::fs::File::open(archive)
+        .map_err(|error| format!("Cannot open {}: {error}", archive.display()))?;
+    let size = file.metadata().map_err(|error| error.to_string())?.len();
+    if size != package.size || source::hash(&mut file).map_err(|e| e.to_string())? != package.sha256
+    {
+        return Err("The release archive does not match its signature".into());
+    }
+    drop(file);
+    let current = std::path::absolute(current).map_err(|error| error.to_string())?;
+    let folder = current
+        .parent()
+        .ok_or("The VTCode to update has no folder")?
+        .to_path_buf();
+    check_folder(&folder, &current)?;
+    let current_version = installed_version(&current)?;
+    if !super::is_newer(&release, &current_version) {
+        return Ok(format!(
+            "VTCode {current_version} is already as new as {}.",
+            release.version
+        ));
+    }
+    let store = Store::new(folder);
+    let _lock = store.lock(Duration::from_secs(10))?;
+    stage_for(&store, &release, &target, package, archive, &current)?;
+    put_in_place(&store, &release.version, &current, &current_version)?;
+    Ok(format!(
+        "Updated VTCode {current_version} to {}.",
+        release.version
+    ))
+}
+
+/// The version that `executable --version` prints.
+fn installed_version(executable: &Path) -> Result<String, String> {
+    let output = Command::new(executable)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| format!("Cannot run {}: {error}", executable.display()))?;
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .strip_prefix("vtcode ")
+        .filter(|version| output.status.success() && semver::Version::parse(version).is_ok())
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{} is not a VTCode release", executable.display()))
 }
 
 /// Replace `current` with `new`, keeping the old file as `backup`.
@@ -800,6 +903,59 @@ mod tests {
         replace(&files.current, &files.backup, &newer).unwrap();
         assert_eq!(text(&files.current), "old");
         assert_eq!(text(&newer), "new version");
+    }
+
+    /// What an update of this install does is the same for another install
+    /// that a newer build updates from an archive sent over SSH.
+    #[test]
+    fn another_install_is_updated_with_a_backup_a_trial_and_its_previous_version() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::new(folder.path().to_path_buf());
+        store.create().unwrap();
+        let current = folder.path().join("vtcode");
+        std::fs::write(&current, "0.9.0").unwrap();
+        std::fs::write(folder.path().join("settings.json"), "{}").unwrap();
+        std::fs::write(store.staged("1.0.0"), "1.0.0").unwrap();
+        store
+            .update(|state| state.skipped = vec!["1.0.0".into()])
+            .unwrap();
+
+        put_in_place(&store, "1.0.0", &current, "0.9.0").unwrap();
+        assert_eq!(text(&current), "1.0.0");
+        assert_eq!(
+            text(&install::previous_executable(folder.path(), "0.9.0")),
+            "0.9.0"
+        );
+        assert!(!store.staged("1.0.0").exists());
+        let state = store.read();
+        assert_eq!(state.previous.as_deref(), Some("0.9.0"));
+        assert!(state.skipped.is_empty(), "Installing it again is a choice");
+        let trial: Trial =
+            serde_json::from_slice(&std::fs::read(store.folder.join(TRIAL)).unwrap()).unwrap();
+        assert_eq!(
+            (trial.version.as_str(), trial.previous.as_str()),
+            ("1.0.0", "0.9.0")
+        );
+        assert!(
+            store
+                .folder
+                .join("config-before-update-from-0.9.0/settings.json")
+                .is_file()
+        );
+
+        // Without the staged file, nothing changes.
+        assert!(put_in_place(&store, "1.1.0", &current, "1.0.0").is_err());
+        assert_eq!(text(&current), "1.0.0");
+        assert_eq!(store.read().previous.as_deref(), Some("0.9.0"));
+    }
+
+    #[test]
+    fn installed_versions_come_only_from_vtcode() {
+        let folder = tempfile::tempdir().unwrap();
+        assert!(installed_version(&folder.path().join("missing")).is_err());
+        // This test binary prints test output for --version, not a version.
+        let test_binary = std::env::current_exe().unwrap();
+        assert!(installed_version(&test_binary).is_err());
     }
 
     #[test]

@@ -16,7 +16,7 @@ use ratatui::{
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr;
 
-fn line(f: &mut Frame, area: Rect, y: u16, value: impl Into<String>, style: Style) {
+pub(crate) fn line(f: &mut Frame, area: Rect, y: u16, value: impl Into<String>, style: Style) {
     if y < area.bottom() && area.width > 0 {
         f.render_widget(
             Paragraph::new(crate::ui_pickers::truncate_to_width(
@@ -29,7 +29,7 @@ fn line(f: &mut Frame, area: Rect, y: u16, value: impl Into<String>, style: Styl
     }
 }
 
-fn button(
+pub(crate) fn button(
     f: &mut Frame,
     app: &mut App,
     area: Rect,
@@ -254,6 +254,20 @@ pub(crate) fn activate(app: &mut App, action: Action) {
                 app.begin_remote_target_form(target, original);
             }
         }
+        Action::UpdateServer => {
+            let server = app
+                .remote_targets
+                .attempt
+                .as_ref()
+                .and_then(|attempt| attempt.update.clone());
+            if let Some(server) = server {
+                app.start_remote_update(server, crate::app_remote_update::After::RetryTarget);
+            }
+        }
+        Action::UpdateSend => app.send_remote_update(),
+        Action::UpdateRetry => app.retry_remote_update(),
+        Action::UpdateCopyLog => app.copy_remote_update_log(),
+        Action::UpdateClose => app.close_remote_update(),
         Action::CopyLog => {
             let report = app.remote_targets.attempt.as_ref().map(|attempt| {
                 attempt
@@ -581,9 +595,13 @@ pub(crate) fn connection_key(app: &mut App, key: KeyEvent) -> bool {
     if key.kind == crossterm::event::KeyEventKind::Repeat && key.code == KeyCode::Esc {
         return true;
     }
+    let update_tab = app.tabs[app.active_tab].kind
+        == crate::app::TabKind::RemoteConnection(crate::app_remote_update::TAB);
     if key.code == KeyCode::Esc {
         if app.tabs[app.active_tab].kind == crate::app::TabKind::RemoteConnection(0) {
             app.close_remote_connection_tabs(0);
+        } else if update_tab {
+            app.close_remote_update();
         } else {
             app.cancel_remote_target_connection();
         }
@@ -591,6 +609,9 @@ pub(crate) fn connection_key(app: &mut App, key: KeyEvent) -> bool {
     }
     if app.tabs[app.active_tab].kind == crate::app::TabKind::RemoteConnection(0) {
         return crate::ui_remote_connection::handle_key(app, key);
+    }
+    if update_tab {
+        return crate::ui_remote_update::handle_key(app, key);
     }
     if app
         .remote_targets
@@ -621,14 +642,12 @@ pub(crate) fn connection_key(app: &mut App, key: KeyEvent) -> bool {
                 let reverse = key.code == KeyCode::BackTab
                     || key.code == KeyCode::Left
                     || key.modifiers.contains(KeyModifiers::SHIFT);
-                attempt.focus = (attempt.focus.min(3) + if reverse { 3 } else { 1 }) % 4;
+                let count = attempt_actions(attempt).len();
+                attempt.focus =
+                    (attempt.focus.min(count - 1) + if reverse { count - 1 } else { 1 }) % count;
             } else if key.code == KeyCode::Enter {
-                let action = [
-                    Action::Retry,
-                    Action::EditAttempt,
-                    Action::CopyLog,
-                    Action::Cancel,
-                ][attempt.focus.min(3)];
+                let actions = attempt_actions(attempt);
+                let action = actions[attempt.focus.min(actions.len() - 1)].1;
                 activate(app, action);
             } else if key.code == KeyCode::F(2) {
                 activate(app, Action::EditAttempt);
@@ -1102,6 +1121,16 @@ pub(crate) fn draw_connection_tab(f: &mut Frame, app: &mut App, area: Rect, id: 
         crate::ui_remote_connection::draw_in_area(f, app, area);
         return;
     }
+    if id == crate::app_remote_update::TAB {
+        let dialog_hits = std::mem::take(&mut app.remote_targets.dialog_hits);
+        let focused = interactive && connection_has_focus(app);
+        crate::ui_remote_update::draw(f, app, area, focused);
+        let hits = std::mem::replace(&mut app.remote_targets.dialog_hits, dialog_hits);
+        if interactive {
+            app.remote_targets.connection_hits = hits;
+        }
+        return;
+    }
     let style = Style::default()
         .fg(app.colors.fg_text)
         .bg(app.colors.bg_editor);
@@ -1132,19 +1161,27 @@ pub(crate) fn draw_connection_tab(f: &mut Frame, app: &mut App, area: Rect, id: 
     }
 }
 
+fn attempt_actions(attempt: &crate::app_remote_targets::Attempt) -> Vec<(&'static str, Action)> {
+    if attempt.error.is_none() {
+        return vec![("Cancel", Action::Cancel), ("Copy Log", Action::CopyLog)];
+    }
+    let mut actions = Vec::with_capacity(5);
+    if attempt.update.is_some() {
+        actions.push(("Update Server", Action::UpdateServer));
+    }
+    actions.extend([
+        ("Retry", Action::Retry),
+        ("Edit Target", Action::EditAttempt),
+        ("Copy Log", Action::CopyLog),
+        ("Close", Action::Cancel),
+    ]);
+    actions
+}
+
 fn draw_connection(f: &mut Frame, app: &mut App, content: Rect, style: Style, focused: bool) {
     let attempt = app.remote_targets.attempt.as_ref().unwrap();
     let failed = attempt.error.is_some();
-    let actions: &[(&str, Action)] = if failed {
-        &[
-            ("Retry", Action::Retry),
-            ("Edit Target", Action::EditAttempt),
-            ("Copy Log", Action::CopyLog),
-            ("Close", Action::Cancel),
-        ]
-    } else {
-        &[("Cancel", Action::Cancel), ("Copy Log", Action::CopyLog)]
-    };
+    let actions = attempt_actions(attempt);
     let needed: usize = actions.iter().map(|(label, _)| label.width() + 5).sum();
     let stacked = needed.saturating_sub(1) > content.width as usize;
     let footer_rows = if stacked { actions.len() as u16 } else { 1 };
@@ -1284,7 +1321,7 @@ fn draw_connection(f: &mut Frame, app: &mut App, content: Rect, style: Style, fo
                 Rect::new(x, y, width, 1),
                 label,
                 action,
-                action == Action::Retry,
+                index == 0 && failed,
                 focused && failed && app.remote_targets.attempt.as_ref().unwrap().focus == index,
                 true,
             );

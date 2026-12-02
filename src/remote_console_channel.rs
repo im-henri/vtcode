@@ -253,7 +253,12 @@ pub(super) fn record_bytes(records: &[INPUT_RECORD]) -> &[u8] {
 }
 
 pub(crate) fn run_host(args: &[OsString]) -> io::Result<i32> {
-    let separator = 2;
+    // `--stdin PATH` feeds SSH a file instead of console input. Prompts for
+    // passwords still read the console.
+    let stdin = (args.get(2).is_some_and(|arg| arg == "--stdin"))
+        .then(|| args.get(3).cloned())
+        .flatten();
+    let separator = if stdin.is_some() { 4 } else { 2 };
     if args.len() < separator + 2 || args[separator] != "--" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -285,6 +290,9 @@ pub(crate) fn run_host(args: &[OsString]) -> io::Result<i32> {
     command.args(&args[separator + 2..]);
     command.stderr(std::process::Stdio::from(output.try_clone()?));
     command.stdout(std::process::Stdio::from(output));
+    if let Some(path) = &stdin {
+        command.stdin(std::fs::File::open(path)?);
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {

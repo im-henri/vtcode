@@ -344,8 +344,10 @@ impl App {
             effects.push("SSH connections will close and may ask you to sign in again".into());
         }
         if status.changes_remote_protocol() {
-            effects
-                .push("SSH servers need this version too. Run `vtcode --update` on them.".into());
+            effects.push(
+                "SSH servers need this version too. VTCode offers to update them when you connect."
+                    .into(),
+            );
             let targets: Vec<_> = self
                 .remote_targets
                 .store

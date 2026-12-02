@@ -2236,6 +2236,8 @@ impl App {
         } else if let TabKind::RemoteConnection(id) = tab.kind {
             let width = if id == 0 {
                 "SSH: Reconnect".width()
+            } else if id == crate::app_remote_update::TAB {
+                crate::ui_remote_update::title(self).width()
             } else {
                 "SSH: ".width()
                     + self

@@ -134,6 +134,12 @@ pub(crate) enum Action {
     SaveCurrent,
     Status,
     Disconnect,
+    /// The connection failed on an older server: update it.
+    UpdateServer,
+    UpdateSend,
+    UpdateRetry,
+    UpdateCopyLog,
+    UpdateClose,
 }
 
 pub(crate) struct Attempt {
@@ -149,6 +155,28 @@ pub(crate) struct Attempt {
     pub input_error: Option<String>,
     pub focus: usize,
     pending_output: Option<Vec<u8>>,
+    /// The server speaks an older protocol and can be updated.
+    pub update: Option<crate::remote::update::Server>,
+}
+impl Attempt {
+    #[cfg(test)]
+    pub(crate) fn failed_for_test(id: u64, target: Target, error: &str) -> Self {
+        Self {
+            id,
+            target,
+            starting: None,
+            setup: None,
+            grid: crate::terminal::TermGrid::new(80, 24),
+            rows: Default::default(),
+            parser: vte::Parser::new(),
+            error: Some(error.into()),
+            input_sent: false,
+            input_error: None,
+            focus: 0,
+            pending_output: None,
+            update: None,
+        }
+    }
 }
 impl Drop for Attempt {
     fn drop(&mut self) {
@@ -915,6 +943,7 @@ impl App {
             input_error: None,
             focus: 0,
             pending_output: None,
+            update: None,
         });
         self.open_remote_connection_tab(id);
     }
@@ -1033,6 +1062,15 @@ impl App {
                     Err(error) => {
                         setup.terminate();
                         attempt.error = Some(error.to_string());
+                        let mismatch = crate::remote::client::Mismatch::of(&error).cloned();
+                        let launch = attempt.target.launch().ok();
+                        if let (Some(hello), Some(launch)) = (mismatch, launch) {
+                            let server = self.mismatched_server(launch, &hello);
+                            if let Some(attempt) = &mut self.remote_targets.attempt {
+                                attempt.focus = 0;
+                                attempt.update = server;
+                            }
+                        }
                     }
                 }
             }

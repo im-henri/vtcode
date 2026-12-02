@@ -27,6 +27,16 @@ const LOGIN_ACTIONS: &[crate::ui_side_notice::Action] = &[
         command: "remote_connection_sign_in",
     },
 ];
+const UPDATE_ACTIONS: &[crate::ui_side_notice::Action] = &[
+    crate::ui_side_notice::Action {
+        label: "Update Server",
+        command: "remote_update_server",
+    },
+    crate::ui_side_notice::Action {
+        label: "Log",
+        command: "remote_connection_diagnostics",
+    },
+];
 const STOPPED_ACTIONS: &[crate::ui_side_notice::Action] = &[
     crate::ui_side_notice::Action {
         label: "Log",
@@ -277,6 +287,14 @@ impl App {
                 "Restoring the workspace…".into(),
                 NotifyLevel::Info,
             ),
+            Phase::Stopped if self.has_remote_update_offer() => (
+                "SSH disconnected",
+                format!(
+                    "{} The server has an older VTCode. Update it to reconnect.",
+                    state.message
+                ),
+                NotifyLevel::Warning,
+            ),
             Phase::Stopped => (
                 "SSH disconnected",
                 state.message.clone(),
@@ -298,6 +316,11 @@ impl App {
         };
         let actions = if state.phase == Phase::Connecting {
             LOGIN_ACTIONS
+        } else if state.phase == Phase::Stopped
+            && state.error.contains("VTCode version mismatch:")
+            && self.has_remote_update_offer()
+        {
+            UPDATE_ACTIONS
         } else if state.phase == Phase::Stopped
             && !state.error.contains("VTCode version mismatch:")
             && self
@@ -426,7 +449,18 @@ impl App {
                 self.remote_connection.drain_pending = false;
                 changed = true;
                 match result {
-                    Err(error) => self.remote_reconnect_failed(error.to_string()),
+                    Err(error) => {
+                        let server =
+                            crate::remote::client::Mismatch::of(&error).and_then(|hello| {
+                                let recipe = self.remote_workspace.as_ref()?.recipe.as_ref()?;
+                                self.mismatched_server(recipe.launch().clone(), hello)
+                            });
+                        self.set_remote_update_offer(
+                            server,
+                            crate::app_remote_update::After::Reconnect,
+                        );
+                        self.remote_reconnect_failed(error.to_string());
+                    }
                     Ok(candidate) => {
                         self.remote_connection.setup = None;
                         candidate.client.set_wake(self.background.wake_handle());

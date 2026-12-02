@@ -49,6 +49,7 @@ mod app_paste;
 mod app_remote_connection;
 mod app_remote_navigation;
 mod app_remote_targets;
+mod app_remote_update;
 mod app_save_conflict;
 mod app_search;
 mod app_search_algo;
@@ -341,6 +342,7 @@ mod ui_pickers;
 mod ui_quick_picker;
 mod ui_remote_connection;
 mod ui_remote_targets;
+mod ui_remote_update;
 mod ui_row;
 mod ui_scope_bubble_settings;
 mod ui_search_controls;
@@ -480,6 +482,18 @@ fn run_main() -> io::Result<Option<PathBuf>> {
         }
         cli::Command::UpdateSelfTest => {
             println!("{}", update::apply::self_description());
+            return Ok(None);
+        }
+        cli::Command::InstallOver {
+            executable,
+            manifest,
+            archive,
+        } => {
+            println!(
+                "{}",
+                update::install_over_cli(&executable, &manifest, &archive)
+                    .map_err(io::Error::other)?
+            );
             return Ok(None);
         }
         cli::Command::Update => {

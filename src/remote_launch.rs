@@ -69,6 +69,9 @@ pub(crate) struct Launch {
     args: Vec<OsString>,
     startup: crate::cli::RemoteStartup,
     host: Option<OsString>,
+    /// Windows only: SSH reads this file instead of console input.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    stdin: Option<PathBuf>,
 }
 // Matching a running transport still compares the actual commands.
 impl PartialEq for Launch {
@@ -87,6 +90,9 @@ pub(crate) struct Recipe {
 impl Recipe {
     pub(crate) fn matches(&self, launch: &Launch) -> bool {
         self.launch == *launch
+    }
+    pub(crate) fn launch(&self) -> &Launch {
+        &self.launch
     }
     pub(crate) fn target(&self) -> Option<crate::remote_targets::Target> {
         let split = self.launch.args.len().checked_sub(2)?;
@@ -135,6 +141,7 @@ impl Launch {
             args,
             startup: Default::default(),
             host: None,
+            stdin: None,
         }
     }
     pub(crate) fn with_startup(
@@ -149,6 +156,7 @@ impl Launch {
             args,
             startup,
             host: Some(host),
+            stdin: None,
         }
     }
     fn legacy_identity(&self) -> Vec<u8> {
@@ -218,6 +226,83 @@ impl Launch {
         cwd: &Path,
         trace: super::diagnostics::Attempt,
     ) -> io::Result<Setup> {
+        self.start_session(size, wake, cwd, trace, |io, recipe| {
+            let trace = io.trace.clone();
+            let result = discover(
+                io.reader,
+                io.writer,
+                io.output,
+                &io.wake,
+                io.attached,
+                &trace,
+            )
+            .map(|client| recipe.launch.workspace(client));
+            if let Err(error) = &result {
+                trace.event("Setup failed", &error.to_string());
+            }
+            result
+        })
+    }
+
+    /// The same SSH command with another remote command: the last argument.
+    pub(crate) fn with_remote_command(&self, command: String) -> Self {
+        let mut launch = self.clone();
+        if let Some(last) = launch.args.last_mut() {
+            *last = command.into();
+        }
+        launch
+    }
+
+    /// SSH sends `path` as the remote command's input, without a remote
+    /// terminal, which would change the bytes. Console input is slow on
+    /// Windows, so bulk data goes this way there.
+    #[cfg(windows)]
+    pub(crate) fn with_stdin_file(&self, path: PathBuf) -> Self {
+        let mut launch = self.clone();
+        let split = launch.args.len().saturating_sub(2);
+        let mut options: Vec<OsString> = launch.args[..split]
+            .iter()
+            .filter(|arg| !matches!(arg.to_str(), Some("-t" | "-tt" | "-ttt")))
+            .cloned()
+            .collect();
+        options.push("-T".into());
+        options.extend(launch.args[split..].iter().cloned());
+        launch.args = options;
+        launch.stdin = Some(path);
+        launch
+    }
+
+    pub(crate) fn startup(&self) -> &crate::cli::RemoteStartup {
+        &self.startup
+    }
+
+    /// The SSH host, as given on the command line or in a saved target.
+    pub(crate) fn host(&self) -> Option<String> {
+        let index = self.args.len().checked_sub(2)?;
+        Some(self.args[index].to_string_lossy().into_owned())
+    }
+
+    /// Run a remote shell command in the sign-in terminal. `work` reads its
+    /// output and may write to its input once the user has signed in.
+    pub(crate) fn start_script(
+        self,
+        size: ratatui::layout::Size,
+        wake: UiWake,
+        work: impl FnOnce(&mut ScriptIo) -> Result<String, String> + Send + 'static,
+    ) -> io::Result<Script> {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
+        let trace = super::diagnostics::Log::default().begin(&self.program);
+        self.start_session(size, wake, &cwd, trace, move |mut io, _| work(&mut io))
+    }
+
+    fn start_session<T: Send + 'static>(
+        self,
+        size: ratatui::layout::Size,
+        wake: UiWake,
+        cwd: &Path,
+        trace: super::diagnostics::Attempt,
+        work: impl FnOnce(ScriptIo, &Recipe) -> T + Send + 'static,
+    ) -> io::Result<Session<T>> {
         trace.event("Local directory", &cwd.to_string_lossy());
         let recipe = Arc::new(Recipe {
             launch: self.clone(),
@@ -225,7 +310,8 @@ impl Launch {
             diagnostics: trace.log.clone(),
         });
         #[cfg(windows)]
-        let transport = console::spawn(&self.program, &self.args, size, cwd)?;
+        let transport =
+            console::spawn(&self.program, &self.args, size, cwd, self.stdin.as_deref())?;
         #[cfg(not(windows))]
         let transport = {
             let pair = portable_pty::native_pty_system()
@@ -341,18 +427,16 @@ impl Launch {
         std::thread::Builder::new()
             .name("remote-login-output".into())
             .spawn(move || {
-                let result = discover(
-                    reader,
+                let io = ScriptIo {
+                    reader: Box::new(reader),
                     writer,
                     output,
-                    &output_wake,
+                    wake: output_wake.clone(),
                     attached,
-                    &output_trace,
-                )
-                .map(|client| output_recipe.launch.workspace(client));
-                if let Err(error) = &result {
-                    output_trace.event("Setup failed", &error.to_string());
-                }
+                    trace: output_trace,
+                    seen: Vec::new(),
+                };
+                let result = work(io, &output_recipe);
                 let _ = ready.send(result);
                 output_wake.notify();
             })?;
@@ -383,7 +467,7 @@ impl Launch {
                 }
                 exit_wake.notify();
             })?;
-        Ok(Setup {
+        Ok(Session {
             owned,
             incoming,
             endpoint,
@@ -392,6 +476,94 @@ impl Launch {
             recipe: Some(recipe),
         })
     }
+}
+
+/// Marks a line from a remote script. It is an OSC sequence, which the
+/// sign-in terminal ignores, so the user never sees it.
+const MARK: &[u8] = b"\x1b]5379;VTCU;";
+const MARK_END: u8 = 0x07;
+/// Keep at most this much unmatched output while looking for a mark.
+const MAX_SEEN: usize = 64 * 1024;
+
+/// The transport of a running remote command, used by its worker thread.
+pub(crate) struct ScriptIo {
+    reader: Box<dyn Read + Send>,
+    writer: SharedWriter,
+    output: mpsc::SyncSender<Vec<u8>>,
+    wake: UiWake,
+    attached: Arc<AtomicBool>,
+    trace: super::diagnostics::Attempt,
+    /// Output since the last mark, searched for the next one.
+    seen: Vec<u8>,
+}
+
+impl ScriptIo {
+    /// Printed by a POSIX shell script; `name` and `value` must not contain
+    /// BEL.
+    pub(crate) fn mark_command(name: &str, value: &str) -> String {
+        format!("printf '\\033]5379;VTCU;{name};%s\\007' {value}")
+    }
+
+    /// Wait for the next mark, showing everything else. Returns its name and
+    /// value.
+    pub(crate) fn next_mark(&mut self) -> Result<(String, String), String> {
+        let mut buffer = [0; 4096];
+        loop {
+            if let Some(mark) = take_mark(&mut self.seen) {
+                return Ok(mark);
+            }
+            let count = self
+                .reader
+                .read(&mut buffer)
+                .map_err(|error| format!("SSH output failed: {error}"))?;
+            if count == 0 {
+                self.trace.output("Transport output", &self.seen);
+                return Err("The SSH session ended before the command finished".into());
+            }
+            let bytes = &buffer[..count];
+            self.trace.output("Transport output", bytes);
+            self.seen.extend_from_slice(bytes);
+            if self.seen.len() > MAX_SEEN {
+                let keep = self.seen.len() - MAX_SEEN / 2;
+                self.seen.drain(..keep);
+            }
+            self.output
+                .send(bytes.to_vec())
+                .map_err(|_| "The command was cancelled".to_string())?;
+            self.wake.notify();
+        }
+    }
+
+    /// Wait for a mark called `name`.
+    pub(crate) fn expect(&mut self, name: &str) -> Result<String, String> {
+        let (found, value) = self.next_mark()?;
+        if found == name {
+            Ok(value)
+        } else {
+            Err(format!("Unexpected reply from the server: {found}"))
+        }
+    }
+
+    /// Send data to the command. The user's keys stop reaching it, so they
+    /// cannot mix with the data.
+    pub(crate) fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.attached.store(true, Ordering::Release);
+        self.writer
+            .write_all(bytes)
+            .and_then(|()| self.writer.flush())
+            .map_err(|error| format!("Could not send data over SSH: {error}"))
+    }
+}
+
+/// Remove everything up to the first complete mark and return it.
+fn take_mark(seen: &mut Vec<u8>) -> Option<(String, String)> {
+    let start = seen.windows(MARK.len()).position(|window| window == MARK)?;
+    let body = start + MARK.len();
+    let end = body + seen[body..].iter().position(|&byte| byte == MARK_END)?;
+    let text = String::from_utf8_lossy(&seen[body..end]).into_owned();
+    seen.drain(..=end);
+    let (name, value) = text.split_once(';').unwrap_or((&text, ""));
+    Some((name.to_owned(), value.to_owned()))
 }
 
 pub(crate) struct Process {
@@ -510,34 +682,36 @@ fn discover(
     }
 }
 
-pub(crate) struct Setup {
+/// An SSH transport during sign-in, and the worker that reads its output.
+pub(crate) struct Session<T> {
     owned: Arc<Process>,
     incoming: mpsc::Receiver<Vec<u8>>,
-    endpoint: mpsc::Receiver<io::Result<workspace::Workspace>>,
+    endpoint: mpsc::Receiver<T>,
     keys: mpsc::SyncSender<Input>,
     wake: UiWake,
     recipe: Option<Arc<Recipe>>,
 }
-impl Setup {
-    pub(crate) fn diagnostics(&self) -> super::diagnostics::Log {
-        self.owned.trace.log.clone()
-    }
-    pub(crate) fn poll_workspace(&self) -> Option<io::Result<workspace::Workspace>> {
+/// Connects to a headless service.
+pub(crate) type Setup = Session<io::Result<workspace::Workspace>>;
+/// Runs a remote command. The result is its success or failure message.
+pub(crate) type Script = Session<Result<String, String>>;
+
+impl Script {
+    pub(crate) fn poll_result(&self) -> Option<Result<String, String>> {
         match self.endpoint.try_recv() {
-            Ok(workspace) => Some(
-                workspace
-                    .map(|mut workspace| {
-                        workspace.connection = Some(self.owned.clone());
-                        workspace.recipe = self.recipe.clone();
-                        workspace
-                    })
-                    .map_err(|error| self.owned.trace.error(error)),
-            ),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Some(Err(io::Error::other("Remote setup worker stopped")))
-            }
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err("The remote command stopped".into())),
             Err(mpsc::TryRecvError::Empty) => None,
         }
+    }
+    pub(crate) fn log(&self) -> String {
+        self.owned.trace.log.report()
+    }
+}
+
+impl<T> Session<T> {
+    pub(crate) fn diagnostics(&self) -> super::diagnostics::Log {
+        self.owned.trace.log.clone()
     }
     pub(crate) fn take_output(&self) -> Option<Vec<u8>> {
         self.incoming.try_recv().ok()
@@ -580,6 +754,30 @@ impl Setup {
     }
     pub(crate) fn terminate(&self) {
         self.owned.terminate();
+    }
+}
+
+impl Setup {
+    pub(crate) fn poll_workspace(&self) -> Option<io::Result<workspace::Workspace>> {
+        match self.endpoint.try_recv() {
+            Ok(workspace) => Some(
+                workspace
+                    .map(|mut workspace| {
+                        workspace.connection = Some(self.owned.clone());
+                        workspace.recipe = self.recipe.clone();
+                        workspace
+                    })
+                    // A mismatch keeps its type: the UI offers a server update.
+                    .map_err(|error| match client::Mismatch::of(&error) {
+                        Some(_) => error,
+                        None => self.owned.trace.error(error),
+                    }),
+            ),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some(Err(io::Error::other("Remote setup worker stopped")))
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+        }
     }
     #[cfg(test)]
     pub(crate) fn workspace_for_test(self) -> io::Result<workspace::Workspace> {
@@ -671,9 +869,17 @@ impl Setup {
                     return Ok(Some(workspace));
                 }
                 Some(Err(error)) => {
+                    // This screen has no workbench to run the update in.
+                    let hint = if client::Mismatch::of(&error)
+                        .is_some_and(|hello| super::update::is_older(&hello.app_version))
+                    {
+                        "\n\nRun vtcode --update on the server, or connect from the Remote Explorer in VTCode, which can update it for you."
+                    } else {
+                        ""
+                    };
                     return Err(io::Error::new(
                         error.kind(),
-                        format!("{error}\n\n{}", self.owned.trace.log.report()),
+                        format!("{error}{hint}\n\n{}", self.owned.trace.log.report()),
                     ));
                 }
                 None => {}

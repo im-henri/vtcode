@@ -32,6 +32,7 @@ pub(super) fn spawn(
     args: &[OsString],
     size: ratatui::layout::Size,
     cwd: &Path,
+    stdin: Option<&Path>,
 ) -> io::Result<Transport> {
     let pair = portable_pty::native_pty_system()
         .openpty(portable_pty::PtySize {
@@ -43,15 +44,16 @@ pub(super) fn spawn(
         .map_err(io::Error::other)?;
     let mut input = channel::Pipe::new()?;
     let mut data = channel::Pipe::new_reader()?;
-    let host_args: Vec<_> = [
-        input.name.clone(),
-        data.name.clone(),
-        "--".into(),
-        program.to_owned(),
-    ]
-    .into_iter()
-    .chain(args.iter().cloned())
-    .collect();
+    let host_args: Vec<_> = [input.name.clone(), data.name.clone()]
+        .into_iter()
+        .chain(
+            stdin
+                .into_iter()
+                .flat_map(|path| ["--stdin".into(), path.as_os_str().to_owned()]),
+        )
+        .chain(["--".into(), program.to_owned()])
+        .chain(args.iter().cloned())
+        .collect();
     let mut command = portable_pty::CommandBuilder::new(crate::install::helper_executable());
     command.cwd(cwd);
     #[cfg(not(test))]

@@ -746,6 +746,13 @@ fn handle_paste_input_value(app: &mut App, value: std::borrow::Cow<'_, str>) {
         return;
     }
     if crate::ui_remote_targets::connection_has_focus(app)
+        && app.tabs[app.active_tab].kind
+            == crate::app::TabKind::RemoteConnection(crate::app_remote_update::TAB)
+    {
+        crate::ui_remote_update::paste(app, text);
+        return;
+    }
+    if crate::ui_remote_targets::connection_has_focus(app)
         && app.tabs[app.active_tab].kind != crate::app::TabKind::RemoteConnection(0)
         && app.paste_remote_target_login(text)
     {
@@ -842,6 +849,12 @@ pub(crate) fn handle_keyboard_input(
         let private_input = crate::ui_remote_targets::connection_has_focus(app)
             && if app.tabs[app.active_tab].kind == crate::app::TabKind::RemoteConnection(0) {
                 app.remote_connection.phase == crate::app_remote_connection::Phase::Connecting
+            } else if app.tabs[app.active_tab].kind
+                == crate::app::TabKind::RemoteConnection(crate::app_remote_update::TAB)
+            {
+                app.remote_update
+                    .as_ref()
+                    .is_some_and(crate::app_remote_update::Job::signing_in)
             } else {
                 app.remote_targets
                     .attempt

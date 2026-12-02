@@ -56,8 +56,11 @@ usage data. VTCode uses the system's trusted certificates.
 Both ends of an SSH connection need the same remote protocol, but can be
 different VTCode versions. **Help → About** shows the protocol. If an update
 changes it, VTCode says so and lists your saved servers before it restarts.
-Run `vtcode --update` on those servers too. It installs the latest release and
-only works with an install you own. Otherwise, ask whoever manages that install.
+When you connect to an older server, VTCode offers to update it, and can send
+the release from your computer if the server has no internet access. See
+[Updating the server](remote.md#updating-the-server). You can also run
+`vtcode --update` on the server. Both only work with an install you own.
+Otherwise, ask whoever manages that install.
 
 ## Safety
 

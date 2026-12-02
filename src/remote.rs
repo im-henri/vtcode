@@ -53,6 +53,8 @@ pub(crate) mod service;
 mod signal;
 #[path = "remote_text.rs"]
 pub(crate) mod text;
+#[path = "remote_update.rs"]
+pub(crate) mod update;
 #[path = "remote_watch.rs"]
 pub(crate) mod watch;
 #[path = "remote_wire.rs"]

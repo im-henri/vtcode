@@ -5,8 +5,8 @@ VTCode can run its UI locally while a headless VTCode on the remote host does th
 ## Connecting
 
 Install VTCode on both machines. The versions can differ, but both need the
-same remote protocol, shown in **Help → About**. Run `vtcode --update` on the
-server to [update it](updates.md). If `vtcode` is on the remote PATH, connect with `vtcode --remote user@host`. Use an SSH config alias in place
+same remote protocol, shown in **Help → About**. VTCode offers to update an
+older server for you; see [Updating the server](#updating-the-server). If `vtcode` is on the remote PATH, connect with `vtcode --remote user@host`. Use an SSH config alias in place
 of `user@host` if you have one.
 
 To open a specific project or use an executable outside the remote PATH, provide
@@ -20,6 +20,36 @@ The install directory is the directory containing `vtcode`. Leave it unset to
 use the remote PATH. The folder defaults to the remote working directory. VTCode
 quotes the paths for a POSIX-style remote shell. Quote paths with spaces or a
 leading `~/` on the command line so your local sheI ll passes them through to VTCode.
+
+## Updating the server
+
+When you connect, the server tells VTCode which version it runs. If it is
+older than the one on your computer, a notice asks **Update the server?**. If
+the server's version cannot work with yours at all, the connection stops and
+offers **Update Server** instead. **Not Now** stops asking about that server
+version until you restart VTCode.
+
+The update opens in a tab:
+
+1. VTCode runs `vtcode --update` on the server over a new SSH session. Sign in
+   there if SSH asks. The server downloads, checks and installs the latest
+   release itself.
+2. If that fails, for example because the server cannot reach GitHub, the tab
+   offers **Send From This Computer**. VTCode then downloads the release of
+   the version you are running, checks its signature, and sends it over SSH.
+   The server checks it again, then the new version installs itself in the
+   same way as an update.
+
+When the update came from a failed connection, VTCode connects again once it
+is done. An open connection keeps the old version until you reconnect.
+
+The update uses the target's SSH command and startup shell, but not its launch
+prefix: it runs on the machine you sign in to, not in a scheduler job. It
+updates the VTCode in the target's install directory, or the one on the
+server's PATH. Sending a release needs `sh`, `base64`, `tar`
+and `sha256sum` or `shasum` on the server, which Linux has. It only works for
+an install that you own; see [Updates](updates.md#when-vtcode-cannot-update-itself).
+`vtcode --update` on the server still works as before.
 
 ## Remote Explorer
 

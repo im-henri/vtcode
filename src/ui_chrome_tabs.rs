@@ -345,6 +345,8 @@ fn tab_display_name_with_duplicates<'a>(
     if let crate::app::TabKind::RemoteConnection(id) = tab.kind {
         return std::borrow::Cow::Owned(if id == 0 {
             "SSH: Reconnect".into()
+        } else if id == crate::app_remote_update::TAB {
+            crate::ui_remote_update::title(app)
         } else {
             app.remote_targets
                 .attempt

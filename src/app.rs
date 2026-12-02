@@ -68,6 +68,14 @@ pub(crate) struct App {
     pub(crate) remote_workspace: Option<crate::remote::workspace::Workspace>,
     pub(crate) remote_connection: crate::app_remote_connection::State,
     pub(crate) remote_targets: crate::app_remote_targets::State,
+    /// Updating an SSH server's VTCode, shown in its own tab.
+    pub(crate) remote_update: Option<crate::app_remote_update::Job>,
+    pub(crate) remote_update_offer: Option<(
+        crate::remote::update::Server,
+        crate::app_remote_update::After,
+    )>,
+    /// The connection whose version was compared with this one.
+    pub(crate) remote_update_checked: Option<u64>,
     pub(crate) side_notice: crate::ui_side_notice::State,
     pub(crate) window_launch_notice: crate::ui_side_notice::State,
     pub(crate) logs: crate::ui_logs::State,
@@ -1253,6 +1261,9 @@ impl App {
             remote_workspace: None,
             remote_connection: Default::default(),
             remote_targets: Default::default(),
+            remote_update: None,
+            remote_update_offer: None,
+            remote_update_checked: None,
             side_notice: Default::default(),
             window_launch_notice: Default::default(),
             logs: Default::default(),
@@ -2137,8 +2148,10 @@ impl App {
         if let Some(remote) = &self.remote_workspace {
             remote.apply_notifications(&self.background.sender, self.workspace_generation);
         }
-        let disconnected =
-            self.poll_remote_connection(deadline) | self.poll_remote_target(deadline);
+        let disconnected = self.poll_remote_connection(deadline)
+            | self.poll_remote_target(deadline)
+            | self.poll_remote_update(deadline);
+        self.check_remote_version();
         if self.workspace_visible {
             self.sync_diff_tab();
         }

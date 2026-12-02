@@ -3,6 +3,10 @@ use std::{ffi::OsString, io::Write, path::PathBuf};
 
 /// Hidden: an update runs the new executable with this before using it.
 pub(crate) const UPDATE_SELF_TEST: &str = "--update-self-test";
+/// Hidden: `--install-over EXECUTABLE MANIFEST ARCHIVE` installs this build
+/// over another install. A client runs it on a server that it sent the
+/// release to.
+pub(crate) const INSTALL_OVER: &str = "--install-over";
 
 pub(crate) const HELP: &str = concat!(
     "VTCode ",
@@ -86,6 +90,11 @@ pub(crate) enum Command {
     Update,
     Rollback,
     UpdateSelfTest,
+    InstallOver {
+        executable: PathBuf,
+        manifest: PathBuf,
+        archive: PathBuf,
+    },
     Remote {
         program: OsString,
         args: Vec<OsString>,
@@ -133,7 +142,7 @@ impl StartupField {
 }
 
 // Paths belong to the remote shell, regardless of the client's OS.
-fn quote_remote_path(path: &str) -> String {
+pub(crate) fn quote_remote_path(path: &str) -> String {
     if path == "~" {
         "\"$HOME\"".into()
     } else if let Some(relative) = path.strip_prefix("~/") {
@@ -160,7 +169,20 @@ impl RemoteStartup {
             }
         }
 
-        let executable = if self.install_dir.trim().is_empty() {
+        let mut command = format!("{} --headless", self.executable());
+        if !self.folder.is_empty() {
+            command.push_str(" -- ");
+            command.push_str(&quote_remote_path(&self.folder));
+        }
+        if !self.launch_prefix.trim().is_empty() {
+            command = format!("{} {command}", self.launch_prefix.trim());
+        }
+        self.in_shell(command).map_err(|error| (Shell, error))
+    }
+
+    /// The remote executable, quoted for a POSIX shell.
+    pub(crate) fn executable(&self) -> String {
+        if self.install_dir.trim().is_empty() {
             "vtcode".into()
         } else {
             let directory = self.install_dir.trim_end_matches('/');
@@ -171,24 +193,20 @@ impl RemoteStartup {
             } else {
                 quote_remote_path(&path)
             }
-        };
-        let mut command = format!("{executable} --headless");
-        if !self.folder.is_empty() {
-            command.push_str(" -- ");
-            command.push_str(&quote_remote_path(&self.folder));
         }
-        if !self.launch_prefix.trim().is_empty() {
-            command = format!("{} {command}", self.launch_prefix.trim());
+    }
+
+    /// Run `command` through the startup shell, if there is one.
+    pub(crate) fn in_shell(&self, command: String) -> Result<String, String> {
+        if self.shell.trim().is_empty() {
+            return Ok(command);
         }
-        if !self.shell.trim().is_empty() {
-            let shell = command_words(&self.shell).map_err(|error| (Shell, error))?;
-            command = format!(
-                "{} {}",
-                shell_words::join(shell),
-                shell_words::quote(&command)
-            );
-        }
-        Ok(command)
+        let shell = command_words(&self.shell)?;
+        Ok(format!(
+            "{} {}",
+            shell_words::join(shell),
+            shell_words::quote(&command)
+        ))
     }
 }
 
@@ -317,6 +335,17 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
             return Err("unexpected arguments after the detached window endpoint".into());
         }
         return Ok(Command::DetachedWindow(endpoint));
+    }
+    if args.peek().is_some_and(|arg| arg == INSTALL_OVER) {
+        args.next();
+        let paths: Vec<PathBuf> = args.map(PathBuf::from).collect();
+        let [executable, manifest, archive] = <[PathBuf; 3]>::try_from(paths)
+            .map_err(|_| format!("{INSTALL_OVER} takes EXECUTABLE MANIFEST ARCHIVE"))?;
+        return Ok(Command::InstallOver {
+            executable,
+            manifest,
+            archive,
+        });
     }
     let update = match args.peek().and_then(|arg| arg.to_str()) {
         Some("--update") => Some(Command::Update),
