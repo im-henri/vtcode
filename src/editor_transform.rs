@@ -453,13 +453,16 @@ impl Editor {
                 return;
             }
             self.save_undo();
+            // Changes run bottom-up, so the last one is the first line.
+            let (first, last) = (changes[changes.len() - 1].0, changes[0].0);
             // Capture original offsets before replacing anything: adjacent CR and
-            // LF temporarily form CRLF while a conversion is in progress.
-            for (index, start, end) in changes {
+            // LF temporarily form CRLF while a conversion is in progress, so
+            // mark the range once the line count is back to its final value.
+            for (_, start, end) in changes {
                 self.rope.remove(start..end);
                 self.rope.insert(start, ending);
-                self.mark_syntax_dirty_range(index, index);
             }
+            self.mark_syntax_dirty_range(first, last);
             self.modified = true;
         })
     }
