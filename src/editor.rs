@@ -47,6 +47,8 @@ pub(crate) struct PreparedGitLineStatus {
     signature: u64,
     pub(crate) index: Option<Arc<GitIndexLineStatus>>,
     pub(crate) untracked: bool,
+    /// Unmerged-file markers are in this saved snapshot's coordinates.
+    pub(crate) conflict_source: Option<Rope>,
 }
 
 /// Staged markers in index coordinates, for when the buffer has returned to
@@ -121,6 +123,7 @@ impl PreparedGitLineStatus {
             signature,
             index: None,
             untracked: false,
+            conflict_source: None,
         }
     }
 
@@ -753,6 +756,8 @@ pub(crate) struct Editor {
     unsaved_diff_dirty_through: Option<usize>,
     /// Sparse Git markers used by overview widgets.
     git_change_lines: Arc<[(usize, LineChanges)]>,
+    git_conflict_source: Option<Rope>,
+    git_conflict_projection: Option<Arc<[(usize, LineChanges)]>>,
     git_line_status_signature: u64,
     git_line_index: Option<Arc<GitIndexLineStatus>>,
     git_index_match: Option<Rope>,
@@ -940,6 +945,8 @@ impl Editor {
             unsaved_diff_dirty_from: None,
             unsaved_diff_dirty_through: None,
             git_change_lines: Arc::from([]),
+            git_conflict_source: None,
+            git_conflict_projection: None,
             git_line_status_signature: 0,
             git_line_index: None,
             git_index_match: None,
@@ -1550,6 +1557,9 @@ impl Editor {
     }
 
     pub(crate) fn prepare_live_unsaved_diff(&mut self) {
+        if self.unsaved_diff_cache.0 != self.content_version {
+            self.clear_conflict_git_projection();
+        }
         self.insertion_anchors = self
             .insertion_anchors
             .take()
@@ -1586,6 +1596,7 @@ impl Editor {
         }
         if self.unsaved_diff_cache.0 != version || self.unsaved_diff_cache.1 != changes {
             self.unsaved_diff_cache = (version, changes);
+            self.update_conflict_git_projection();
             self.overview_change_revision = self.overview_change_revision.wrapping_add(1);
         }
         self.unsaved_diff_dirty_from = None;
@@ -1596,6 +1607,7 @@ impl Editor {
     pub(crate) fn invalidate_unsaved_diff_version(&mut self) {
         self.unsaved_diff_cache.0 = u64::MAX;
         self.live_unsaved_diff_attempt = None;
+        self.clear_conflict_git_projection();
     }
 
     pub(crate) fn invalidate_unsaved_diff_cache(&mut self) {
@@ -1610,6 +1622,7 @@ impl Editor {
 
     pub(crate) fn reset_unsaved_diff_cache(&mut self) {
         self.unsaved_diff_cache = (self.content_version, UnsavedDiff::default());
+        self.git_conflict_projection = None;
         self.live_unsaved_diff_attempt = None;
         self.unsaved_diff_dirty_from = None;
         self.unsaved_diff_dirty_through = None;
@@ -1689,13 +1702,21 @@ impl Editor {
     pub(crate) fn set_prepared_git_line_status(&mut self, status: PreparedGitLineStatus) -> bool {
         self.git_line_status_untracked = status.untracked;
         let index_changed = self.set_git_index_line_status(status.index);
+        let same_conflict_source = match (&self.git_conflict_source, &status.conflict_source) {
+            (Some(old), Some(new)) => old.is_instance(new),
+            (None, None) => true,
+            _ => false,
+        };
         if self.git_line_status.len() == status.markers.len()
             && self.git_line_status_signature == status.signature
+            && same_conflict_source
         {
             return index_changed;
         }
         self.git_line_status = status.markers;
         self.git_change_lines = status.changes;
+        self.git_conflict_source = status.conflict_source;
+        self.update_conflict_git_projection();
         self.git_line_status_signature = status.signature;
         self.overview_change_revision = self.overview_change_revision.wrapping_add(1);
         true
@@ -1724,7 +1745,13 @@ impl Editor {
         self.git_line_status_untracked = false;
         self.git_index_match = None;
         let had_index = self.git_line_index.take().is_some();
-        if self.git_line_status.is_empty() && self.git_change_lines.is_empty() && !had_index {
+        let was_conflicted = self.git_conflict_source.take().is_some();
+        self.git_conflict_projection = None;
+        if self.git_line_status.is_empty()
+            && self.git_change_lines.is_empty()
+            && !had_index
+            && !was_conflicted
+        {
             return;
         }
         self.git_line_status = Arc::from([]);
@@ -1733,14 +1760,73 @@ impl Editor {
         self.overview_change_revision = self.overview_change_revision.wrapping_add(1);
     }
 
+    fn clear_conflict_git_projection(&mut self) {
+        if self.git_conflict_projection.take().is_some() {
+            self.overview_change_revision = self.overview_change_revision.wrapping_add(1);
+        }
+    }
+
+    fn update_conflict_git_projection(&mut self) {
+        self.git_conflict_projection = self.git_conflict_source.as_ref().and_then(|source| {
+            if !self.modified
+                || self.unsaved_diff_cache.0 != self.content_version
+                || !self
+                    .saved_rope
+                    .as_ref()
+                    .is_some_and(|saved| saved.is_instance(source))
+            {
+                return None;
+            }
+            // Only keep markers on unchanged lines. Removed conflict text has
+            // no live row, and replacements have their own unsaved markers.
+            let changes = self
+                .unsaved_diff_cache
+                .1
+                .equal_lines
+                .iter()
+                .flat_map(|(old, new)| {
+                    let first = self
+                        .git_change_lines
+                        .partition_point(|&(line, _)| line < *old);
+                    let last = self
+                        .git_change_lines
+                        .partition_point(|&(line, _)| line < old + new.len());
+                    self.git_change_lines[first..last]
+                        .iter()
+                        .map(move |&(line, change)| (new.start + (line - old), change))
+                });
+            Some(changes.collect())
+        });
+    }
+
+    pub(crate) fn git_change_source(&self) -> Option<&Arc<[(usize, LineChanges)]>> {
+        if let Some(index) = self.matching_git_index() {
+            return Some(&index.staged);
+        }
+        if let Some(source) = &self.git_conflict_source {
+            if !source.is_instance(self.saved_rope.as_ref().unwrap_or(&self.rope)) {
+                return None;
+            }
+            if self.modified && !source.is_instance(&self.rope) {
+                // A pending live diff cannot provide reliable buffer positions.
+                return self
+                    .git_conflict_projection
+                    .as_ref()
+                    .filter(|_| self.unsaved_diff_cache.0 == self.content_version);
+            }
+        }
+        Some(&self.git_change_lines)
+    }
+
     pub(crate) fn git_change_lines(&self) -> &[(usize, LineChanges)] {
-        self.matching_git_index()
-            .map_or(&self.git_change_lines, |index| &index.staged)
+        self.git_change_source().map_or(&[], Arc::as_ref)
     }
 
     fn git_changes_at(&self, line: usize) -> LineChanges {
         let changes = if let Some(index) = self.matching_git_index() {
             &index.staged
+        } else if self.git_conflict_source.is_some() {
+            self.git_change_lines()
         } else if self
             .git_line_status
             .get(line)
@@ -1760,12 +1846,17 @@ impl Editor {
             .merge(self.unsaved_line_changes(line))
     }
 
+    #[cfg(test)]
     pub(crate) fn git_line_status(&self) -> &[char] {
         &self.git_line_status
     }
 
     pub(crate) fn git_line_status_len(&self) -> usize {
-        self.git_line_status.len()
+        if self.git_conflict_source.is_some() {
+            self.line_count()
+        } else {
+            self.git_line_status.len()
+        }
     }
 
     pub(crate) fn has_git_line_changes(&self) -> bool {
@@ -1779,6 +1870,7 @@ impl Editor {
             signature: self.git_line_status_signature,
             index: self.git_line_index.clone(),
             untracked: self.git_line_status_untracked,
+            conflict_source: self.git_conflict_source.clone(),
         }
     }
 
@@ -1831,10 +1923,18 @@ impl Editor {
         if unsaved != ' ' {
             return unsaved;
         }
-        if !self.git_line_status.is_empty() {
-            return self.git_line_status.get(line).copied().unwrap_or(' ');
-        };
-        ' '
+        self.git_marker_at(line)
+    }
+
+    pub(crate) fn git_marker_at(&self, line: usize) -> char {
+        if self.git_conflict_source.is_some() {
+            return match self.git_changes_at(line).unstaged() {
+                Some(crate::line_changes::ChangeKind::Removed) => 'D',
+                Some(_) => 'U',
+                None => ' ',
+            };
+        }
+        self.git_line_status.get(line).copied().unwrap_or(' ')
     }
 
     pub(crate) fn line_hunk_status(&self, line: usize) -> char {

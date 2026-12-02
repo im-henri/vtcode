@@ -292,7 +292,7 @@ pub(crate) struct EditorChangeIndexEntry {
     index: std::sync::Arc<ChangeLineIndex>,
     // Retain immutable sources so allocation addresses cannot be reused while
     // their index is cached. Each editor keeps only its latest source.
-    _git_source: Option<crate::editor::PreparedGitLineStatus>,
+    _git_source: Option<std::sync::Arc<[(usize, crate::line_changes::LineChanges)]>>,
     _compare_source: Option<std::sync::Arc<crate::app::DiffRenderCache>>,
 }
 
@@ -344,7 +344,11 @@ pub(crate) fn refresh_editor_change_index(app: &mut App, diff_changes: Option<&[
         } else {
             ChangeLineIndex::from_changes(editor.git_change_lines())
         }),
-        _git_source: (!compare).then(|| editor.prepared_git_line_status()),
+        _git_source: if compare {
+            None
+        } else {
+            editor.git_change_source().cloned()
+        },
         _compare_source: compare.then(|| std::sync::Arc::clone(&app.diff_render_cache)),
     };
     app.editor_change_index_cache

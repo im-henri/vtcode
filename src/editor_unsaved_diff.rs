@@ -92,6 +92,8 @@ pub(crate) struct UnsavedDiff {
     pub added_ranges: Vec<Range<usize>>,
     /// Deletions anchored to the following line, or the last row at EOF.
     pub removed_lines: Vec<usize>,
+    /// Saved-line start and the corresponding equal range in the live buffer.
+    pub(crate) equal_lines: Vec<(usize, Range<usize>)>,
 }
 
 impl UnsavedDiff {
@@ -232,26 +234,24 @@ fn compute(
     let old_range = first..old_end;
     let new_range = first..new_end;
     let mut ops = changed_ops(saved, current, old_range, new_range, deadline, &stop)?;
-    if !anchors.is_empty() && ops.iter().any(|op| matches!(op, DiffOp::Insert { .. })) {
-        // Include the clipped equal rows so insertions can be anchored within
-        // identical lines on either side of the changed window.
-        if first != 0 {
-            ops.insert(
-                0,
-                DiffOp::Equal {
-                    old_index: 0,
-                    new_index: 0,
-                    len: first,
-                },
-            );
-        }
-        if new_end < new_count {
-            ops.push(DiffOp::Equal {
-                old_index: old_end,
-                new_index: new_end,
-                len: new_count - new_end,
-            });
-        }
+    // Include the clipped equal rows both for anchoring insertions and for
+    // projecting saved Git markers into the current buffer.
+    if first != 0 {
+        ops.insert(
+            0,
+            DiffOp::Equal {
+                old_index: 0,
+                new_index: 0,
+                len: first,
+            },
+        );
+    }
+    if new_end < new_count {
+        ops.push(DiffOp::Equal {
+            old_index: old_end,
+            new_index: new_end,
+            len: new_count - new_end,
+        });
     }
     let ops = crate::line_changes::anchor_insertions(&ops, anchors, |a, b| {
         (!stop()).then(|| line_content(current.line(a)) == line_content(current.line(b)))
@@ -284,7 +284,9 @@ fn compute(
                     result.changed_ranges.push(range);
                 }
             }
-            DiffOp::Equal { .. } => {}
+            DiffOp::Equal { old_index, .. } => {
+                result.equal_lines.push((old_index, op.new_range()));
+            }
         }
     }
     Some(result)

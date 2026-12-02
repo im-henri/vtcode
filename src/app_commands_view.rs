@@ -1,34 +1,37 @@
 use crate::app::{App, PaletteCommand, TabDropZone, TabKind};
 
 fn git_hunk_target(editor: &crate::editor::Editor, forward: bool) -> Option<usize> {
-    let statuses = editor.git_line_status();
-    let statuses = &statuses[..statuses.len().min(editor.rope.len_lines())];
-    let cursor = editor.cursor_line.min(statuses.len());
-    let current = statuses.get(cursor).copied().unwrap_or(' ');
-    let markers = statuses.iter().copied().enumerate();
+    let len = editor.git_line_status_len().min(editor.line_count());
+    let cursor = editor.cursor_line.min(len);
+    let current = if cursor < len {
+        editor.git_marker_at(cursor)
+    } else {
+        ' '
+    };
+    let markers = || (0..len).map(|line| (line, editor.git_marker_at(line)));
     let same_change = |&(_, marker): &(usize, char)| current != ' ' && marker == current;
     let changed = |&(_, marker): &(usize, char)| marker != ' ';
     if forward {
-        return markers
+        return markers()
             .skip(cursor + 1)
             .skip_while(same_change)
             .find(changed)
             .map(|(line, _)| line)
-            .or_else(|| statuses.iter().position(|&marker| marker != ' '));
+            .or_else(|| markers().find(changed).map(|(line, _)| line));
     }
 
-    let line = markers
+    let line = markers()
         .take(cursor)
         .rev()
         .skip_while(same_change)
         .find(changed)
         .map(|(line, _)| line)
-        .or_else(|| statuses.iter().rposition(|&marker| marker != ' '))?;
+        .or_else(|| markers().rfind(changed).map(|(line, _)| line))?;
     Some(
-        statuses[..line]
-            .iter()
-            .rposition(|&marker| marker == ' ')
-            .map_or(0, |line| line + 1),
+        markers()
+            .take(line)
+            .rfind(|&(_, marker)| marker == ' ')
+            .map_or(0, |(line, _)| line + 1),
     )
 }
 

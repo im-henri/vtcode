@@ -115,13 +115,25 @@ fn reference_diff(saved: &Rope, current: &Rope) -> UnsavedDiff {
             .filter_map(|op| matches!(op, similar::DiffOp::Insert { .. }).then(|| op.new_range()))
             .collect(),
         removed_lines,
+        equal_lines: Vec::new(),
     }
 }
 
 fn assert_same(saved: &Rope, current: &Rope) {
     assert_eq!(crate::rope_changes::equal(saved, current), saved == current);
-    let expected = reference_diff(saved, current);
+    let mut expected = reference_diff(saved, current);
     let actual = compute_unsaved_diff_markers(saved, current);
+    for (old, new) in &actual.equal_lines {
+        for (offset, line) in new.clone().enumerate() {
+            let saved = saved.line(old + offset).to_string();
+            let current = current.line(line).to_string();
+            assert_eq!(
+                saved.trim_end_matches(['\r', '\n']),
+                current.trim_end_matches(['\r', '\n'])
+            );
+        }
+    }
+    expected.equal_lines = actual.equal_lines.clone();
     assert_eq!(
         actual,
         expected,

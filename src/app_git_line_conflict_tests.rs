@@ -243,10 +243,55 @@ fn check_unmerged_file_markers(remote: bool) {
     app.sc_visibility.untracked = false;
     refresh(&mut app);
     assert_sparse_conflict_markers(&mut app);
+    for action in ["current", "incoming"] {
+        app.prepare_merge_conflicts();
+        app.wait_for_background(Duration::from_secs(10), |app| {
+            let editor = app.editor().unwrap();
+            editor.merge_conflicts.current(&editor.rope).is_some()
+        });
+        app.merge_action(action, None);
+        assert!(app.editor().unwrap().modified);
+        assert_live_conflict_gutter(&app);
+    }
+    // A watcher or Source Control refresh must not put saved-row markers back
+    // on the edited buffer or truncate the shifted change near the end.
+    refresh(&mut app);
+    assert_live_conflict_gutter(&app);
+    app.editor_mut().unwrap().undo();
+    assert_live_conflict_gutter(&app);
+    app.editor_mut().unwrap().redo();
+    assert_live_conflict_gutter(&app);
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("file.txt")).unwrap(),
+        text
+    );
     assert_eq!(
         std::fs::read(repo.path().join("index")).unwrap(),
         original_index
     );
+}
+
+fn assert_live_conflict_gutter(app: &App) {
+    let editor = app.editor().unwrap();
+    let index = Index::update(None, editor.rope.clone());
+    for (line, text) in editor.rope.lines().enumerate() {
+        if index.region_for_line(line).is_some() {
+            continue;
+        }
+        let text = text.to_string();
+        if text.starts_with("unchanged line") {
+            assert_eq!(editor.git_marker_at(line), ' ', "line {line}: {text}");
+        } else if text.starts_with("incoming independent") {
+            assert_eq!(editor.line_diff_status(line), 'U', "line {line}: {text}");
+            assert!(
+                editor
+                    .git_change_lines()
+                    .iter()
+                    .any(|&(changed, _)| changed == line),
+                "the overview must use the same live line number"
+            );
+        }
+    }
 }
 
 #[test]

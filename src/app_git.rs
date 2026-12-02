@@ -2781,9 +2781,19 @@ impl App {
             };
             let (projected, unstaged) =
                 compute_worktree_line_diffs(&staged, &index_lines, &worktree_lines, anchors);
-            let status =
-                crate::editor::PreparedGitLineStatus::from_diffs(line_count, &projected, &unstaged);
-            if !conflicted && index.is_some() {
+            let mut status = crate::editor::PreparedGitLineStatus::from_diffs(
+                if conflicted {
+                    saved_snapshot.len_lines()
+                } else {
+                    line_count
+                },
+                &projected,
+                &unstaged,
+            );
+            if conflicted {
+                status.conflict_source = Some(saved_snapshot.clone());
+                status
+            } else if index.is_some() {
                 status.with_index(
                     path,
                     index_text,

@@ -5765,6 +5765,10 @@ impl App {
         let mut changed = false;
         let mut stale = false;
         let hidden = status.untracked && !self.sc_visibility.untracked;
+        let active = self
+            .tabs
+            .get(self.active_tab)
+            .map(|tab| tab.editor.navigation_id);
         for tab in self
             .tabs
             .iter_mut()
@@ -5776,15 +5780,23 @@ impl App {
                     // restore hidden markers, including in inactive panes.
                     changed |= tab.editor.has_git_line_changes();
                     tab.editor.clear_git_line_status();
-                } else if tab.editor.rope.len_lines() == status.len() {
+                } else if status.conflict_source.as_ref().map_or_else(
+                    || tab.editor.rope.len_lines() == status.len(),
+                    |source| {
+                        source
+                            .is_instance(tab.editor.saved_rope.as_ref().unwrap_or(&tab.editor.rope))
+                    },
+                ) {
                     changed |= tab.editor.set_prepared_git_line_status(status.clone());
                 } else {
-                    // The row projection may be stale after an edit or undo.
+                    // This result no longer describes the saved text or the
+                    // editor's line count.
                     // The index is independent of the buffer's row count.
                     if let Some(index) = &status.index {
                         changed |= tab.editor.set_git_index_line_status(Some(index.clone()));
                     }
-                    stale = true;
+                    stale |= status.conflict_source.is_none()
+                        || active == Some(tab.editor.navigation_id);
                 }
             }
         }
