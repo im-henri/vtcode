@@ -30,6 +30,7 @@ pub(crate) type OverviewChangeRowsKey = (
 );
 pub(crate) type CursorWordKey = (u64, usize, usize, u64);
 
+pub(crate) use types::SAVED_CONFLICT_RESOLUTION;
 #[cfg(test)]
 pub(crate) use types::compute_file_diff;
 pub(crate) use types::{

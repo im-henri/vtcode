@@ -588,18 +588,20 @@ pub(crate) fn read_source_control_status<P: Ord>(
                         .head_to_index()
                         .or_else(|| entry.index_to_workdir())
                         .and_then(|delta| {
-                            delta
-                                .new_file()
-                                .path()
-                                .or_else(|| delta.old_file().path())
-                                .map(&format_path)
+                            delta.new_file().path().or_else(|| delta.old_file().path())
                         });
                     if let Some(path) = path {
                         files.push(GitFileChange {
                             directory: false,
-                            path,
+                            path: format_path(path),
                             original_path: None,
-                            status: '!',
+                            status: changes::conflict_status(
+                                repo,
+                                index.as_ref(),
+                                workdir.as_deref(),
+                                path,
+                                cancel,
+                            ),
                             staged: false,
                         });
                     }
@@ -693,7 +695,7 @@ pub(crate) fn read_source_control_status<P: Ord>(
         }
     }
     let group = |file: &GitFileChange<P>| {
-        if file.status == '!' {
+        if file.is_unmerged() {
             0
         } else if file.staged {
             1
@@ -1454,7 +1456,7 @@ impl App {
             self.open_source_control_entry(&change);
             return;
         }
-        if change.status == '!' {
+        if change.is_unmerged() {
             self.open_file(&file_path);
             self.active_pane = crate::app::ActivePane::Editor;
             return;

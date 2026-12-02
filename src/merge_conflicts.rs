@@ -402,32 +402,53 @@ impl Cache {
 /// conflicted, so ordinary tracked examples containing markers remain valid.
 pub(crate) fn has_markers_in_reader(mut input: impl std::io::Read) -> std::io::Result<bool> {
     let mut buffer = [0; 16 * 1024];
-    let (mut beginning, mut run, mut symbol) = (true, 0usize, 0u8);
+    let mut markers = MarkerScan::default();
     loop {
         let count = input.read(&mut buffer)?;
         if count == 0 {
-            return Ok(run >= 7);
+            return Ok(markers.run >= 7);
         }
-        for &byte in &buffer[..count] {
-            if beginning {
-                if run == 0 && matches!(byte, b'<' | b'>' | b'|' | b'=') {
-                    symbol = byte;
-                    run = 1;
-                } else if run > 0 && byte == symbol {
-                    run += 1;
+        if markers.feed(&buffer[..count]) {
+            return Ok(true);
+        }
+    }
+}
+
+pub(crate) fn has_markers_in_text(text: &Rope) -> bool {
+    let mut markers = MarkerScan::default();
+    text.chunks().any(|chunk| markers.feed(chunk.as_bytes())) || markers.run >= 7
+}
+
+#[derive(Default)]
+struct MarkerScan {
+    in_body: bool,
+    run: usize,
+    symbol: u8,
+}
+
+impl MarkerScan {
+    fn feed(&mut self, bytes: &[u8]) -> bool {
+        for &byte in bytes {
+            if !self.in_body {
+                if self.run == 0 && matches!(byte, b'<' | b'>' | b'|' | b'=') {
+                    self.symbol = byte;
+                    self.run = 1;
+                } else if self.run > 0 && byte == self.symbol {
+                    self.run += 1;
                 } else {
-                    if run >= 7 && byte.is_ascii_whitespace() {
-                        return Ok(true);
+                    if self.run >= 7 && byte.is_ascii_whitespace() {
+                        return true;
                     }
-                    beginning = false;
-                    run = 0;
+                    self.in_body = true;
+                    self.run = 0;
                 }
             }
             if matches!(byte, b'\r' | b'\n') {
-                beginning = true;
-                run = 0;
+                self.in_body = false;
+                self.run = 0;
             }
         }
+        false
     }
 }
 

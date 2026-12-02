@@ -22,7 +22,7 @@ pub(crate) fn read_stats<P: AsRef<Path>>(
     root: &Path,
     change: &GitFileChange<P>,
 ) -> Result<ChangeStats, git2::Error> {
-    if change.directory || change.status == '!' {
+    if change.directory || change.is_unmerged() {
         return Ok(ChangeStats::Unavailable);
     }
     let repo = git2::Repository::open(root)?;
@@ -209,7 +209,7 @@ pub(crate) fn poll(app: &mut App, now: Instant) {
     app.source_control_file_hover.active = Some(app.background.spawn_cancellable(
         "git-file-stats",
         move |cancel| {
-            let stats = if cancel.is_cancelled() || file.status == '!' {
+            let stats = if cancel.is_cancelled() || file.is_unmerged() {
                 ChangeStats::Unavailable
             } else if let Some(remote) = remote {
                 remote

@@ -16,7 +16,7 @@ impl Group {
     pub const ALL: [Self; 4] = [Self::Merge, Self::Staged, Self::Unstaged, Self::Untracked];
 
     pub fn of(file: &GitFileChange) -> Self {
-        if file.status == '!' {
+        if file.is_unmerged() {
             Self::Merge
         } else if file.staged {
             Self::Staged
@@ -92,7 +92,7 @@ pub(crate) struct Layout {
 
 impl Layout {
     pub fn new(files: &[GitFileChange], visibility: Visibility, collapsed: [bool; 4]) -> Self {
-        let merge = files.partition_point(|file| file.status == '!');
+        let merge = files.partition_point(GitFileChange::is_unmerged);
         let staged = merge + files[merge..].partition_point(|file| file.staged);
         let tracked = staged + files[staged..].partition_point(|file| file.status != '?');
         let boundaries = [0, merge, staged, tracked, files.len()];

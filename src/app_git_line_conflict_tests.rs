@@ -250,6 +250,129 @@ fn check_unmerged_file_markers(remote: bool) {
 }
 
 #[test]
+fn saved_merge_resolution_has_a_checkmark_until_staged() {
+    use crate::app::SAVED_CONFLICT_RESOLUTION;
+    use crate::source_control_rows::Group;
+
+    for remote in [false, true] {
+        let (directory, repo, _) = merged_repository();
+        let workspace = remote.then(|| {
+            crate::remote::workspace::Workspace::new(crate::remote::tests::connection(
+                directory.path(),
+                Arc::default(),
+                Arc::default(),
+            ))
+        });
+        let root = workspace.as_ref().map_or_else(
+            || directory.path().to_owned(),
+            |remote| remote.view_root.clone(),
+        );
+        let path = root.join("file.txt");
+        let mut app = App::new_deferred(root);
+        if let Some(remote) = &workspace {
+            remote.client.set_wake(app.background.wake_handle());
+        }
+        app.remote_workspace = workspace;
+        app.source_control_enabled = true;
+        app.open_file(&path);
+        app.refresh_source_control_async();
+        app.wait_for_background(Duration::from_secs(10), |app| {
+            app.editor().is_some_and(|editor| !editor.bg_loading)
+                && app
+                    .source_control_files
+                    .iter()
+                    .any(|file| file.status == '!')
+        });
+
+        for expected in ['!', SAVED_CONFLICT_RESOLUTION] {
+            let editor = app.editor_mut().unwrap();
+            let index = Index::update(None, editor.rope.clone());
+            assert!(editor.resolve_conflict(index.regions[0].start, "current"));
+            assert!(editor.modified);
+            assert_eq!(app.source_control_files[0].status, '!');
+            app.save_current_file();
+            app.wait_for_background(Duration::from_secs(10), |app| {
+                app.editor().is_some_and(|editor| !editor.modified)
+                    && !app.bg_git_status_running
+                    && app
+                        .source_control_files
+                        .first()
+                        .is_some_and(|file| file.status == expected)
+            });
+        }
+
+        let resolved = app.source_control_files[0].clone();
+        assert_eq!(Group::of(&resolved), Group::Merge);
+        assert!(!resolved.staged);
+        assert!(
+            git2::Repository::open(directory.path())
+                .unwrap()
+                .index()
+                .unwrap()
+                .has_conflicts()
+        );
+        let mut encoded = serde_json::to_value(&resolved).unwrap();
+        assert_eq!(encoded["status"], "!");
+        assert_eq!(encoded["resolution_saved"], true);
+        encoded.as_object_mut().unwrap().remove("resolution_saved");
+        assert_eq!(
+            serde_json::from_value::<GitFileChange>(encoded)
+                .unwrap()
+                .status,
+            '!'
+        );
+
+        app.sc_graph_collapsed = true;
+        let mut terminal = Terminal::new(TestBackend::new(48, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                crate::ui_source_control::draw_source_control_sidebar(
+                    frame,
+                    &mut app,
+                    frame.area(),
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let lines: Vec<String> = (0..20)
+            .map(|y| (0..48).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        assert!(
+            lines.iter().any(|line| line.contains("Merge Changes")),
+            "{lines:#?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("file.txt") && line.trim_end().ends_with("✓")),
+            "{lines:#?}"
+        );
+
+        if !remote
+            && let Some(files) = crate::git_status::read(
+                &repo,
+                false,
+                &crate::background::CancellationToken::new(),
+                Path::to_path_buf,
+            )
+            .unwrap()
+        {
+            assert_eq!(files[0].status, SAVED_CONFLICT_RESOLUTION);
+        }
+        app.git_stage_changes(vec![resolved]);
+        app.wait_for_background(Duration::from_secs(10), |app| {
+            app.source_control_files
+                .iter()
+                .any(|file| file.path == "file.txt" && file.staged)
+                && !app
+                    .source_control_files
+                    .iter()
+                    .any(GitFileChange::is_unmerged)
+        });
+    }
+}
+
+#[test]
 fn unmerged_line_baselines_handle_deleted_sides_and_keep_real_head_and_index_separate() {
     use crate::remote::{Command, RemotePath, Reply};
     let (directory, repo, _) = merged_repository();

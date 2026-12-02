@@ -27,9 +27,10 @@ In **Source Control → Actions**, choose **Rebase Current Branch…** or
 **Cherry-pick Commit…** to start an operation. Enter the base branch or commit;
 cherry-picking also uses the selected Graph commit when the Graph is open.
 Operations started in the terminal appear in Source Control too, including over
-SSH. Resolve each conflict, save the file, and stage its resolution. The operation
-card explains any remaining blockers and enables **Continue Rebase** or
-**Continue Cherry-pick** when the repository is ready. **Skip Commit…** and
+SSH. Resolve each conflict, save the file, and stage its resolution. A **✓**
+beside a file in **Merge Changes** shows that its saved text resolution is ready
+to stage. The operation card explains any remaining blockers and enables
+**Continue Rebase** or **Continue Cherry-pick** when the repository is ready. **Skip Commit…** and
 **Abort…** ask for confirmation before discarding resolution changes.
 
 ## Tabs and windows

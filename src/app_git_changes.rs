@@ -98,7 +98,7 @@ pub(crate) fn stage<P: AsRef<Path>>(
             continue;
         }
         if change.status == 'D'
-            || change.status == '!'
+            || change.is_unmerged()
                 && repo.workdir().is_some_and(|root| {
                     std::fs::symlink_metadata(root.join(path))
                         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
@@ -116,6 +116,45 @@ pub(crate) fn stage<P: AsRef<Path>>(
         refresh_line_status: true,
         ..Default::default()
     })
+}
+
+pub(crate) fn conflict_status(
+    repo: &git2::Repository,
+    index: Option<&git2::Index>,
+    workdir: Option<&Path>,
+    path: &Path,
+    cancel: &crate::background::CancellationToken,
+) -> char {
+    let resolved = (|| {
+        let index = index?;
+        let ours = index.get_path(path, 2)?;
+        let theirs = index.get_path(path, 3)?;
+        // Deletions, gitlinks, and mode-only conflicts can lack markers before
+        // the user has made a decision. A checkmark is for saved text content.
+        if ours.id == theirs.id
+            || ![ours.mode, theirs.mode]
+                .iter()
+                .all(|mode| matches!(mode, 0o100644 | 0o100755))
+            || cancel.is_cancelled()
+        {
+            return None;
+        }
+        let full = worktree_path(workdir?, path).ok()?;
+        let (file, metadata) = vtcode::file_source::open_regular_file_no_follow(&full).ok()?;
+        let saved = crate::editor::decode_text_source(file, metadata, &full, Some(cancel)).ok()?;
+        (saved.encoding != "Binary"
+            && !crate::merge_conflicts::has_markers_in_text(&saved.rope)
+            && [ours.id, theirs.id]
+                .iter()
+                .all(|id| repo.find_blob(*id).is_ok_and(|blob| !blob.is_binary())))
+        .then_some(())
+    })()
+    .is_some();
+    if resolved {
+        crate::app::SAVED_CONFLICT_RESOLUTION
+    } else {
+        '!'
+    }
 }
 
 fn stage_resolved_conflict(

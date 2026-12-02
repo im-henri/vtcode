@@ -1425,17 +1425,24 @@ pub enum DiffMode {
     Inline,
 }
 
+pub(crate) const SAVED_CONFLICT_RESOLUTION: char = '✓';
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GitFileChange<P = String> {
     pub path: P,
     pub original_path: Option<P>,
-    pub status: char, // 'M' modified, 'A' added, 'D' deleted, 'R' renamed/moved, '?' untracked
+    #[serde(flatten, with = "git_file_change_status")]
+    pub status: char,
     pub staged: bool,
     /// A collapsed untracked directory; index changes remain individual entries.
     pub directory: bool,
 }
 
 impl<P> GitFileChange<P> {
+    pub(crate) fn is_unmerged(&self) -> bool {
+        matches!(self.status, '!' | SAVED_CONFLICT_RESOLUTION)
+    }
+
     pub(crate) fn try_map_paths<Q, E>(
         self,
         mut convert: impl FnMut(P) -> Result<Q, E>,
@@ -1446,6 +1453,42 @@ impl<P> GitFileChange<P> {
             status: self.status,
             staged: self.staged,
             directory: self.directory,
+        })
+    }
+}
+
+mod git_file_change_status {
+    use super::SAVED_CONFLICT_RESOLUTION;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    // Older SSH peers still see an unmerged path and can stage it normally.
+    #[derive(Serialize, Deserialize)]
+    struct WireStatus {
+        status: char,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resolution_saved: bool,
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        status: &char,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let resolution_saved = *status == SAVED_CONFLICT_RESOLUTION;
+        WireStatus {
+            status: if resolution_saved { '!' } else { *status },
+            resolution_saved,
+        }
+        .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<char, D::Error> {
+        let wire = WireStatus::deserialize(deserializer)?;
+        Ok(if wire.resolution_saved && wire.status == '!' {
+            SAVED_CONFLICT_RESOLUTION
+        } else {
+            wire.status
         })
     }
 }

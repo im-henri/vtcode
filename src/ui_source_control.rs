@@ -1426,9 +1426,15 @@ fn draw_sc_changes_panel(f: &mut Frame, app: &mut App, area: Rect) {
         } else {
             app.colors.ui.description_color(row_bg)
         };
-        let status_color = app.colors.ui.git_status_color(file.status, row_bg);
+        let color_status = if file.status == crate::app::SAVED_CONFLICT_RESOLUTION {
+            'A'
+        } else {
+            file.status
+        };
+        let status_color = app.colors.ui.git_status_color(color_status, row_bg);
         let status_char = match file.status {
             '!' => "!",
+            crate::app::SAVED_CONFLICT_RESOLUTION => "✓",
             '?' => "U",
             'A' => "A",
             'M' => "M",
@@ -1787,10 +1793,10 @@ pub(crate) fn draw_file_tooltip(f: &mut Frame, app: &App) {
         .span_foreground(0, 2, app.colors.ui.git_decoration('D')),
         ChangeStats::Binary => Tooltip::hover(vec![Line::raw("Binary file")], &app.colors),
         ChangeStats::Unavailable => Tooltip::hover(
-            vec![Line::raw(if file.status == '!' {
-                "Merge conflict"
-            } else {
-                "Line counts unavailable"
+            vec![Line::raw(match file.status {
+                '!' => "Merge conflict",
+                crate::app::SAVED_CONFLICT_RESOLUTION => "Resolved and saved · Ready to stage",
+                _ => "Line counts unavailable",
             })],
             &app.colors,
         ),

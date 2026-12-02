@@ -109,6 +109,22 @@ pub(crate) fn read<P>(
             });
         }
     }
+    if files.iter().any(GitFileChange::is_unmerged) {
+        let index = repo.index().ok();
+        let workdir = repo.workdir().and_then(|path| path.canonicalize().ok());
+        for file in files.iter_mut().filter(|file| file.is_unmerged()) {
+            if cancel.is_cancelled() {
+                break;
+            }
+            file.status = crate::app_git::changes::conflict_status(
+                repo,
+                index.as_ref(),
+                workdir.as_deref(),
+                &file.path,
+                cancel,
+            );
+        }
+    }
     Ok(Some(
         files
             .into_iter()

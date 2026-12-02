@@ -101,7 +101,7 @@ pub(crate) fn read_with_changes<P>(
     repo: &Repository,
     files: &[crate::app::GitFileChange<P>],
 ) -> Result<Option<State>, String> {
-    let conflicts = files.iter().filter(|file| file.status == '!').count();
+    let conflicts = files.iter().filter(|file| file.is_unmerged()).count();
     let unstaged = files
         .iter()
         .filter(|file| !file.staged && matches!(file.status, 'M' | 'D' | 'R' | 'A'))
