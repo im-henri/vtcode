@@ -45,7 +45,6 @@ fn queued_login_input_does_not_wait_for_another_notification() {
         endpoint,
         keys,
         wake: wake.clone(),
-        identity: Vec::new(),
         recipe: None,
     };
     let (sender, receiver) = mpsc::channel();
@@ -327,7 +326,8 @@ fn simplified_remote_cli_preserves_quoted_commands_through_the_transport_and_rel
                 &root,
             )
             .unwrap();
-        let recipe = setup.recipe.clone().unwrap();
+        let workspace = setup.workspace_for_test().unwrap();
+        let recipe = workspace.recipe.clone().unwrap();
         let target = recipe.target().unwrap();
         assert!(recipe.matches(&target.launch().unwrap()));
         if options.contains(&"--remote-install-dir") {
@@ -337,7 +337,7 @@ fn simplified_remote_cli_preserves_quoted_commands_through_the_transport_and_rel
             assert_eq!(target.launch_prefix, "submitcmd --queue dev");
             assert!(target.remote_command.is_empty());
         }
-        let (client, owner) = setup.endpoint_for_test().unwrap();
+        let (client, owner) = (workspace.client, workspace.connection.unwrap());
         assert!(matches!(client.call(Command::Ping).unwrap(), Reply::Done));
         let delivered: Vec<String> =
             serde_json::from_slice(&std::fs::read(root.join("ssh-argv.json")).unwrap()).unwrap();
@@ -359,6 +359,171 @@ fn simplified_remote_cli_preserves_quoted_commands_through_the_transport_and_rel
         recovered.call(Command::Shutdown).unwrap();
         next_owner.terminate();
     }
+}
+
+#[test]
+fn ssh_host_keeps_workspace_sets_and_recovery_after_launch_options_change() {
+    use crate::{last_workspaces, remote_targets::Target, session, workspace_sets};
+    use workspace_sets::{Location, Scope};
+
+    let temp = tempfile::tempdir().unwrap();
+    let client = |name| {
+        let path = temp.path().join(name);
+        client::Client::attach(
+            io::Cursor::new(Vec::new()),
+            io::sink(),
+            Hello {
+                version: VERSION,
+                app_version: env!("CARGO_PKG_VERSION").into(),
+                root_uri: url::Url::from_directory_path(&path).unwrap().into(),
+                root: path.to_string_lossy().into(),
+                session: 42,
+                git_file_stats: false,
+                git_sources_limit: false,
+                default_root: name == "home",
+            },
+        )
+        .unwrap()
+    };
+    let target = Target {
+        name: "Old target name".into(),
+        host: "user@cluster".into(),
+        launch_prefix: "submitcmd --cpus 2".into(),
+        ..Default::default()
+    };
+    let old = target.launch().unwrap();
+    let legacy =
+        workspace::Workspace::with_connection_identity(client("project"), &old.legacy_identity());
+    let file = legacy.target_key("notes.txt").unwrap();
+    let mut draft = session::Session::default();
+    draft.tabs.push(session::SavedTab {
+        file_path: Some(file.clone()),
+        cursor_line: 3,
+        cursor_col: 1,
+        scroll_offset: 2,
+        horizontal_scroll: 0,
+        pinned: true,
+        preview: false,
+        text_color: None,
+        unsaved_file: None,
+        pending_unsaved_content: Some("unsaved notes".into()),
+        undo_history_file: None,
+        language_override: None,
+        undo_entries: None,
+        redo_entries: None,
+        bookmarks: vec![],
+        folded_ranges: vec![],
+    });
+    session::save_session(&legacy.view_root, &draft).unwrap();
+    let legacy_scope = Scope::Remote(legacy.workspace_sets_scope());
+    let location = Location::Remote {
+        uri: legacy.client.hello().root_uri.clone(),
+    };
+    let record = temp.path().join("last.json");
+    last_workspaces::record(
+        &record,
+        &[last_workspaces::Entry {
+            scope: legacy_scope.clone(),
+            roots: vec![location.clone()],
+            active: 0,
+        }],
+    )
+    .unwrap();
+    let catalog = temp.path().join("sets.json");
+    workspace_sets::mutate(
+        &catalog,
+        workspace_sets::Mutation::Save {
+            name: "Research".into(),
+            scope: legacy_scope,
+            roots: vec![location.clone()],
+            active: 0,
+            replace: None,
+        },
+    )
+    .unwrap();
+
+    let startup_record = temp.path().join("startup-last.json");
+    std::fs::copy(&record, &startup_record).unwrap();
+    let targets = temp.path().join("targets.json");
+    crate::remote_targets::Store::load(&targets)
+        .unwrap()
+        .upsert(None, target.clone())
+        .unwrap();
+    let mut app = crate::app::App::test_new();
+    app.workspaces.last.path = record.clone();
+    app.workspaces.sets.path = catalog.clone();
+    app.remote_targets.path = Some(targets);
+    app.reload_remote_targets();
+    let edited = Target {
+        name: "New target name".into(),
+        ssh_command: "my-ssh -J gateway".into(),
+        shell: "bash -lc".into(),
+        launch_prefix: "submitcmd --cpus 8".into(),
+        install_dir: "/opt/new-release".into(),
+        ..target.clone()
+    };
+    app.begin_remote_target_form(edited.clone(), Some(target.clone()));
+    app.save_remote_target(false);
+    assert!(app.remote_targets.form.is_none());
+
+    let changed = Launch::parse(
+        [
+            "--remote",
+            "user@cluster",
+            "--ssh-command",
+            "my-ssh -J gateway",
+            "--remote-shell",
+            "bash -lc",
+            "--remote-launch-prefix",
+            "submitcmd --cpus 8",
+            "--remote-install-dir",
+            "/opt/new-release",
+        ]
+        .map(OsString::from),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(old != changed);
+    assert!(edited.launch().unwrap() == changed);
+    let home = changed.workspace(client("home"));
+    let project = changed.workspace(client("project"));
+    let upgraded = old.workspace(client("home"));
+    let restored = last_workspaces::load_remote(&startup_record, &upgraded).unwrap();
+    assert_eq!(restored.roots, [location]);
+    assert_eq!(upgraded.view_root, home.view_root);
+    assert_eq!(project.view_root, legacy.view_root);
+    assert_eq!(home.workspace_sets_scope(), project.workspace_sets_scope());
+    assert_eq!(
+        last_workspaces::load_remote(&record, &home),
+        Some(restored.clone())
+    );
+    assert!(last_workspaces::load_remote(&record, &project).is_none());
+    let sets = workspace_sets::load(&catalog).unwrap();
+    assert_eq!(sets.sets.len(), 1);
+    assert_eq!(sets.sets[0].scope, restored.scope);
+    assert_eq!(sets.sets[0].name, "Research");
+
+    let mut session = session::load_session(&project.view_root).unwrap();
+    let tab = &mut session.tabs[0];
+    session::hydrate_saved_tab(&project.view_root, tab);
+    assert_eq!(tab.file_path.as_deref(), Some(file.as_path()));
+    assert_eq!(
+        tab.pending_unsaved_content.as_ref().unwrap(),
+        "unsaved notes"
+    );
+    assert_eq!(tab.cursor_line, 3);
+
+    let different = Target {
+        host: "user@other".into(),
+        ..target
+    }
+    .launch()
+    .unwrap();
+    let other_home = different.workspace(client("home"));
+    let other_project = different.workspace(client("project"));
+    assert!(last_workspaces::load_remote(&record, &other_home).is_none());
+    assert_ne!(other_project.view_root, project.view_root);
+    assert!(session::load_session(&other_project.view_root).is_none());
 }
 
 #[test]

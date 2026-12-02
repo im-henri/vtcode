@@ -30,7 +30,7 @@ impl Default for State {
             catalog: Catalog::default(),
             loaded: false,
             error: None,
-            path: crate::portable::data_dir().join("workspace-sets.json"),
+            path: workspace_sets::path(),
             active: Default::default(),
             pending_active: None,
             preserving: false,

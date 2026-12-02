@@ -677,6 +677,22 @@ impl App {
             }
             return;
         }
+        // An edit can replace the last copy of the exact command used by an
+        // older version. Recover its host state before saving the new launch.
+        if let Some(original) = &original
+            && original.host == target.host
+            && let Ok(previous) = original.launch()
+            && target.launch().is_ok_and(|edited| edited != previous)
+            && let Some(identity) = previous.ssh_identity()
+        {
+            crate::last_workspaces::recover_remote(&self.workspaces.last.path, &identity);
+            if let Err(error) =
+                crate::workspace_sets::adopt_legacy_remote(&self.workspaces.sets.path, &identity)
+            {
+                log_warn!("could not retain earlier saved remote workspaces: {error}");
+            }
+            self.workspaces.sets.loaded = false;
+        }
         let result = self
             .remote_targets
             .store
@@ -995,13 +1011,14 @@ impl App {
                     }
                 }
             }
-            if let Some(result) = setup.poll_client() {
+            if let Some(result) = setup.poll_workspace() {
                 changed = true;
                 match result {
-                    Ok(client) => {
+                    Ok(remote) => {
                         let id = attempt.id;
-                        let setup = attempt.setup.take().unwrap();
-                        let remote = setup.into_workspace(client);
+                        // The attempt's drop cancels a sign-in still in progress.
+                        // The workspace now owns the completed transport.
+                        attempt.setup = None;
                         let foreground = self.workspace_visible
                             && self.active_pane == ActivePane::Editor
                             && self

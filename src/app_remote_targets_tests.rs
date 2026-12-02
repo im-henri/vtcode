@@ -651,7 +651,8 @@ fn pathless_remote_target_reopens_cli_folders_and_preserves_local_buffers() {
     let location = |root: &crate::remote::workspace::Workspace| Location::Remote {
         uri: root.client.hello().root_uri.clone(),
     };
-    let scope = last_workspaces::remote_scope(&direct).unwrap();
+    assert!(direct.client.hello().default_root);
+    let scope = crate::workspace_sets::Scope::Remote(direct.workspace_sets_scope());
     let record = temp.path().join("last.json");
     let expected = last_workspaces::Entry {
         scope: scope.clone(),

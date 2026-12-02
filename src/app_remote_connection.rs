@@ -420,16 +420,15 @@ impl App {
                     state.drain_pending = true;
                     changed |= state.details;
                 }
-                result = setup.poll_client();
+                result = setup.poll_workspace();
             }
             if let Some(result) = result {
                 self.remote_connection.drain_pending = false;
                 changed = true;
                 match result {
                     Err(error) => self.remote_reconnect_failed(error.to_string()),
-                    Ok(client) => {
-                        let setup = self.remote_connection.setup.take().unwrap();
-                        let candidate = setup.into_workspace(client);
+                    Ok(candidate) => {
+                        self.remote_connection.setup = None;
                         candidate.client.set_wake(self.background.wake_handle());
                         self.remote_connection.candidate = Some(candidate.clone());
                         self.remote_connection.phase = Phase::Resolving;

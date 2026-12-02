@@ -36,14 +36,6 @@ pub(crate) fn path() -> PathBuf {
     crate::portable::data_dir().join("last-workspaces.json")
 }
 
-pub(crate) fn remote_scope(remote: &crate::remote::workspace::Workspace) -> Option<Scope> {
-    remote
-        .client
-        .hello()
-        .default_root
-        .then(|| Scope::Remote(remote.workspace_sets_scope()))
-}
-
 pub(crate) fn folder_missing(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -82,22 +74,90 @@ pub(crate) fn load(path: &Path, scope: &Scope) -> Option<Entry> {
         .ok()?
         .into_iter()
         .find(|entry| entry.scope == *scope)
-        .filter(|entry| {
-            !entry.roots.is_empty()
-                && entry.roots.len() <= MAX_ROOTS
-                && entry.active < entry.roots.len()
-                && entry.roots.iter().all(|root| {
-                    matches!(
-                        (&entry.scope, root),
-                        (Scope::Local, Location::Local { .. })
-                            | (Scope::Remote(_), Location::Remote { .. })
-                    )
-                })
+        .filter(valid)
+}
+
+fn valid(entry: &Entry) -> bool {
+    !entry.roots.is_empty()
+        && entry.roots.len() <= MAX_ROOTS
+        && entry.active < entry.roots.len()
+        && entry.roots.iter().all(|root| {
+            matches!(
+                (&entry.scope, root),
+                (Scope::Local, Location::Local { .. })
+                    | (Scope::Remote(_), Location::Remote { .. })
+            )
         })
+}
+
+pub(crate) fn load_remote(
+    path: &Path,
+    remote: &crate::remote::workspace::Workspace,
+) -> Option<Entry> {
+    let entry = if let Some(identity) = &remote.ssh_identity {
+        recover_remote(path, identity)
+    } else {
+        load(path, &Scope::Remote(remote.workspace_sets_scope()))
+    };
+    entry.filter(|_| remote.client.hello().default_root)
+}
+
+pub(crate) fn recover_remote(
+    path: &Path,
+    identity: &crate::remote::workspace::SshIdentity,
+) -> Option<Entry> {
+    let entries = read(path).ok()?;
+    let scope = Scope::Remote(identity.scope());
+    let legacy_scope = Scope::Remote(identity.legacy_scope());
+    let legacy = entries
+        .iter()
+        .find(|entry| entry.scope == legacy_scope)
+        .filter(|entry| valid(entry));
+    let mut storage_ready = true;
+    if let Some(entry) = legacy {
+        for root in &entry.roots {
+            if let Location::Remote { uri } = root
+                && let Err(error) = identity.remember_legacy_folder(uri)
+            {
+                log_warn!("could not retain an earlier remote folder session: {error}");
+                storage_ready = false;
+            }
+        }
+    }
+    // An empty entry in the host scope records an explicit close.
+    let entry = if let Some(current) = entries.iter().find(|entry| entry.scope == scope) {
+        current.clone()
+    } else {
+        let mut entry = legacy?.clone();
+        entry.scope = scope;
+        if storage_ready
+            && let Err(error) = update(path, |entries| {
+                if let Some(existing) = entries
+                    .iter()
+                    .find(|existing| existing.scope == entry.scope)
+                {
+                    entry = existing.clone();
+                } else {
+                    entries.insert(0, entry.clone());
+                }
+            })
+        {
+            log_warn!("could not retain the earlier remote folder list: {error}");
+        }
+        entry
+    };
+    valid(&entry).then_some(entry)
 }
 
 /// Replace the entries of the given scopes, keeping every other scope.
 pub(crate) fn record(path: &Path, updates: &[Entry]) -> io::Result<()> {
+    update(path, |entries| {
+        entries.retain(|entry| !updates.iter().any(|update| update.scope == entry.scope));
+        entries.splice(0..0, updates.iter().cloned());
+    })
+}
+
+fn update(path: &Path, merge: impl FnOnce(&mut Vec<Entry>)) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("Invalid last workspace record path"))?;
@@ -119,8 +179,7 @@ pub(crate) fn record(path: &Path, updates: &[Entry]) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::InvalidData => vec![],
         Err(error) => return Err(error),
     };
-    entries.retain(|entry| !updates.iter().any(|update| update.scope == entry.scope));
-    entries.splice(0..0, updates.iter().cloned());
+    merge(&mut entries);
     entries.truncate(MAX_ENTRIES);
     let data = serde_json::to_vec_pretty(&File {
         version: VERSION,

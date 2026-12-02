@@ -120,11 +120,15 @@ impl PreparedFolders {
     fn remote_target(
         remote: crate::remote::workspace::Workspace,
         record: &Path,
+        catalog: &Path,
     ) -> io::Result<Self> {
         use crate::{last_workspaces, workspace_sets::Location};
-        let Some(last) = last_workspaces::remote_scope(&remote)
-            .and_then(|scope| last_workspaces::load(record, &scope))
-        else {
+        if let Some(identity) = &remote.ssh_identity
+            && let Err(error) = crate::workspace_sets::adopt_legacy_remote(catalog, identity)
+        {
+            log_warn!("could not retain earlier saved remote workspaces: {error}");
+        }
+        let Some(last) = last_workspaces::load_remote(record, &remote) else {
             return Ok(Prepared::remote(remote).into());
         };
         let mut folders: Vec<crate::remote::workspace::Workspace> = vec![];
@@ -724,6 +728,8 @@ impl App {
             return foreground && self.switch_workspace(id);
         }
         let record = self.workspaces.last.path.clone();
+        let catalog = self.workspaces.sets.path.clone();
+        self.workspaces.sets.loaded = false;
         let (sender, receiver) = mpsc::channel();
         let wake = self.background.wake_handle();
         self.workspaces.opening = Some(Opening {
@@ -732,8 +738,8 @@ impl App {
             close_after: None,
         });
         self.background.spawn("open-remote-target", move || {
-            let result =
-                PreparedFolders::remote_target(remote, &record).map_err(|error| error.to_string());
+            let result = PreparedFolders::remote_target(remote, &record, &catalog)
+                .map_err(|error| error.to_string());
             let _ = sender.send(result);
             wake.notify();
         });

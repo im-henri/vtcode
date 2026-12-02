@@ -141,6 +141,45 @@ pub(crate) enum Mutation {
         id: u64,
         scope: Scope,
     },
+    AdoptRemoteScope {
+        legacy: Scope,
+        host: Scope,
+    },
+}
+
+pub(crate) fn path() -> PathBuf {
+    crate::portable::data_dir().join("workspace-sets.json")
+}
+
+pub(crate) fn adopt_legacy_remote(
+    path: &Path,
+    identity: &crate::remote::workspace::SshIdentity,
+) -> io::Result<()> {
+    let legacy = Scope::Remote(identity.legacy_scope());
+    let catalog = load(path)?;
+    if !catalog.sets.iter().any(|set| set.scope == legacy) {
+        return Ok(());
+    }
+    // Keep folder sessions available even for sets that are opened after the
+    // launcher settings change again.
+    for location in catalog
+        .sets
+        .iter()
+        .filter(|set| set.scope == legacy)
+        .flat_map(|set| &set.roots)
+    {
+        if let Location::Remote { uri } = location {
+            identity.remember_legacy_folder(uri)?;
+        }
+    }
+    mutate(
+        path,
+        Mutation::AdoptRemoteScope {
+            legacy,
+            host: Scope::Remote(identity.scope()),
+        },
+    )?;
+    Ok(())
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -312,6 +351,28 @@ pub(crate) fn mutate(path: &Path, mutation: Mutation) -> io::Result<Catalog> {
         Mutation::Delete { id, scope } => catalog
             .sets
             .retain(|set| set.id != id || set.scope != scope),
+        Mutation::AdoptRemoteScope { legacy, host } => {
+            let mut names: std::collections::HashSet<_> = catalog
+                .sets
+                .iter()
+                .filter(|set| set.scope == host)
+                .map(|set| set.name.to_lowercase())
+                .collect();
+            for set in catalog.sets.iter_mut().filter(|set| set.scope == legacy) {
+                if !names.insert(set.name.to_lowercase()) {
+                    for number in 2.. {
+                        let suffix = format!(" ({number})");
+                        let stem: String = set.name.chars().take(80 - suffix.len()).collect();
+                        let candidate = stem + &suffix;
+                        if names.insert(candidate.to_lowercase()) {
+                            set.name = candidate;
+                            break;
+                        }
+                    }
+                }
+                set.scope = host.clone();
+            }
+        }
     }
     validate(&catalog)?;
     let data = serde_json::to_vec_pretty(&catalog).map_err(io::Error::other)?;

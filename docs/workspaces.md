@@ -70,9 +70,10 @@ folders that will close. Their unsaved edits are preserved for next time and
 their terminals and agents stop. Missing folders leave the current folders
 open. Each folder restores its latest saved session.
 Use **Update from open folders…**, **Rename workspace…**, and **Delete workspace…**
-to manage saved workspaces. They persist in the portable `.vtcode/workspace-sets.json`;
-remote workspaces belong to the current SSH
-connection and can be reopened after connecting with the same launch command.
+to manage saved workspaces. They persist in the portable `.vtcode/workspace-sets.json`.
+Remote workspaces belong to the SSH host or config alias you enter. Changes to
+the launch prefix, startup shell, or SSH command keep the same saved workspaces
+and folder sessions.
 
 Reopening a closed file during the same workspace session restores its cursor
 and scroll position, including when opening it from the explorer or file picker.

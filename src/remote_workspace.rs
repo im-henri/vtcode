@@ -32,6 +32,7 @@ pub(crate) struct Workspace {
     display_root: Arc<str>,
     root_unicode: bool,
     connection_identity: Arc<[u8]>,
+    pub(crate) ssh_identity: Option<SshIdentity>,
     recovery: Arc<Mutex<Option<RecoveryCheckpoints>>>,
     /// HEAD/index texts with the source epoch at which they were validated.
     pub(super) git_sources: Arc<Mutex<cache::Cache<(u64, Arc<git::Sources>)>>>,
@@ -69,6 +70,127 @@ pub(crate) enum Location {
     Directory(PathBuf),
     File(crate::editor::LoadedTextFile),
 }
+
+fn view_id(identity: &[u8], root_uri: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(identity);
+    digest.update([0]);
+    digest.update(root_uri.as_bytes());
+    URL_SAFE_NO_PAD.encode(digest.finalize())
+}
+
+fn root_key(id: &str, uri: &url::Url) -> PathBuf {
+    let name = uri
+        .path()
+        .rsplit('/')
+        .find(|name| !name.is_empty())
+        .unwrap_or("Remote");
+    let name = uncomponent(name).unwrap_or_else(|_| b"Remote".to_vec());
+    #[cfg(windows)]
+    let prefix = "C:\\";
+    #[cfg(not(windows))]
+    let prefix = "/";
+    PathBuf::from(format!("{prefix}\0vtcode-remote-{id}")).join(component(&name))
+}
+
+fn scope_id(identity: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    URL_SAFE_NO_PAD.encode(Sha256::digest(identity))
+}
+
+#[derive(Clone)]
+pub(crate) struct SshIdentity {
+    host: Arc<[u8]>,
+    legacy: Arc<[u8]>,
+}
+
+impl SshIdentity {
+    pub(super) fn new(host: &std::ffi::OsStr, legacy: Vec<u8>) -> Self {
+        let mut identity = b"vtcode-ssh-host\0".to_vec();
+        identity.extend_from_slice(host.as_encoded_bytes());
+        Self {
+            host: Arc::from(identity),
+            legacy: Arc::from(legacy),
+        }
+    }
+
+    pub(crate) fn scope(&self) -> String {
+        scope_id(&self.host)
+    }
+
+    pub(crate) fn legacy_scope(&self) -> String {
+        scope_id(&self.legacy)
+    }
+
+    pub(crate) fn remember_legacy_folder(&self, root_uri: &str) -> io::Result<()> {
+        let Ok(uri) = url::Url::parse(root_uri) else {
+            return Ok(());
+        };
+        let legacy_id = view_id(&self.legacy, root_uri);
+        let legacy_root = root_key(&legacy_id, &uri);
+        if crate::portable::workspace_dir(&legacy_root).is_dir() {
+            self.saved_root(root_uri, &uri)?;
+        }
+        Ok(())
+    }
+
+    fn saved_root(&self, root_uri: &str, uri: &url::Url) -> io::Result<PathBuf> {
+        let id = view_id(&self.host, root_uri);
+        let legacy_id = view_id(&self.legacy, root_uri);
+        let directory = crate::portable::workspace_dir(&root_key(&id, uri));
+        let saved = saved_view_id(&directory, &id, &root_key(&legacy_id, uri), &legacy_id)?;
+        Ok(root_key(&saved, uri))
+    }
+}
+
+/// Keep an earlier view key when it already owns this folder's portable data.
+/// Reserve the choice before publishing a workspace, so concurrent launches
+/// agree and older session manifests keep all their paths and sidecars.
+fn saved_view_id(
+    directory: &Path,
+    current: &str,
+    legacy_root: &Path,
+    legacy: &str,
+) -> io::Result<String> {
+    use std::io::{Read, Write};
+
+    let path = directory.join("remote-view-id");
+    let read = || -> io::Result<String> {
+        let (file, _) = crate::fs_ops::open_document_source(&path, false)?;
+        let mut id = String::new();
+        file.take(44).read_to_string(&mut id)?;
+        if id.len() != 43
+            || !URL_SAFE_NO_PAD
+                .decode(&id)
+                .is_ok_and(|hash| hash.len() == 32)
+        {
+            return Err(io::Error::other("Invalid saved remote workspace key"));
+        }
+        Ok(id)
+    };
+    match read() {
+        Ok(id) => return Ok(id),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    let id = if crate::portable::workspace_dir(legacy_root).is_dir() {
+        legacy
+    } else {
+        current
+    };
+    std::fs::create_dir_all(directory)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    temporary.write_all(id.as_bytes())?;
+    temporary.as_file().sync_all()?;
+    match temporary.persist_noclobber(&path) {
+        Ok(_) => Ok(id.into()),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => read(),
+        Err(error) => Err(error.error),
+    }
+}
+
 pub(crate) fn is_view_key(path: &Path) -> bool {
     path.as_os_str().as_encoded_bytes().contains(&0)
 }
@@ -192,27 +314,33 @@ fn uncomponent(text: &str) -> io::Result<Vec<u8>> {
 }
 impl Workspace {
     pub(crate) fn workspace_sets_scope(&self) -> String {
-        use sha2::{Digest, Sha256};
-        let mut hash = Sha256::new();
-        hash.update(&self.connection_identity);
-        if self.connection_identity.is_empty() {
-            hash.update(self.client.workspace_sets_root_uri());
-        }
-        URL_SAFE_NO_PAD.encode(hash.finalize())
+        scope_id(if self.connection_identity.is_empty() {
+            self.client.workspace_sets_root_uri().as_bytes()
+        } else {
+            &self.connection_identity
+        })
     }
+
     #[cfg(test)]
     pub(crate) fn new(client: client::Client) -> Self {
         Self::with_connection_identity(client, &[])
     }
     pub(crate) fn with_connection_identity(client: client::Client, identity: &[u8]) -> Self {
-        use sha2::{Digest, Sha256};
-        let mut digest = Sha256::new();
-        digest.update(identity);
-        digest.update([0]);
-        digest.update(client.hello().root_uri.as_bytes());
-        let id = URL_SAFE_NO_PAD.encode(digest.finalize());
-        let root_uri =
-            url::Url::parse(&client.hello().root_uri).expect("validated service root URI");
+        Self::with_identities(client, Arc::from(identity), None)
+    }
+
+    pub(super) fn with_ssh_identity(client: client::Client, identity: SshIdentity) -> Self {
+        Self::with_identities(client, identity.host.clone(), Some(identity))
+    }
+
+    fn with_identities(
+        client: client::Client,
+        connection_identity: Arc<[u8]>,
+        ssh_identity: Option<SshIdentity>,
+    ) -> Self {
+        let root = &client.hello().root_uri;
+        let id = view_id(&connection_identity, root);
+        let root_uri = url::Url::parse(root).expect("validated service root URI");
         let decoded_root =
             super::lsp::uri_path(&root_uri).and_then(|bytes| String::from_utf8(bytes).ok());
         let root_unicode = decoded_root.is_some();
@@ -224,25 +352,23 @@ impl Workspace {
             })
             .unwrap_or_else(|| root_uri.to_string());
         let display_root = Arc::from(display_root.trim_end_matches('/'));
-        let name = root_uri
-            .path()
-            .rsplit('/')
-            .find(|name| !name.is_empty())
-            .unwrap_or("Remote");
-        let name = uncomponent(name).unwrap_or_else(|_| b"Remote".to_vec());
-        #[cfg(windows)]
-        let prefix = "C:\\";
-        #[cfg(not(windows))]
-        let prefix = "/";
-        let view_root =
-            PathBuf::from(format!("{prefix}\0vtcode-remote-{id}")).join(component(&name));
+        let mut view_root = root_key(&id, &root_uri);
+        if let Some(identity) = &ssh_identity {
+            match identity.saved_root(root, &root_uri) {
+                Ok(saved) => view_root = saved,
+                Err(error) => {
+                    log_warn!("could not retain the remote workspace storage key: {error}")
+                }
+            }
+        }
         Self {
             family: Arc::new(()),
             client,
             view_root,
             display_root,
             root_unicode,
-            connection_identity: Arc::from(identity),
+            connection_identity,
+            ssh_identity,
             recovery: Arc::default(),
             directories: Arc::default(),
             explorer_epoch: Arc::default(),
@@ -263,7 +389,11 @@ impl Workspace {
     pub(crate) fn open_workspace(&self, key: &Path) -> io::Result<Self> {
         let path = self.remote_path(key)?;
         let client = self.client.open_workspace(path)?;
-        let mut workspace = Self::with_connection_identity(client, &self.connection_identity);
+        let mut workspace = Self::with_identities(
+            client,
+            self.connection_identity.clone(),
+            self.ssh_identity.clone(),
+        );
         workspace.connection = self.connection.clone();
         workspace.recipe = self.recipe.clone();
         workspace.disconnect_requested = self.disconnect_requested.clone();

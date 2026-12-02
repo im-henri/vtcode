@@ -68,9 +68,9 @@ pub(crate) struct Launch {
     program: OsString,
     args: Vec<OsString>,
     startup: crate::cli::RemoteStartup,
+    host: Option<OsString>,
 }
-// Workspace identity follows the actual SSH invocation, even when it can be
-// expressed with more than one set of startup settings.
+// Matching a running transport still compares the actual commands.
 impl PartialEq for Launch {
     fn eq(&self, other: &Self) -> bool {
         self.program == other.program && self.args == other.args
@@ -130,17 +130,47 @@ impl Recipe {
 impl Launch {
     #[cfg(test)]
     pub(crate) fn new(program: OsString, args: Vec<OsString>) -> Self {
-        Self::with_startup(program, args, Default::default())
+        Self {
+            program,
+            args,
+            startup: Default::default(),
+            host: None,
+        }
     }
     pub(crate) fn with_startup(
         program: OsString,
         args: Vec<OsString>,
         startup: crate::cli::RemoteStartup,
     ) -> Self {
+        // CLI and saved targets both append HOST and the remote command to argv.
+        let host = args[args.len() - 2].clone();
         Self {
             program,
             args,
             startup,
+            host: Some(host),
+        }
+    }
+    fn legacy_identity(&self) -> Vec<u8> {
+        let mut identity = Vec::new();
+        for arg in std::iter::once(&self.program).chain(&self.args) {
+            let bytes = arg.as_encoded_bytes();
+            identity.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+            identity.extend_from_slice(bytes);
+        }
+        identity
+    }
+
+    pub(crate) fn ssh_identity(&self) -> Option<workspace::SshIdentity> {
+        self.host
+            .as_ref()
+            .map(|host| workspace::SshIdentity::new(host, self.legacy_identity()))
+    }
+
+    fn workspace(&self, client: client::Client) -> workspace::Workspace {
+        match self.ssh_identity() {
+            Some(identity) => workspace::Workspace::with_ssh_identity(client, identity),
+            None => workspace::Workspace::with_connection_identity(client, &self.legacy_identity()),
         }
     }
     #[cfg(test)]
@@ -194,12 +224,6 @@ impl Launch {
             cwd: cwd.to_owned(),
             diagnostics: trace.log.clone(),
         });
-        let mut identity = Vec::new();
-        for arg in std::iter::once(&self.program).chain(&self.args) {
-            let bytes = arg.as_encoded_bytes();
-            identity.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-            identity.extend_from_slice(bytes);
-        }
         #[cfg(windows)]
         let transport = console::spawn(&self.program, &self.args, size, cwd)?;
         #[cfg(not(windows))]
@@ -313,6 +337,7 @@ impl Launch {
             })?;
         let output_wake = wake.clone();
         let output_trace = trace.clone();
+        let output_recipe = recipe.clone();
         std::thread::Builder::new()
             .name("remote-login-output".into())
             .spawn(move || {
@@ -323,7 +348,8 @@ impl Launch {
                     &output_wake,
                     attached,
                     &output_trace,
-                );
+                )
+                .map(|client| output_recipe.launch.workspace(client));
                 if let Err(error) = &result {
                     output_trace.event("Setup failed", &error.to_string());
                 }
@@ -363,7 +389,6 @@ impl Launch {
             endpoint,
             keys,
             wake,
-            identity,
             recipe: Some(recipe),
         })
     }
@@ -488,19 +513,26 @@ fn discover(
 pub(crate) struct Setup {
     owned: Arc<Process>,
     incoming: mpsc::Receiver<Vec<u8>>,
-    endpoint: mpsc::Receiver<io::Result<client::Client>>,
+    endpoint: mpsc::Receiver<io::Result<workspace::Workspace>>,
     keys: mpsc::SyncSender<Input>,
     wake: UiWake,
-    identity: Vec<u8>,
     recipe: Option<Arc<Recipe>>,
 }
 impl Setup {
     pub(crate) fn diagnostics(&self) -> super::diagnostics::Log {
         self.owned.trace.log.clone()
     }
-    pub(crate) fn poll_client(&self) -> Option<io::Result<client::Client>> {
+    pub(crate) fn poll_workspace(&self) -> Option<io::Result<workspace::Workspace>> {
         match self.endpoint.try_recv() {
-            Ok(client) => Some(client.map_err(|error| self.owned.trace.error(error))),
+            Ok(workspace) => Some(
+                workspace
+                    .map(|mut workspace| {
+                        workspace.connection = Some(self.owned.clone());
+                        workspace.recipe = self.recipe.clone();
+                        workspace
+                    })
+                    .map_err(|error| self.owned.trace.error(error)),
+            ),
             Err(mpsc::TryRecvError::Disconnected) => {
                 Some(Err(io::Error::other("Remote setup worker stopped")))
             }
@@ -549,19 +581,13 @@ impl Setup {
     pub(crate) fn terminate(&self) {
         self.owned.terminate();
     }
-    pub(crate) fn into_workspace(self, client: client::Client) -> workspace::Workspace {
-        let mut workspace = workspace::Workspace::with_connection_identity(client, &self.identity);
-        workspace.connection = Some(self.owned);
-        workspace.recipe = self.recipe;
-        workspace
-    }
     #[cfg(test)]
     pub(crate) fn workspace_for_test(self) -> io::Result<workspace::Workspace> {
         let start = std::time::Instant::now();
         loop {
             for _ in self.incoming.try_iter() {}
-            if let Some(client) = self.poll_client() {
-                return Ok(self.into_workspace(client?));
+            if let Some(workspace) = self.poll_workspace() {
+                return workspace;
             }
             if start.elapsed() > std::time::Duration::from_secs(60) {
                 return Err(io::Error::other("Setup timed out"));
@@ -578,7 +604,7 @@ impl Setup {
                 .endpoint
                 .recv_timeout(std::time::Duration::from_millis(50))
             {
-                Ok(client) => return Ok((client?, self.owned)),
+                Ok(workspace) => return Ok((workspace?.client, self.owned)),
                 Err(mpsc::RecvTimeoutError::Timeout)
                     if start.elapsed() < std::time::Duration::from_secs(60) => {}
                 Err(error) => {
@@ -640,9 +666,9 @@ impl Setup {
         let mut has_output = false;
         loop {
             let observed = self.wake.generation();
-            match self.poll_client() {
-                Some(Ok(client)) => {
-                    return Ok(Some(self.into_workspace(client)));
+            match self.poll_workspace() {
+                Some(Ok(workspace)) => {
+                    return Ok(Some(workspace));
                 }
                 Some(Err(error)) => {
                     return Err(io::Error::new(

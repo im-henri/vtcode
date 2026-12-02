@@ -620,29 +620,29 @@ fn run_main() -> io::Result<Option<PathBuf>> {
     } else {
         None
     };
-    let remote_root = remote_workspace
-        .as_ref()
-        .map(|remote| remote.view_root.clone());
-    // Without a path, reopen the folders this scope had open last time. A
-    // remote service says whether it was started without a directory.
-    let restore_scope = match &remote_workspace {
-        Some(remote) => last_workspaces::remote_scope(remote),
-        None => raw_arg
-            .as_ref()
-            .is_none_or(|arg| arg.is_empty())
-            .then_some(workspace_sets::Scope::Local),
-    };
+    let remote_for_loader = remote_workspace.clone();
     let loader = startup::Loader::start(wake.clone(), move || {
-        let prepared = match remote_root {
-            Some(root) => startup::Prepared::load_remote(root),
-            None => startup::Prepared::load(raw_arg)?,
+        let record = last_workspaces::path();
+        let (prepared, last) = if let Some(remote) = &remote_for_loader {
+            if let Some(identity) = &remote.ssh_identity
+                && let Err(error) =
+                    workspace_sets::adopt_legacy_remote(&workspace_sets::path(), identity)
+            {
+                log_warn!("could not retain earlier saved remote workspaces: {error}");
+            }
+            (
+                startup::Prepared::load_remote(remote.view_root.clone()),
+                last_workspaces::load_remote(&record, remote),
+            )
+        } else {
+            let last = raw_arg
+                .as_ref()
+                .is_none_or(|arg| arg.is_empty())
+                .then(|| last_workspaces::load(&record, &workspace_sets::Scope::Local))
+                .flatten();
+            (startup::Prepared::load(raw_arg)?, last)
         };
-        let last = match restarted_folders {
-            Some(folders) => folders,
-            None => restore_scope
-                .and_then(|scope| last_workspaces::load(&last_workspaces::path(), &scope)),
-        };
-        io::Result::Ok((prepared, last))
+        io::Result::Ok((prepared, restarted_folders.unwrap_or(last)))
     })?;
     let Some(prepared) = loader.wait(&mut terminal, &mut events)? else {
         startup_timings.mark("cancelled");
