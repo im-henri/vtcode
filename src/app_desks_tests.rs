@@ -314,8 +314,12 @@ fn desk_controls_do_not_overlap_files_or_repeat_in_splits() {
     assert_eq!(controls.new_desk.width, 3);
     assert!(controls.desk_picker.is_empty());
     assert_eq!(controls.sidebar_toggle.x, area.x);
-    assert_eq!(controls.new_desk.x, controls.sidebar_toggle.right());
-    assert_eq!(controls.width, 7);
+    assert_eq!(
+        controls.sidebar_auto_hide.x,
+        controls.sidebar_toggle.right()
+    );
+    assert_eq!(controls.new_desk.x, controls.sidebar_auto_hide.right());
+    assert_eq!(controls.width, 10);
     app.new_desk("An exceptionally long desk name", true);
     app.desks.host = app.active_group;
     for width in [4, 8, 16, 32, 40, 80] {
@@ -327,8 +331,12 @@ fn desk_controls_do_not_overlap_files_or_repeat_in_splits() {
         assert!(!controls.sidebar_toggle.is_empty());
         assert!(!picker.is_empty());
         assert_eq!(controls.sidebar_toggle.x, area.x);
-        assert_eq!(picker.x, controls.sidebar_toggle.right());
-        assert_eq!(prefix, picker.width + if width < 44 { 1 } else { 4 });
+        assert_eq!(
+            controls.sidebar_auto_hide.x,
+            controls.sidebar_toggle.right()
+        );
+        assert_eq!(picker.x, controls.sidebar_auto_hide.right());
+        assert_eq!(prefix, picker.width + if width < 44 { 2 } else { 7 });
         assert!(prefix <= width);
         assert!(picker.right() <= area.right());
         let hits = crate::ui_chrome_tabs::TabBarHits::new(&app, area);

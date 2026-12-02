@@ -321,30 +321,31 @@ impl App {
         } else {
             self.explorer_area.filter(|_| visible || animating)
         };
-        // The leading toggle can sit on the reveal edge while the sidebar is
-        // hidden. Keep the button under the pointer until it is clicked.
-        if crate::ui_desks::sidebar_toggle_area(self).is_some_and(|area| area.contains(position)) {
-            self.sidebar_auto_hide.revealed = visible;
+        // A tab-strip button can sit on the reveal edge. Hovering the button
+        // should keep it under the pointer as the sidebar opens or closes.
+        let over_sidebar_button = crate::ui_desks::visible_controls(self)
+            .is_some_and(|controls| controls.sidebar_button_at(position).is_some());
+        let inside = if over_sidebar_button {
+            visible
         } else {
-            let inside = self
-                .sidebar_auto_hide
+            self.sidebar_auto_hide
                 .edge
                 .is_some_and(|area| area.contains(position))
                 || self
                     .activity_bar_area
                     .is_some_and(|area| area.contains(position))
-                || sidebar.is_some_and(|area| area.contains(position));
-            let left_sidebar = self.sidebar_auto_hide.pointer_inside && !inside;
-            self.sidebar_auto_hide.pointer_inside = inside;
-            self.sidebar_auto_hide.revealed = inside;
-            if left_sidebar
-                && self.active_pane == ActivePane::Explorer
-                && !self.docked_terminal_has_focus()
-            {
-                self.active_pane = ActivePane::Editor;
-                if self.sidebar_view == SidebarView::Search {
-                    self.close_global_search();
-                }
+                || sidebar.is_some_and(|area| area.contains(position))
+        };
+        let left_sidebar = self.sidebar_auto_hide.pointer_inside && !inside;
+        self.sidebar_auto_hide.pointer_inside = inside;
+        self.sidebar_auto_hide.revealed = inside;
+        if left_sidebar
+            && self.active_pane == ActivePane::Explorer
+            && !self.docked_terminal_has_focus()
+        {
+            self.active_pane = ActivePane::Editor;
+            if self.sidebar_view == SidebarView::Search {
+                self.close_global_search();
             }
         }
         let changed = visible != self.sidebar_is_visible();

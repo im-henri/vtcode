@@ -162,8 +162,9 @@ fn handle_mouse_workbench(app: &mut App, mouse: event::MouseEvent) {
         app.mouse_hover_changed |= crate::ui_minimap_resize::hover_changed(app, previous)
             || crate::ui_commit_details::scrollbar_hover_changed(app, previous)
             || crate::ui_search_panel::scrollbar_hover_changed(app, previous)
-            || crate::ui_desks::sidebar_toggle_area(app).is_some_and(|area| {
-                area.contains(previous) != area.contains((app.mouse_col, app.mouse_row).into())
+            || crate::ui_desks::visible_controls(app).is_some_and(|controls| {
+                controls.sidebar_button_at(previous)
+                    != controls.sidebar_button_at((app.mouse_col, app.mouse_row).into())
             })
             || app.explorer_area.is_some_and(|area| {
                 explorer_resize_hit(area, app.sidebar_right, previous.x, previous.y)
@@ -1152,11 +1153,16 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                 return;
             }
 
-            if crate::ui_desks::sidebar_toggle_area(app)
-                .is_some_and(|area| area.contains((col, row).into()))
+            if let Some(button) = crate::ui_desks::visible_controls(app)
+                .and_then(|controls| controls.sidebar_button_at((col, row).into()))
             {
                 crate::ui_panels::capture_pointer(app, MouseButton::Left);
-                app.toggle_explorer();
+                match button {
+                    crate::ui_desks::SidebarButton::Visibility => app.toggle_explorer(),
+                    crate::ui_desks::SidebarButton::AutoHide => {
+                        app.execute_palette_command("toggle_sidebar_auto_hide");
+                    }
+                }
                 return;
             }
 

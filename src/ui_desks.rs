@@ -3,7 +3,7 @@ use crate::app::App;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Position, Rect},
     style::{Color, Modifier, Style},
     widgets::{Block, Borders, Clear, Paragraph},
 };
@@ -123,7 +123,26 @@ pub(crate) struct Controls {
     pub(crate) new_desk: Rect,
     pub(crate) desk_picker: Rect,
     pub(crate) sidebar_toggle: Rect,
+    pub(crate) sidebar_auto_hide: Rect,
     pub(crate) width: u16,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SidebarButton {
+    Visibility,
+    AutoHide,
+}
+
+impl Controls {
+    pub(crate) fn sidebar_button_at(&self, position: Position) -> Option<SidebarButton> {
+        if self.sidebar_toggle.contains(position) {
+            Some(SidebarButton::Visibility)
+        } else if self.sidebar_auto_hide.contains(position) {
+            Some(SidebarButton::AutoHide)
+        } else {
+            None
+        }
+    }
 }
 
 pub(crate) fn controls(app: &App, area: Rect, group: usize) -> Controls {
@@ -131,18 +150,27 @@ pub(crate) fn controls(app: &App, area: Rect, group: usize) -> Controls {
     if group != app.desks.host || area.is_empty() || app.detached_window_id().is_some() {
         return controls;
     }
+    let button_width = if area.width >= 44 { 3 } else { 1 };
     let toggle_width = if !app.zen_mode
         && app.activity_bar_position == crate::settings::ActivityBarPosition::Top
     {
-        if area.width >= 44 { 3 } else { 1 }
+        button_width
     } else {
         0
     };
     controls.sidebar_toggle = Rect::new(area.x, area.y, toggle_width, 1);
-    // The compact toggle uses the separator's cell budget in narrow strips.
-    let separator_width = u16::from(toggle_width != 1);
-    let available = area.width - toggle_width;
-    let desk_x = area.x + toggle_width;
+    let auto_hide_width = if app.zen_mode {
+        0
+    } else {
+        button_width.min(area.width - toggle_width)
+    };
+    controls.sidebar_auto_hide =
+        Rect::new(controls.sidebar_toggle.right(), area.y, auto_hide_width, 1);
+    let sidebar_width = toggle_width + auto_hide_width;
+    // Compact sidebar buttons use the separator's cell budget in narrow strips.
+    let separator_width = u16::from(auto_hide_width != 1 && toggle_width != 1);
+    let available = area.width - sidebar_width;
+    let desk_x = controls.sidebar_auto_hide.right();
     if app.desk_count() <= 1 {
         if available >= 3 + separator_width {
             controls.new_desk = Rect::new(desk_x, area.y, 3, 1);
@@ -154,17 +182,15 @@ pub(crate) fn controls(app: &App, area: Rect, group: usize) -> Controls {
         controls.desk_picker = Rect::new(desk_x, area.y, if width < 4 { 2 } else { width }, 1);
     }
     let desk_width = controls.new_desk.width + controls.desk_picker.width;
-    let buttons_width = desk_width + toggle_width;
-    controls.width = buttons_width + separator_width * u16::from(desk_width > 0);
+    controls.width = desk_width + sidebar_width + separator_width * u16::from(desk_width > 0);
     controls
 }
 
-pub(crate) fn sidebar_toggle_area(app: &App) -> Option<Rect> {
+pub(crate) fn visible_controls(app: &App) -> Option<Controls> {
     if app.change_dir_active || !app.show_tab_bar {
         return None;
     }
-    let area = controls(app, host_area(app)?, app.desks.host).sidebar_toggle;
-    (!area.is_empty()).then_some(area)
+    Some(controls(app, host_area(app)?, app.desks.host))
 }
 
 pub(crate) fn group_color(app: &App, color: u8) -> Color {
@@ -191,14 +217,15 @@ pub(crate) fn draw_controls(f: &mut Frame, app: &App, area: Rect, group: usize) 
         new_desk: plus,
         desk_picker: pick,
         sidebar_toggle,
+        sidebar_auto_hide,
         width,
     } = controls(app, area, group);
     let bg = app.colors.bg_tabbar;
     let hovered = |r: Rect| r.contains((app.mouse_col, app.mouse_row).into());
-    let style = |r| {
+    let style = |r, active| {
         app.colors
             .ui
-            .toolbar_style(app.colors.ui.fg_tab_active, bg, hovered(r), false, false)
+            .toolbar_style(app.colors.ui.fg_tab_active, bg, hovered(r), false, active)
             .remove_modifier(Modifier::UNDERLINED)
     };
     if !sidebar_toggle.is_empty() {
@@ -210,12 +237,21 @@ pub(crate) fn draw_controls(f: &mut Frame, app: &App, area: Rect, group: usize) 
         f.render_widget(
             Paragraph::new(icon)
                 .alignment(ratatui::layout::Alignment::Center)
-                .style(style(sidebar_toggle)),
+                .style(style(sidebar_toggle, false)),
             sidebar_toggle,
         );
     }
+    if !sidebar_auto_hide.is_empty() {
+        let enabled = app.sidebar_auto_hide.enabled;
+        f.render_widget(
+            Paragraph::new(if enabled { "⇔" } else { "↔" })
+                .alignment(ratatui::layout::Alignment::Center)
+                .style(style(sidebar_auto_hide, enabled)),
+            sidebar_auto_hide,
+        );
+    }
     if !plus.is_empty() {
-        f.render_widget(Paragraph::new(" + ").style(style(plus)), plus);
+        f.render_widget(Paragraph::new(" + ").style(style(plus, false)), plus);
     }
     if !pick.is_empty() {
         let label = if pick.width < 4 {
@@ -226,9 +262,9 @@ pub(crate) fn draw_controls(f: &mut Frame, app: &App, area: Rect, group: usize) 
                 clipped_name(app.current_desk_name(), usize::from(pick.width - 3))
             )
         };
-        f.render_widget(Paragraph::new(label).style(style(pick)), pick);
+        f.render_widget(Paragraph::new(label).style(style(pick, false)), pick);
     }
-    if width > plus.width + pick.width + sidebar_toggle.width {
+    if width > plus.width + pick.width + sidebar_toggle.width + sidebar_auto_hide.width {
         f.render_widget(
             Paragraph::new("│").style(Style::default().fg(app.colors.fg_dim).bg(bg)),
             Rect::new(area.x + width - 1, area.y, 1, 1),
@@ -1111,15 +1147,16 @@ fn draw_control_hint(f: &mut Frame, app: &App) {
     {
         return;
     }
-    let Some(area) = host_area(app) else {
-        return;
-    };
-    let Controls {
+    let Some(Controls {
         new_desk: plus,
         desk_picker: pick,
         sidebar_toggle,
+        sidebar_auto_hide,
         ..
-    } = controls(app, area, app.desks.host);
+    }) = visible_controls(app)
+    else {
+        return;
+    };
     let pos = (app.mouse_col, app.mouse_row).into();
     let (button, label) = if plus.contains(pos) {
         (plus, "New Desk")
@@ -1134,6 +1171,15 @@ fn draw_control_hint(f: &mut Frame, app: &App) {
                 "Show Sidebar"
             },
         )
+    } else if sidebar_auto_hide.contains(pos) {
+        (
+            sidebar_auto_hide,
+            if app.sidebar_auto_hide.enabled {
+                "Disable Sidebar Auto-hide"
+            } else {
+                "Enable Sidebar Auto-hide"
+            },
+        )
     } else {
         return;
     };
@@ -1141,7 +1187,7 @@ fn draw_control_hint(f: &mut Frame, app: &App) {
     let width = (label.width() as u16 + 2).min(screen.width);
     let rect = Rect::new(
         button.x.min(screen.right().saturating_sub(width)),
-        area.bottom().min(screen.bottom().saturating_sub(1)),
+        button.bottom().min(screen.bottom().saturating_sub(1)),
         width,
         1,
     );

@@ -58,7 +58,7 @@ fn click(app: &mut App, column: u16, row: u16) {
 #[test]
 fn top_sidebar_toggle_beside_new_desk_reopens_the_same_view() {
     use crate::settings::ActivityBarPosition;
-    use crate::ui_desks::{controls, sidebar_toggle_area};
+    use crate::ui_desks::{controls, visible_controls};
 
     for (sidebar_right, width) in [(false, 38), (true, 38), (false, 100), (true, 100)] {
         let mut app = fixture();
@@ -74,10 +74,12 @@ fn top_sidebar_toggle_beside_new_desk_reopens_the_same_view() {
                 .unwrap();
             assert_eq!(app.explorer_area.is_some(), visible);
             assert_eq!(app.sidebar_view, SidebarView::Remote);
-            let button = sidebar_toggle_area(&app).unwrap();
+            let button = visible_controls(&app).unwrap().sidebar_toggle;
             let tab_bar = app.tab_bar_area.unwrap();
-            let new_desk = controls(&app, tab_bar, app.desks.host).new_desk;
-            assert_eq!(button.right(), new_desk.x);
+            let controls = controls(&app, tab_bar, app.desks.host);
+            let new_desk = controls.new_desk;
+            assert_eq!(button.right(), controls.sidebar_auto_hide.x);
+            assert_eq!(controls.sidebar_auto_hide.right(), new_desk.x);
             let x = button.x + button.width / 2;
             let icon = match (visible, sidebar_right) {
                 (false, _) => "◫",
@@ -117,7 +119,7 @@ fn top_sidebar_toggle_beside_new_desk_reopens_the_same_view() {
         terminal
             .draw(|frame| crate::ui::draw(frame, &mut app))
             .unwrap();
-        assert!(sidebar_toggle_area(&app).is_none());
+        assert!(visible_controls(&app).unwrap().sidebar_toggle.is_empty());
     }
 }
 
@@ -134,7 +136,9 @@ fn top_sidebar_toggle_stays_visible_in_the_active_compact_split() {
         .unwrap();
     assert!(app.split_active());
     assert_eq!(app.desks.host, app.active_group);
-    let toggle = crate::ui_desks::sidebar_toggle_area(&app).unwrap();
+    let toggle = crate::ui_desks::visible_controls(&app)
+        .unwrap()
+        .sidebar_toggle;
     assert_eq!(toggle.width, 1);
     assert_eq!(
         terminal.backend().buffer()[(toggle.x, toggle.y)].symbol(),
@@ -151,7 +155,9 @@ fn top_sidebar_toggle_can_open_an_auto_hidden_sidebar() {
     draw(&mut app);
     assert!(!app.sidebar_is_visible());
 
-    let button = crate::ui_desks::sidebar_toggle_area(&app).unwrap();
+    let button = crate::ui_desks::visible_controls(&app)
+        .unwrap()
+        .sidebar_toggle;
     assert_eq!(button.x, app.sidebar_auto_hide.edge.unwrap().x);
     hover(&mut app, button.x, button.y);
     assert!(!app.sidebar_is_visible());
@@ -159,11 +165,70 @@ fn top_sidebar_toggle_can_open_an_auto_hidden_sidebar() {
     assert!(app.sidebar_is_visible());
     draw(&mut app);
 
-    let button = crate::ui_desks::sidebar_toggle_area(&app).unwrap();
+    let button = crate::ui_desks::visible_controls(&app)
+        .unwrap()
+        .sidebar_toggle;
     hover(&mut app, button.x, button.y);
     assert!(app.sidebar_is_visible());
     click(&mut app, button.x, button.y);
     assert!(!app.show_explorer);
+}
+
+#[test]
+fn sidebar_auto_hide_button_toggles_the_preference_while_the_sidebar_is_open_or_hidden() {
+    use crate::settings::ActivityBarPosition;
+    use crate::ui_desks::visible_controls;
+
+    for (position, right, width) in [
+        (ActivityBarPosition::Top, false, 100),
+        (ActivityBarPosition::Top, true, 38),
+        (ActivityBarPosition::Left, false, 38),
+    ] {
+        let mut app = instant_fixture();
+        app.activity_bar_position = position;
+        app.sidebar_right = right;
+        app.sidebar_view = SidebarView::Remote;
+        // Enabling while the sidebar has focus should still hide it on leave.
+        app.active_pane = ActivePane::Explorer;
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+
+        for enabled in [false, true] {
+            terminal
+                .draw(|frame| crate::ui::draw(frame, &mut app))
+                .unwrap();
+            assert_eq!(app.explorer_area.is_none(), enabled);
+            let button = visible_controls(&app).unwrap().sidebar_auto_hide;
+            assert!(!button.is_empty());
+            let x = button.x + button.width / 2;
+            assert_eq!(
+                terminal.backend().buffer()[(x, button.y)].symbol(),
+                if enabled { "⇔" } else { "↔" }
+            );
+            hover(&mut app, x, button.y);
+            assert_eq!(app.sidebar_is_visible(), !enabled);
+            terminal
+                .draw(|frame| crate::ui::draw(frame, &mut app))
+                .unwrap();
+            let tooltip: String = (0..width)
+                .map(|x| terminal.backend().buffer()[(x, button.bottom())].symbol())
+                .collect();
+            assert!(tooltip.contains(if enabled {
+                "Disable Sidebar Auto-hide"
+            } else {
+                "Enable Sidebar Auto-hide"
+            }));
+            click(&mut app, x, button.y);
+            assert_eq!(app.sidebar_auto_hide.enabled, !enabled);
+            assert!(app.show_explorer);
+            assert_eq!(app.sidebar_view, SidebarView::Remote);
+            assert!(app.desks.popup.mode.is_none());
+
+            let editor = app.code_area.unwrap();
+            hover(&mut app, editor.x + editor.width / 2, editor.y + 2);
+            assert_eq!(app.sidebar_is_visible(), enabled);
+            assert_eq!(app.active_pane, ActivePane::Editor);
+        }
+    }
 }
 
 #[test]
