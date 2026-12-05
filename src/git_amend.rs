@@ -113,41 +113,52 @@ pub(crate) fn execute(
 ) -> Result<GitActionOutcome, String> {
     let amend = || -> Result<_, Error> {
         let repo = Repository::open(root)?;
-        // Keep the branch selection stable. For an attached HEAD, libgit2's
-        // set_target also checks the branch's old object ID under its ref lock.
-        let mut transaction = repo.transaction()?;
-        transaction.lock_ref("HEAD")?;
-        check_operation(&repo)?;
-        let (mut reference, commit) = head(&repo)?;
-        if reference.name_bytes() != target.reference || commit.id().to_string() != target.oid {
-            return Err(Error::from_str(HEAD_CHANGED));
-        }
+        let checked_head = || {
+            check_operation(&repo)?;
+            let (reference, commit) = head(&repo)?;
+            if reference.name_bytes() != target.reference || commit.id().to_string() != target.oid {
+                return Err(Error::from_str(HEAD_CHANGED));
+            }
+            Ok((reference, commit))
+        };
+        let (_, original) = checked_head()?;
         if let Some(message) = message {
             validate_message(message).map_err(Error::from_str)?;
         }
+        let hooks = crate::git_commit::Hooks::new(&repo, original.author())
+            .map_err(|error| Error::from_str(&error))?;
+        let draft = message.map_or_else(|| original.message_raw_bytes(), str::as_bytes);
+        let prepared = hooks
+            .prepare(draft, message.is_none())
+            .map_err(|error| Error::from_str(&error))?;
+        // Hooks can take time and may invoke Git themselves. Check the reviewed
+        // target again under the HEAD lock immediately before writing any ref.
+        let mut transaction = repo.transaction()?;
+        transaction.lock_ref("HEAD")?;
+        let (mut reference, commit) = checked_head()?;
         let signature = repo
             .signature()
             .or_else(|_| git2::Signature::now("VTCode User", "user@vtcode.dev"))?;
-        let tree = repo.find_tree(repo.index()?.write_tree()?)?;
+        let mut index = repo.index()?;
+        index.read(true)?;
+        let tree = repo.find_tree(index.write_tree()?)?;
         let encoding = message.and(commit.message_encoding()).map(|_| "UTF-8");
+        let text = std::str::from_utf8(&prepared).ok();
         let mut id = commit.amend(
             None,
             None,
             Some(&signature),
             encoding,
-            message.or_else(|| commit.message_raw()),
+            Some(text.unwrap_or("")),
             Some(&tree),
         )?;
-        if message.is_none()
-            && commit.message_raw().is_none()
-            && commit.message_raw_bytes().starts_with(b"\n")
-        {
-            // libgit2's implicit message strips leading newlines. Preserve
-            // them even when the raw message cannot be passed as a Rust str.
+        if text.is_none() {
+            // libgit2's message setter takes UTF-8. Preserve a legacy encoded
+            // message, including any edits the hook made to its raw bytes.
             let amended = repo.find_commit(id)?;
             let mut raw = amended.raw_header_bytes().to_vec();
             raw.push(b'\n');
-            raw.extend_from_slice(commit.message_raw_bytes());
+            raw.extend_from_slice(&prepared);
             id = repo.odb()?.write(git2::ObjectType::Commit, &raw)?;
         }
         let amended = repo.find_commit(id)?;
@@ -164,9 +175,12 @@ pub(crate) fn execute(
                     error
                 }
             })?;
+            drop(transaction);
         }
+        let mut notice = format!("Amended: {subject}");
+        hooks.finish(&mut notice, Some((commit.id(), id)));
         Ok(GitActionOutcome {
-            message: format!("Amended: {subject}"),
+            message: notice,
             refresh_log: true,
             refresh_line_status: true,
             ..Default::default()

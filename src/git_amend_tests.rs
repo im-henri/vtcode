@@ -479,3 +479,89 @@ fn keeping_a_legacy_encoded_message_preserves_its_bytes() {
     let commit = repo.head().unwrap().peel_to_commit().unwrap();
     assert_eq!(commit.message_encoding(), Some("UTF-8"));
 }
+
+#[test]
+fn amend_hooks_keep_a_rejected_draft_and_notify_post_rewrite_on_retry() {
+    for remote in [false, true] {
+        let mut fixture = Fixture::new(remote);
+        let repo = git2::Repository::open(fixture.directory.path()).unwrap();
+        super::commit_tests::install_hook(
+            &repo,
+            "commit-msg",
+            r#"
+            if ! test -f .git/permit; then
+                echo "Missing review" >&2
+                exit 1
+            fi
+            printf '\nApproved\n' >> "$1"
+        "#,
+        );
+        super::commit_tests::install_hook(
+            &repo,
+            "post-rewrite",
+            r#"test "$1" = amend && cat > .git/rewrite-pair"#,
+        );
+        fixture.amend(true);
+        fixture.edit(REPLACEMENT);
+        fixture.submit(true);
+        fixture.finish();
+        fixture.assert_unchanged();
+        assert_eq!(fixture.app.editor().unwrap().rope.to_string(), REPLACEMENT);
+        assert!(!fixture.app.editor().unwrap().read_only);
+        assert!(
+            fixture
+                .app
+                .amend_commits
+                .values()
+                .next()
+                .unwrap()
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("Missing review")
+        );
+        assert!(!repo.path().join("rewrite-pair").exists());
+
+        std::fs::write(repo.path().join("permit"), "").unwrap();
+        fixture.submit(true);
+        fixture.finish();
+        fixture.assert_commit(&format!("{REPLACEMENT}\nApproved\n"));
+        assert!(fixture.app.amend_commits.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("rewrite-pair"))
+                .unwrap()
+                .trim(),
+            format!(
+                "{} {}",
+                fixture.head,
+                repo.head().unwrap().target().unwrap()
+            )
+        );
+    }
+}
+
+#[test]
+fn branch_switch_during_an_amend_hook_cannot_rewrite_the_other_branch() {
+    let mut fixture = Fixture::new(false);
+    let repo = git2::Repository::open(fixture.directory.path()).unwrap();
+    let original = repo.head().unwrap().name().unwrap().to_owned();
+    repo.branch("other", &repo.find_commit(fixture.head).unwrap(), false)
+        .unwrap();
+    super::commit_tests::install_hook(
+        &repo,
+        "pre-commit",
+        "git symbolic-ref HEAD refs/heads/other",
+    );
+    fixture.amend(true);
+    fixture.edit(REPLACEMENT);
+    fixture.submit(true);
+    fixture.finish();
+    fixture.assert_unchanged();
+    assert_eq!(repo.head().unwrap().name(), Some("refs/heads/other"));
+    assert_eq!(
+        repo.find_reference(&original).unwrap().target(),
+        Some(fixture.head)
+    );
+    assert_eq!(fixture.app.editor().unwrap().rope.to_string(), REPLACEMENT);
+    assert!(fixture.render().contains("HEAD changed."));
+}

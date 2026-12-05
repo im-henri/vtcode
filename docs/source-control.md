@@ -6,6 +6,8 @@ Built-in Git support: staging, commits, branches, diffs, blame, history, rebases
 
 **Git:** stage, unstage, or discard multiple files; commit, branch, stash, fetch, pull, and push. Source Control's **Show untracked files** choice is saved immediately as a User preference, follows an existing Workspace override, and also updates the change-count badge and Explorer decorations. Configure either scope in **Settings → Source Control → Show Untracked Files**. Review inline or side-by-side diffs, blame, and commit history; hover inline blame for commit details and the full message. **Disable** in Source Control pauses Git integration for the workspace; **Settings → Source Control → Enable Source Control** also supports a User-wide default.
 
+**Commit** and **Amend Commit** run the repository’s commit hooks on the workspace host, including over SSH. Hooks can stage files, edit the message, or reject the commit. If a hook rejects it, VTCode shows the hook’s error and keeps your draft open for another attempt. VTCode honors `core.hooksPath` and runs `post-commit` after success. An amend also passes the old and new commit IDs to `post-rewrite`.
+
 ## Repositories
 
 **Repositories:** nested Git projects appear separately in Source Control, with independent changes and commit messages. Repositories above the opened folder require **Open Repository** before their changes are included. Click a repository header to select or collapse it, use **×** to close it, and **Actions → Open Repository…** to reopen a project. Repository visibility is remembered per workspace.

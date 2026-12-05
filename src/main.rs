@@ -187,6 +187,7 @@ mod fs_ops;
 mod fuzzy_score;
 mod git_amend;
 mod git_blame;
+mod git_commit;
 #[cfg(test)]
 mod git_config_error_tests;
 mod git_diff_sources;

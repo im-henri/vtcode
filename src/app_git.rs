@@ -113,13 +113,29 @@ pub(crate) fn commit_repository(
     if stage_all {
         index.write().map_err(|error| error.to_string())?;
     }
-    let parents: Vec<&git2::Commit> = parent.iter().collect();
-    repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &parents)
+    let hooks = crate::git_commit::Hooks::new(&repo, sig.clone())?;
+    let prepared = hooks.prepare(message.as_bytes(), false)?;
+    let prepared = std::str::from_utf8(&prepared).map_err(|error| error.to_string())?;
+    // A hook may have staged generated or formatted files.
+    index.read(true).map_err(|error| error.to_string())?;
+    let tree = repo
+        .find_tree(index.write_tree().map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
+    if parent
+        .as_ref()
+        .map_or(tree.is_empty(), |parent| parent.tree_id() == tree.id())
+    {
+        return Err("No changes to commit".into());
+    }
+    let parents: Vec<&git2::Commit> = parent.iter().collect();
+    repo.commit(Some("HEAD"), &sig, &sig, prepared, &tree, &parents)
+        .map_err(|error| error.to_string())?;
+    let mut notice = format!("Committed: {prepared}");
+    hooks.finish(&mut notice, None);
     Ok(crate::background::GitActionOutcome {
-        message: format!("Committed: {message}"),
+        message: notice,
         refresh_log: true,
-        refresh_line_status: stage_all,
+        refresh_line_status: true,
         clear_commit_message: Some(GitCommitRequest {
             root: root.to_path_buf(),
             message: message.to_owned(),
