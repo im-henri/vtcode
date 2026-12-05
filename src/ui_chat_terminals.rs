@@ -25,6 +25,28 @@ pub(super) struct TerminalRow {
     minimal: bool,
 }
 
+impl TerminalRow {
+    pub(super) fn selection_text<'a>(
+        &'a self,
+        views: &'a crate::app_chat_terminals::TerminalViews,
+    ) -> Option<(u16, &'a str)> {
+        match &self.part {
+            Part::Command(command) => Some((2, command)),
+            Part::Output(offset, _) => {
+                let view = views.get(&self.id)?;
+                let text = (if *offset == 0 {
+                    view.error.as_deref()
+                } else {
+                    None
+                })
+                .or_else(|| view.page.as_ref()?.lines.get(*offset).map(String::as_str))?;
+                Some((1, text))
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(super) fn rows(
     rows: &mut Vec<ChatRow>,
     id: &str,
@@ -108,11 +130,20 @@ fn terminal_rows(
     };
     let parts = chrome
         .into_iter()
-        .chain(command_lines.into_iter().map(Part::Command))
-        .chain(hidden_lines.map(Part::CommandMore))
-        .chain((0..height).map(|i| Part::Output(i, height)))
-        .chain((!minimal).then_some(Part::Bottom));
-    rows.extend(parts.map(|part| ChatRow {
+        .map(|part| (part, false))
+        .chain(
+            command_lines
+                .into_iter()
+                .map(|(line, continued)| (Part::Command(line), continued)),
+        )
+        .chain(hidden_lines.map(|n| (Part::CommandMore(n), false)))
+        .chain((0..height).map(|i| (Part::Output(i, height), false)))
+        .chain((!minimal).then_some((Part::Bottom, false)));
+    rows.extend(parts.map(|(part, continuation)| ChatRow {
+        flow: crate::ui_markdown::RowFlow {
+            continuation: continuation.then_some(false),
+            ..Default::default()
+        },
         line: Line::default(),
         action: None,
         background: None,
@@ -478,21 +509,23 @@ fn summary_header(
     );
 }
 
-fn wrap_command(command: &str, width: usize) -> Vec<String> {
+fn wrap_command(command: &str, width: usize) -> Vec<(String, bool)> {
     use unicode_segmentation::UnicodeSegmentation;
     let mut rows = Vec::new();
     for line in clean_terminal(command).split('\n') {
         let mut row = String::new();
         let mut columns = 0;
+        let mut continued = false;
         for grapheme in line.graphemes(true) {
             if columns + grapheme.width() > width.max(1) && !row.is_empty() {
-                rows.push(std::mem::take(&mut row));
+                rows.push((std::mem::take(&mut row), continued));
+                continued = true;
                 columns = 0;
             }
             row.push_str(grapheme);
             columns += grapheme.width();
         }
-        rows.push(row);
+        rows.push((row, continued));
     }
     rows
 }
@@ -505,11 +538,20 @@ fn terminal_command_wrap_preserves_full_text_and_unicode_columns() {
     ] {
         for width in [8, 17, 36, 80] {
             let lines = wrap_command(command, width);
-            assert_eq!(lines.concat(), command);
-            assert!(lines.iter().all(|line| line.width() <= width));
+            assert_eq!(
+                lines
+                    .iter()
+                    .map(|(line, _)| line.as_str())
+                    .collect::<String>(),
+                command
+            );
+            assert!(lines.iter().all(|(line, _)| line.width() <= width));
         }
     }
-    assert_eq!(wrap_command("first\nsecond", 20), vec!["first", "second"]);
+    assert_eq!(
+        wrap_command("first\nsecond", 20),
+        vec![("first".into(), false), ("second".into(), false)]
+    );
 }
 
 fn output_line(line: &TerminalLine, colors: &ThemeColors) -> Line<'static> {

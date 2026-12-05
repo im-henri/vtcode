@@ -2263,6 +2263,9 @@ impl App {
             "redo" => !can_redo || is_read_only,
             "cut" => self.focused_terminal_index().is_some() || !has_selection || is_read_only,
             "copy" => {
+                if self.chat_transcript_focused() {
+                    return !self.chat_transcript_has_selection();
+                }
                 if self.focused_terminal_index().is_some() {
                     !self.focused_terminal_has_selection()
                 } else {
@@ -2285,6 +2288,7 @@ impl App {
             | "transform_titlecase" => !can_edit || is_read_only,
             "format_document" | "rename_symbol" => !has_editor || is_read_only,
             // Selection
+            "select_all" if self.chat_transcript_focused() => false,
             "select_all"
             | "select_line"
             | "expand_selection"

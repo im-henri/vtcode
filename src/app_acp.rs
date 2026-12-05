@@ -2214,15 +2214,7 @@ impl App {
                         }
                         _ => return,
                     };
-                    match crate::clipboard::set_text(&text) {
-                        Ok(()) => {
-                            self.push_clipboard_history(&text);
-                            if !self.chat.control_busy {
-                                self.chat.status = "Copied message".into();
-                            }
-                        }
-                        Err(error) => self.chat.error = Some(format!("Clipboard: {error}")),
-                    }
+                    self.copy_chat_text(&text, "Copied message");
                 }
             }
             ChatAction::Review(diff) => {
@@ -2859,16 +2851,32 @@ impl App {
         self.chat.picker = Some(picker);
     }
 
+    pub(crate) fn copy_chat_text(&mut self, text: &str, status: &str) {
+        match crate::clipboard::set_text(text) {
+            Ok(()) => {
+                self.push_clipboard_history(text);
+                if !self.chat.control_busy {
+                    self.chat.status = status.into();
+                }
+            }
+            Err(error) => self.chat.error = Some(format!("Clipboard: {error}")),
+        }
+    }
+
     pub(crate) fn handle_chat_key(&mut self, key: KeyEvent) -> bool {
         if !self.chat.visible
             || self.active_pane != ActivePane::Chat
             || crate::ui_quick_picker::active(self).is_some()
             || crate::ui_modal::active(self).is_some()
+            || self.context_menu_active
+            || self.menu_active
             || self.palette.active
         {
             return false;
         }
-        if self.chat.picker.is_none() && self.chat_terminal_key(key) {
+        if self.chat_selection_key(key)
+            || (self.chat.picker.is_none() && self.chat_terminal_key(key))
+        {
             return true;
         }
         if self
@@ -3153,7 +3161,27 @@ impl App {
         {
             return false;
         }
+        if self.drag_chat_selection(mouse) {
+            return true;
+        }
         self.activate_chat_surface(mouse);
+        if mouse.kind == MouseEventKind::Down(MouseButton::Right)
+            && self.chat_transcript_has_selection()
+            && self.chat.transcript_area.is_some_and(|r| r.contains(point))
+        {
+            self.context_menu_items = vec![crate::app::ContextMenuItem {
+                label: "Copy".into(),
+                shortcut: "Ctrl+C".into(),
+                id: "copy",
+                separator_after: false,
+            }];
+            self.context_menu_pos = (mouse.column, mouse.row);
+            self.context_menu_inner = None;
+            self.context_menu_scroll = 0;
+            self.context_menu_selected = 0;
+            self.context_menu_active = true;
+            return true;
+        }
         if self.handle_chat_scrollbar(mouse) {
             return true;
         }
@@ -3177,6 +3205,9 @@ impl App {
             }
             return false;
         };
+        if matches!(mouse.kind, MouseEventKind::Down(_)) {
+            self.chat.cache.clear_selection();
+        }
         if self.handle_chat_file_drop(mouse) {
             return true;
         }
@@ -3272,6 +3303,9 @@ impl App {
                     .rev()
                     .find(|h| h.area.contains(point))
                     .cloned();
+                if self.begin_chat_selection(mouse, hit.as_ref().map(|hit| &hit.action)) {
+                    return true;
+                }
                 if let Some(hit) = hit {
                     if let ChatAction::Switch(id) = &hit.action {
                         self.chat.layout.dragging = Some(id.clone());

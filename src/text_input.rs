@@ -1001,7 +1001,10 @@ impl App {
                 self.file_associations.focus = crate::ui_file_associations::Action::Field(id);
                 self.file_associations.reveal_focus = true;
             }
-            TextInputId::Chat => self.focus_chat(),
+            TextInputId::Chat => {
+                self.chat.cache.clear_selection();
+                self.focus_chat();
+            }
             TextInputId::FolderSearch => {
                 self.folder_browser.focus = crate::folder_browser::Focus::Search
             }

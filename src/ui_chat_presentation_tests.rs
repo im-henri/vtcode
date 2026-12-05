@@ -731,12 +731,17 @@ fn presentation_user_message_hover_opens_an_anchored_actions_menu() {
         assert_ne!(bg, app.colors.ui.bg_chat_request);
     }
     capture(&terminal, "message-hover");
-    app.handle_chat_mouse(MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: app.mouse_col,
-        row: app.mouse_row,
-        modifiers: KeyModifiers::empty(),
-    });
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        app.handle_chat_mouse(MouseEvent {
+            kind,
+            column: app.mouse_col,
+            row: app.mouse_row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
     render(&mut app, &mut terminal);
     assert_eq!(app.chat.picker, Some(Picker::Message(0, 0)));
     assert!(text(&terminal).contains("Copy message"));

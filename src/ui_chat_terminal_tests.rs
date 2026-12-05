@@ -485,3 +485,51 @@ fn acp_chat_sdk_round_trip_agent_terminal_input_history_and_scoped_kill() {
     assert!(app.chat.error.is_none(), "{:?}", app.chat.error);
     app.chat_action(ChatAction::Disconnect);
 }
+
+#[test]
+fn copying_selected_terminal_output_uses_the_visible_page() {
+    let _clipboard = crate::clipboard::test_terminal_clipboard();
+    let (_directory, mut app) = fixture();
+    let mut terminal = Terminal::new(TestBackend::new(95, 50)).unwrap();
+    click(&mut app, &mut terminal, ChatAction::ToggleEntry(1));
+    wait(&mut app, &mut terminal, |a| {
+        a.chat
+            .terminal_views
+            .get("test-run")
+            .and_then(|v| v.page.as_ref())
+            .is_some_and(|p| p.lines.len() == 10)
+    });
+    let area = app.chat.terminal_areas[0].1;
+    let first = &app.chat.terminal_views["test-run"]
+        .page
+        .as_ref()
+        .unwrap()
+        .lines[0];
+    let expected = first.split_whitespace().next().unwrap().to_string();
+    for (kind, column) in [
+        (MouseEventKind::Down(MouseButton::Left), area.x + 1),
+        (
+            MouseEventKind::Drag(MouseButton::Left),
+            area.x + 1 + expected.width() as u16,
+        ),
+        (
+            MouseEventKind::Up(MouseButton::Left),
+            area.x + 1 + expected.width() as u16,
+        ),
+    ] {
+        crate::mouse::handle_mouse(
+            &mut app,
+            MouseEvent {
+                kind,
+                column,
+                row: area.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+    }
+    crate::input_keyboard::handle_keyboard_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(crate::clipboard::get_text().unwrap(), expected);
+}

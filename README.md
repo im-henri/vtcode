@@ -58,7 +58,7 @@ Save SSH targets, connect from the **Remote** sidebar, and edit, search, run Git
 Keep several folders open at once, each with its own tabs, terminals and agent chats. Save them as named workspaces. Drag tabs out into their own terminal windows.
 
 ### Agent Chat
-Connect any [Agent Client Protocol](https://agentclientprotocol.com) agent, review its edits as diffs, and answer permission requests without leaving the editor.
+Connect any [Agent Client Protocol](https://agentclientprotocol.com) agent, review its edits as diffs, and answer permission requests without leaving the editor. Drag across chat text to select it, then press `Ctrl+C` (`Cmd+C` on macOS) or right-click and choose **Copy**.
 
 </td>
 </tr>

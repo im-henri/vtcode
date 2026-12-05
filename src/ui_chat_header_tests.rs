@@ -28,12 +28,17 @@ fn click(app: &mut App, action: ChatAction) {
         .find(|hit| hit.action == action)
         .unwrap()
         .area;
-    app.handle_chat_mouse(MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: hit.x,
-        row: hit.y,
-        modifiers: KeyModifiers::NONE,
-    });
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        app.handle_chat_mouse(MouseEvent {
+            kind,
+            column: hit.x,
+            row: hit.y,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
 }
 
 fn capture(terminal: &Terminal<TestBackend>, name: &str) {

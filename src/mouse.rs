@@ -54,8 +54,14 @@ fn handle_mouse_workbench(app: &mut App, mouse: event::MouseEvent) {
     app.editor_selection_scroll_at = None;
     if matches!(mouse.kind, MouseEventKind::Down(_)) {
         app.mouse_press_serial = app.mouse_press_serial.wrapping_add(1);
+        app.chat.cache.cancel_selection_drag();
         app.commit_details.message_selection.dragging = false;
         app.commit_details.review.horizontal_drag = None;
+    }
+    if app.drag_chat_selection(mouse) {
+        app.mouse_col = mouse.column;
+        app.mouse_row = mouse.row;
+        return;
     }
     if crate::ui_search_panel::captured_scrollbar_mouse(app, mouse) {
         return;

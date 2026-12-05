@@ -525,6 +525,9 @@ impl App {
                 }
             }
             "copy" => {
+                if self.copy_chat_selection() {
+                    return true;
+                }
                 if let Some(index) = self.focused_terminal_index() {
                     self.copy_terminal_selection(index);
                     return true;
@@ -578,6 +581,9 @@ impl App {
                 self.paste_editor_clipboard(false);
             }
             "select_all" => {
+                if self.select_all_chat_text() {
+                    return true;
+                }
                 if self.source_control_has_focus()
                     && !self.source_control_input_mode
                     && !self.sc_graph_focused

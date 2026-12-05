@@ -25,6 +25,11 @@ use vtcode::acp::{ChatEntry, Session, content_text, protocol as p};
 
 #[path = "ui_chat_context.rs"]
 mod context;
+#[path = "ui_chat_selection.rs"]
+mod selection;
+#[cfg(test)]
+#[path = "ui_chat_selection_tests.rs"]
+mod selection_tests;
 #[path = "ui_chat_surfaces.rs"]
 mod surfaces;
 pub(crate) use surfaces::{draw_surfaces, focus_editor_chat, queue_editor};
@@ -84,6 +89,7 @@ mod thinking_tests;
 
 #[derive(Clone)]
 struct ChatRow {
+    flow: crate::ui_markdown::RowFlow,
     line: Line<'static>,
     action: Option<ChatAction>,
     background: Option<Color>,
@@ -93,6 +99,7 @@ struct ChatRow {
 
 #[derive(Default)]
 pub(crate) struct ChatCache {
+    selection: Option<selection::TranscriptSelection>,
     context: Option<ChatContext>,
     revision: Option<u64>,
     entries: Vec<(u64, bool, Vec<Arc<ChatRow>>)>,
@@ -152,6 +159,7 @@ fn activity_row(app: &App) -> Option<ChatRow> {
         (spinner, "Working…", app.colors.fg_accent_blue)
     };
     Some(ChatRow {
+        flow: Default::default(),
         line: Line::from(vec![
             Span::styled(format!("{icon}  "), Style::default().fg(color)),
             Span::styled(label, Style::default().fg(app.colors.fg_dim)),
@@ -378,6 +386,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect) {
             .flatten()
             .and_then(|r| r.action.clone())
             .filter(|a| matches!(a, ChatAction::Picker(Picker::Message(..))));
+        let selecting = app.chat.cache.selecting_text();
         let mut contrast = crate::ui_colors::TextContrastCache::new(&app.colors.ui);
         for offset in 0..transcript.height as usize {
             let index = app.chat.scroll + offset;
@@ -403,6 +412,20 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect) {
             );
             if let Some(terminal) = &row.terminal {
                 terminals::draw_row(f, app, rect, terminal);
+                if selecting {
+                    let state = &mut app.chat.connection;
+                    state
+                        .cache
+                        .validate_terminal_line(index, &state.terminal_views);
+                    state.cache.paint_selection(
+                        f,
+                        index,
+                        rect,
+                        app.colors
+                            .ui
+                            .input_selection_style(app.colors.ui.bg_terminal),
+                    );
+                }
                 continue;
             }
             let hover = row.action.is_some()
@@ -464,13 +487,18 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect) {
                 }
             }
             f.render_widget(Paragraph::new(line).style(style), rect);
-            if hover && matches!(row.action, Some(ChatAction::Copy(_))) && rect.width > 16 {
+            if !selecting
+                && hover
+                && matches!(row.action, Some(ChatAction::Copy(_)))
+                && rect.width > 16
+            {
                 f.render_widget(
                     Paragraph::new(" Copy ").style(style),
                     Rect::new(rect.right() - 6, rect.y, 6, 1),
                 );
             }
-            if hover
+            if !selecting
+                && hover
                 && rect.contains((app.mouse_col, app.mouse_row).into())
                 && matches!(row.action, Some(ChatAction::Picker(Picker::Message(..))))
                 && rect.width > 6
@@ -478,6 +506,14 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect) {
                 f.render_widget(
                     Paragraph::new(" ⋯ ").style(style),
                     Rect::new(rect.right() - 3, rect.y, 3, 1),
+                );
+            }
+            if selecting {
+                app.chat.cache.paint_selection(
+                    f,
+                    index,
+                    rect,
+                    app.colors.ui.input_selection_style(background),
                 );
             }
             if let Some(action) = row.action.clone() {
@@ -2400,9 +2436,14 @@ impl ChatCache {
                 self.entries.push((revision, open, rows));
             }
         }
+        let previous = self
+            .selection
+            .is_some()
+            .then(|| std::mem::take(&mut self.rows));
         self.rows.clear();
         if session.history_epoch > 0 {
             self.rows.push(Arc::new(ChatRow {
+                flow: Default::default(),
                 line: Line::styled(
                     "Earlier activity trimmed · history stays with the agent",
                     Style::default().fg(c.fg_dim),
@@ -2415,6 +2456,9 @@ impl ChatCache {
         }
         self.rows
             .extend(self.entries.iter().flat_map(|e| e.2.iter().cloned()));
+        if let Some(previous) = previous {
+            self.validate_selection(&previous);
+        }
         self.revision = Some(session.revision);
     }
 }
@@ -2782,13 +2826,9 @@ fn markdown(
     limit: usize,
     syntax: ChatSyntax<'_>,
 ) {
-    append_markdown(
-        rows,
-        crate::ui_markdown::chat_lines(text, width.max(1), colors, syntax),
-        limit,
-        colors.fg_dim,
-    );
+    markdown_on_surface(rows, text, width, colors, limit, syntax, colors.bg_sidebar);
 }
+
 fn markdown_on_surface(
     rows: &mut Vec<ChatRow>,
     text: &str,
@@ -2798,19 +2838,18 @@ fn markdown_on_surface(
     syntax: ChatSyntax<'_>,
     surface: Color,
 ) {
-    let lines =
-        crate::ui_markdown::chat_lines_on_surface(text, width.max(1), colors, syntax, surface);
-    append_markdown(rows, lines, limit, colors.fg_dim);
-}
-fn append_markdown(rows: &mut Vec<ChatRow>, lines: Vec<Line<'static>>, limit: usize, dim: Color) {
-    let more = lines.len() > limit;
-    for line in lines.into_iter().take(limit) {
+    for (index, (line, flow)) in
+        crate::ui_markdown::chat_rows(text, width.max(1), colors, syntax, surface).enumerate()
+    {
+        if index == limit {
+            plain(rows, "…".into(), colors.fg_dim, None);
+            break;
+        }
         row(rows, line, None, None);
-    }
-    if more {
-        plain(rows, "…".into(), dim, None);
+        rows.last_mut().unwrap().flow = flow;
     }
 }
+
 fn wrapped(
     rows: &mut Vec<ChatRow>,
     text: &str,
@@ -2820,6 +2859,7 @@ fn wrapped(
 ) {
     let mut line = String::new();
     let mut used = 0;
+    let mut continuation = None;
     for g in clean(text).graphemes(true).take(32 * 1024) {
         if g == "\n" || used + g.width() > width.max(1) {
             row(
@@ -2828,6 +2868,8 @@ fn wrapped(
                 None,
                 background,
             );
+            rows.last_mut().unwrap().flow.continuation = continuation;
+            continuation = (g != "\n").then_some(false);
             used = 0;
         }
         if g != "\n" {
@@ -2841,6 +2883,7 @@ fn wrapped(
         None,
         background,
     );
+    rows.last_mut().unwrap().flow.continuation = continuation;
 }
 fn plain(rows: &mut Vec<ChatRow>, text: String, color: Color, action: Option<ChatAction>) {
     row(
@@ -2857,6 +2900,7 @@ fn row(
     background: Option<Color>,
 ) {
     rows.push(ChatRow {
+        flow: Default::default(),
         line,
         action,
         background,

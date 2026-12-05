@@ -627,8 +627,20 @@ fn parse_nodes<'a>(events: &mut impl Iterator<Item = (Event<'a>, Range<usize>)>)
     nodes
 }
 
+/// How to copy a rendered row across a visual line break.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RowFlow {
+    /// A soft wrap can hide a separating space at the right edge.
+    pub(crate) continuation: Option<bool>,
+    /// Bytes occupied by a repeated indent or the code block's left border.
+    pub(crate) prefix: usize,
+    pub(crate) padding: usize,
+    pub(crate) decoration: bool,
+}
+
 #[derive(Clone, Debug)]
 struct Row {
+    flow: RowFlow,
     line: Line<'static>,
     source: usize,
     links: Vec<LinkSpan>,
@@ -660,7 +672,7 @@ fn append_link(links: &mut Vec<LinkSpan>, target: &Option<Arc<str>>, start: usiz
     }
 }
 
-/// Reuse the editor's CommonMark layout for streamed chat messages.
+#[cfg(test)]
 pub(crate) fn chat_lines(
     source: &str,
     width: usize,
@@ -679,12 +691,22 @@ pub(crate) fn chat_lines_on_surface(
     syntax: Option<(&SyntaxRegistry, Option<&Theme>)>,
     surface: Color,
 ) -> Vec<Line<'static>> {
-    let palette = surface_palette(colors, surface);
-    PreparedDocument::new(source)
-        .render(width, palette, syntax)
-        .into_iter()
-        .map(|row| row.line)
+    chat_rows(source, width, colors, syntax, surface)
+        .map(|(line, _)| line)
         .collect()
+}
+
+pub(crate) fn chat_rows(
+    source: &str,
+    width: usize,
+    colors: &ThemeColors,
+    syntax: Option<(&SyntaxRegistry, Option<&Theme>)>,
+    surface: Color,
+) -> impl Iterator<Item = (Line<'static>, RowFlow)> + use<> {
+    PreparedDocument::new(source)
+        .render(width, surface_palette(colors, surface), syntax)
+        .into_iter()
+        .map(|row| (row.line, row.flow))
 }
 
 fn surface_palette(colors: &ThemeColors, surface: Color) -> Palette {
@@ -1151,6 +1173,7 @@ impl Renderer<'_> {
                 .all(|span| span.content.trim().is_empty())
         }) {
             self.rows.push(Row {
+                flow: RowFlow::default(),
                 line: Line::from(Span::styled(
                     truncate_cells(prefix, self.width),
                     Style::default().fg(self.palette.quote),
@@ -1186,6 +1209,10 @@ impl Renderer<'_> {
             fill.repeat(available.saturating_sub(label.width()))
         );
         self.rows.push(Row {
+            flow: RowFlow {
+                decoration: true,
+                ..Default::default()
+            },
             line: Line::from(vec![
                 Span::styled(prefix, Style::default().fg(self.palette.quote)),
                 Span::styled(content, style),
@@ -1612,6 +1639,7 @@ impl Renderer<'_> {
             let width = self.width.saturating_sub(prefix.width()).max(1);
             for line in diagram.lines(width) {
                 self.rows.push(Row {
+                    flow: RowFlow::default(),
                     line: Line::from(vec![
                         Span::raw(truncate_cells(prefix, self.width.saturating_sub(1))),
                         Span::styled(line, Style::default().fg(self.palette.code)),
@@ -1757,6 +1785,8 @@ impl Renderer<'_> {
             ));
             for row in &mut self.rows[first..] {
                 let pad = self.width.saturating_sub(row.line.width());
+                row.flow.prefix = row.line.spans.first().map_or(0, |span| span.content.len());
+                row.flow.padding = pad;
                 row.line.spans.push(Span::styled(" ".repeat(pad), style));
                 row.line.style = style;
             }
@@ -1903,6 +1933,7 @@ impl Renderer<'_> {
                     line.style = Style::default().bg(self.palette.code_bg);
                 }
                 self.rows.push(Row {
+                    flow: RowFlow::default(),
                     line,
                     source: row_source,
                     links,
@@ -1927,6 +1958,7 @@ impl Renderer<'_> {
             .collect::<Vec<_>>()
             .join(&chars[1].to_string());
         self.rows.push(Row {
+            flow: RowFlow::default(),
             line: Line::from(Span::styled(
                 format!("{prefix}{}{body}{}", chars[0], chars[2]),
                 Style::default().fg(self.palette.dim),
@@ -2140,15 +2172,21 @@ fn wrap_pieces(
     let mut row_source = source;
     let mut rows = Vec::new();
     let mut links = Vec::new();
+    let mut flow = RowFlow::default();
+    let mut omitted_space = false;
     for word in &text.0.words {
         let whitespace = word.kind == WordKind::Space;
         let newline = word.kind == WordKind::Newline;
         if newline || (!whitespace && used > indent && used + word.width > width) {
             rows.push(Row {
+                flow,
                 line,
                 source: row_source,
                 links: std::mem::take(&mut links),
             });
+            flow.continuation = (!newline).then_some(omitted_space);
+            flow.prefix = if newline { 0 } else { continuation.len() };
+            omitted_space = false;
             line = Line::from(Span::styled(
                 continuation.clone(),
                 Style::default().fg(prefix_color),
@@ -2191,6 +2229,8 @@ fn wrap_pieces(
                     1,
                 );
                 used += 1;
+            } else {
+                omitted_space = true;
             }
             continue;
         }
@@ -2214,10 +2254,13 @@ fn wrap_pieces(
                 }
                 if used + size > width {
                     rows.push(Row {
+                        flow,
                         line,
                         source: row_source,
                         links: std::mem::take(&mut links),
                     });
+                    flow.continuation = Some(false);
+                    flow.prefix = continuation.len();
                     line = Line::from(Span::styled(
                         continuation.clone(),
                         Style::default().fg(prefix_color),
@@ -2239,6 +2282,7 @@ fn wrap_pieces(
         }
     }
     rows.push(Row {
+        flow,
         line,
         source: row_source,
         links,
