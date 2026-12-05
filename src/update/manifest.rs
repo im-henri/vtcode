@@ -27,7 +27,7 @@ pub(crate) struct Release {
     /// Markdown.
     #[serde(default)]
     pub notes: String,
-    /// Keyed by target, including the glibc baseline on Linux.
+    /// Keyed by the platform identifier in the archive name.
     pub packages: BTreeMap<String, Package>,
 }
 

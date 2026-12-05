@@ -1,16 +1,8 @@
-ARG BASE_IMAGE
-FROM ${BASE_IMAGE}
+FROM quay.io/pypa/manylinux_2_28_x86_64@sha256:4131ddd7acb9c6c966af02fe7e71edc51e078c2d41f475966697676430bfa2ae
 ARG GLIBC_BASELINE
 ARG RUST_TOOLCHAIN
 
-# manylinux already supplies the native tools and CPython 3.13; Ubuntu needs them.
-RUN if command -v apt-get >/dev/null; then \
-      apt-get update && \
-      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        build-essential pkg-config libssl-dev cmake curl git ca-certificates \
-        python3 python3-venv binutils && \
-      rm -rf /var/lib/apt/lists/*; \
-    fi && test "$(getconf GNU_LIBC_VERSION)" = "glibc ${GLIBC_BASELINE}"
+RUN test "$(getconf GNU_LIBC_VERSION)" = "glibc ${GLIBC_BASELINE}"
 
 ENV RUSTUP_HOME=/opt/rustup
 ENV CARGO_HOME=/opt/cargo

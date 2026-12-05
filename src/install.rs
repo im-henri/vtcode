@@ -21,6 +21,8 @@ const PACKAGE: Option<&str> = option_env!("VTCODE_PACKAGE");
 /// The glibc baseline of a packaged Linux build.
 const GLIBC: Option<&str> = option_env!("VTCODE_GLIBC_BASELINE");
 
+pub(crate) const LINUX_PACKAGE_TARGET: &str = "x86_64-unknown-linux";
+
 type FileIdentity = (u64, u128);
 
 struct Launched {
@@ -73,9 +75,7 @@ pub(crate) fn package_target() -> Option<String> {
 fn package_target_for(os: &str, arch: &str, gnu: bool, glibc: Option<&str>) -> Option<String> {
     match (os, arch, glibc) {
         ("windows", "x86_64", _) => Some("x86_64-pc-windows-msvc".into()),
-        ("linux", "x86_64", Some(glibc)) if gnu => {
-            Some(format!("x86_64-unknown-linux-gnu-glibc-{glibc}"))
-        }
+        ("linux", "x86_64", Some("2.28")) if gnu => Some(LINUX_PACKAGE_TARGET.into()),
         _ => None,
     }
 }
@@ -185,7 +185,7 @@ mod tests {
         );
         assert_eq!(
             target("linux", "x86_64", true, Some("2.28")).as_deref(),
-            Some("x86_64-unknown-linux-gnu-glibc-2.28")
+            Some("x86_64-unknown-linux")
         );
         // Never guess a glibc baseline, C library or processor.
         assert_eq!(target("linux", "x86_64", true, None), None);

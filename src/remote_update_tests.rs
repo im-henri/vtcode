@@ -65,6 +65,31 @@ fn the_server_target_wins_and_otherwise_its_glibc_picks_the_newest_baseline() {
 }
 
 #[test]
+fn the_linux_archive_fits_compatible_servers_with_or_without_a_legacy_target() {
+    let release = release_with(&[install::LINUX_PACKAGE_TARGET, "x86_64-pc-windows-msvc"]);
+    for system in ["Linux x86_64/glibc 2.28", "Linux x86_64/glibc 2.43"] {
+        for reported in [
+            "",
+            "vtcode-self-test 0.10.2 x86_64-unknown-linux-gnu-glibc-2.28",
+            "vtcode-self-test 0.10.2 x86_64-unknown-linux-gnu-glibc-2.43",
+        ] {
+            let facts = Facts::parse(reported, system);
+            assert_eq!(
+                facts.package(&release).unwrap().0,
+                install::LINUX_PACKAGE_TARGET
+            );
+        }
+    }
+    for system in [
+        "Linux x86_64/glibc 2.27",
+        "Linux aarch64/glibc 2.43",
+        "Linux x86_64/musl",
+    ] {
+        assert!(Facts::parse("", system).package(&release).is_err());
+    }
+}
+
+#[test]
 fn the_announced_length_matches_the_base64_lines_sent() {
     for size in (0..400).chain([57 * 1024, 57 * 1024 + 1, 1_000_003]) {
         let data = vec![7u8; size];

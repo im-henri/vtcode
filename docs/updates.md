@@ -24,6 +24,13 @@ waits if another window is open, if its folder is on a network drive, or if
 the update changes the remote protocol. Other open windows keep their version
 until you restart them.
 
+Older Linux packages with `-gnu-glibc-2.28` or `-gnu-glibc-2.43` in the
+archive name look for that exact target when checking for updates. To switch
+to the new package, close VTCode and extract
+`vtcode-<version>-x86_64-unknown-linux-portable.tar.gz` into a new folder.
+Copy your existing `settings.json` and `.vtcode/` there before launching the
+new executable. Subsequent releases update normally.
+
 ## Update from the command line
 
 ```sh

@@ -26,8 +26,10 @@ The private key files are not encrypted:
 
 ## Publish a release
 
-1. Bump the version, then build all three archives from the same clean commit.
-   Put them in one folder.
+1. Bump the version, then build the Windows x86_64 ZIP and the Linux x86_64
+   tarball from the same clean commit. Use `python scripts/local.py release`
+   on Windows and `python scripts/local.py linux-release` on Linux or WSL.
+   Put both archives and their checksum files in one folder.
 2. Sign the update information, with the same commit still checked out:
 
    ```sh
@@ -105,5 +107,6 @@ then runs real updates in a terminal against a local server. Run it on Windows
 and Linux before releases that change updates, startup, exit or terminal
 input. `local.py` refuses to package a build with that feature.
 
-The script doesn't cover exFAT, SMB, NFS or the glibc 2.28 build. Test those by
-hand when you change how the executable is replaced.
+The script compiles on the test host. When changing how the executable is
+replaced, also test the packaged Linux build on a glibc 2.28 host and check
+exFAT, SMB and NFS installs by hand.

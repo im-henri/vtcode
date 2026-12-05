@@ -345,16 +345,19 @@ def verify_archive(archive, *, allow_preview=False, allow_untested=False):
         if target not in TARGETS.values():
             raise Failure("Unsupported release target.")
         baseline = manifest.get("glibcBaseline")
-        if target == TARGETS["linux"] and manifest.get("formatVersion") == 2:
-            if baseline not in linux_abi.BASELINES:
+        format_version = manifest.get("formatVersion")
+        if target == TARGETS["linux"] and format_version in (2, 3):
+            # Format 2 archives named the glibc variant. They can still be verified individually.
+            supported = linux_abi.VERIFIABLE_BASELINES if format_version == 2 else (linux_abi.BASELINE,)
+            if baseline not in supported:
                 raise Failure("Missing or unsupported Linux glibc baseline.")
         elif baseline is not None:
             raise Failure("Unexpected glibc baseline in release manifest.")
-        expected_root = archive_name(version, target, baseline)
+        expected_root = archive_name(version, update_package_target(manifest))
         extension = ".zip" if target == TARGETS["win32"] else ".tar.gz"
         if root != expected_root or archive.name != expected_root + extension:
             raise Failure("Archive name does not match its manifest.")
-        if (manifest.get("formatVersion") not in (1, 2) or manifest.get("product") != "VTCode"
+        if (format_version not in (1, 2, 3) or manifest.get("product") != "VTCode"
                 or manifest.get("portable") is not True or manifest.get("tag") != f"v{version}"
                 or not re.fullmatch(r"[0-9a-f]{40}", manifest.get("sourceRevision", ""))
                 or not re.fullmatch(r"[0-9a-f]{64}", manifest.get("sourceFingerprint", ""))):
@@ -417,9 +420,8 @@ def source_state_keys():
     return ("sourceRevision", "sourceDirty", "sourceFingerprint")
 
 
-def archive_name(version, target, baseline=None):
-    suffix = f"-glibc-{baseline}" if baseline else ""
-    return f"vtcode-{version}-{target}{suffix}-portable"
+def archive_name(version, package_target):
+    return f"vtcode-{version}-{package_target}-portable"
 
 
 def resolve_output_dir(output_dir=None):
@@ -443,9 +445,8 @@ def release(ctx, *, preview=False, reuse=False, output_dir=None, skip_tests=Fals
     skip_tests = skip_tests or untested
     env, target, version, build, rustc = ctx
     baseline = env.get("VTCODE_GLIBC_BASELINE")
-    if target == TARGETS["linux"] and baseline not in linux_abi.BASELINES:
-        raise Failure("Linux releases need an explicit baseline. Use linux-release for both, "
-                      "or release --glibc 2.28/2.43 in a matching environment.")
+    if target == TARGETS["linux"] and baseline != linux_abi.BASELINE:
+        raise Failure("Use linux-release, or release --glibc 2.28 in a matching environment.")
     output = resolve_output_dir(output_dir)
     state = source_state()
     if state["sourceDirty"] and not preview:
@@ -471,7 +472,7 @@ def release(ctx, *, preview=False, reuse=False, output_dir=None, skip_tests=Fals
         output /= "preview"
     output /= f"v{version}"
     output.mkdir(parents=True, exist_ok=True)
-    name = archive_name(version, target, baseline)
+    name = archive_name(version, linux_abi.PACKAGE_TARGET if baseline else target)
     binary = "vtcode.exe" if sys.platform == "win32" else "vtcode"
     executable_suffix = ".exe" if sys.platform == "win32" else ""
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=output) as staging:
@@ -489,7 +490,7 @@ def release(ctx, *, preview=False, reuse=False, output_dir=None, skip_tests=Fals
         write_json(package / "validation.json", report)
         files = [{"path": file.relative_to(package).as_posix(), "size": file.stat().st_size,
                   "sha256": file_digest(file)} for file in sorted(package.rglob("*")) if file.is_file()]
-        manifest = {"formatVersion": 2, "product": "VTCode", "version": version, "tag": f"v{version}",
+        manifest = {"formatVersion": 3 if baseline else 2, "product": "VTCode", "version": version, "tag": f"v{version}",
                     "target": target, "binary": binary, "portable": True, "preview": preview, **state, "files": files}
         if skip_tests:
             manifest["testsSkipped"] = True
@@ -516,21 +517,20 @@ def release(ctx, *, preview=False, reuse=False, output_dir=None, skip_tests=Fals
     print(f"{'Preview' if preview else 'Release'} artifacts ready: {output}")
 
 
-def verify(directory, require_both=False, allow_preview=False, require_linux_both=False,
+def verify(directory, require_both=False, allow_preview=False, require_linux=False,
            allow_untested=False):
     paths = sorted([*directory.glob("*.zip"), *directory.glob("*.tar.gz")])
     if not paths:
         raise Failure(f"No release archives in {directory}")
     manifests = [verify_archive(path, allow_preview=allow_preview, allow_untested=allow_untested)
                  for path in paths]
-    identities = [(manifest["target"], manifest.get("glibcBaseline")) for manifest in manifests]
-    if len(identities) != len(set(identities)):
-        raise Failure("Duplicate release target and glibc baseline.")
-    linux = {(TARGETS["linux"], baseline) for baseline in linux_abi.BASELINES}
-    if require_both and set(identities) != linux | {(TARGETS["win32"], None)}:
-        raise Failure("Expected exactly one Windows archive and both Linux archives (glibc 2.28 and 2.43).")
-    if require_linux_both and set(identities) != linux:
-        raise Failure("Expected exactly both Linux archives (glibc 2.28 and 2.43).")
+    packages = {update_package_target(manifest) for manifest in manifests}
+    if len(packages) != len(manifests):
+        raise Failure("Duplicate release package target.")
+    if require_both and packages != {TARGETS["win32"], linux_abi.PACKAGE_TARGET}:
+        raise Failure("Expected exactly one Windows archive and one Linux glibc 2.28 archive.")
+    if require_linux and packages != {linux_abi.PACKAGE_TARGET}:
+        raise Failure("Expected exactly one Linux glibc 2.28 archive.")
     for key in ("version", *source_state_keys()):
         if len({manifest[key] for manifest in manifests}) != 1:
             raise Failure(f"Archives were built from different sources: {key}")
@@ -540,6 +540,8 @@ def verify(directory, require_both=False, allow_preview=False, require_linux_bot
 
 def update_package_target(manifest):
     """Must match package_target in src/install.rs."""
+    if manifest["target"] == TARGETS["linux"] and manifest.get("formatVersion") == 3:
+        return linux_abi.PACKAGE_TARGET
     baseline = manifest.get("glibcBaseline")
     return manifest["target"] + (f"-glibc-{baseline}" if baseline else "")
 
@@ -550,7 +552,7 @@ def update_payload(directory, manifests, notes):
     packages = {}
     for manifest in manifests:
         target, version = update_package_target(manifest), manifest["version"]
-        archive = directory / (archive_name(version, manifest["target"], manifest.get("glibcBaseline"))
+        archive = directory / (archive_name(version, target)
                                + (".zip" if manifest["binary"].endswith(".exe") else ".tar.gz"))
         binary = next(file for file in manifest["files"] if file["path"] == manifest["binary"])
         packages[target] = {"archive": archive.name, "size": archive.stat().st_size,
@@ -584,12 +586,12 @@ def main():
     setup_parser = sub.add_parser("setup", help="Install missing Rust components and a private ACP Python environment")
     test_parser = sub.add_parser("test", help="Run the full native CI suite, including external ACP peers")
     release_parser = sub.add_parser("release", help="Test, build and verify a native portable release")
-    linux_parser = sub.add_parser("linux-release", help="Build glibc 2.28 and 2.43 Linux releases in containers (or WSL)")
+    linux_parser = sub.add_parser("linux-release", help="Build the Linux glibc 2.28 archive in a container (Docker or Podman, including WSL)")
     linux_parser.add_argument("--engine", choices=("auto", "docker", "podman"), default="auto")
     linux_parser.add_argument("--wsl-distro", default="Ubuntu", help="WSL distribution when invoked on Windows")
     for native_parser in (setup_parser, test_parser, release_parser, linux_parser):
-        native_parser.add_argument("--glibc", choices=linux_abi.BASELINES,
-                                   help="Linux glibc baseline; linux-release builds both by default")
+        native_parser.add_argument("--glibc", choices=(linux_abi.BASELINE,),
+                                   help="Linux release glibc baseline (automatic with linux-release)")
     for build_parser in (release_parser, linux_parser):
         tests = build_parser.add_mutually_exclusive_group()
         tests.add_argument("--reuse-tests", action="store_true", help="Reuse checks only if sources, compiler and baseline still match")
@@ -603,13 +605,13 @@ def main():
     verify_parser = sub.add_parser("verify", help="Verify archive checksums, manifests and matching source revisions")
     verify_parser.add_argument("directory", type=Path, help="Directory containing archives and their .sha256 files")
     verify_parser.add_argument("--require-all", "--require-both", dest="require_both", action="store_true",
-                               help="Require Windows plus Linux glibc 2.28 and 2.43 from the same sources")
-    verify_parser.add_argument("--require-linux-both", action="store_true", help="Require exactly the two Linux variants")
+                               help="Require Windows and Linux glibc 2.28 from the same sources")
+    verify_parser.add_argument("--require-linux", "--require-linux-both", action="store_true", help="Require only the Linux glibc 2.28 archive")
     verify_parser.add_argument("--allow-preview", action="store_true")
     verify_parser.add_argument("--allow-untested", action="store_true",
                                help="Accept releases made with --release-without-tests")
     sign_parser = sub.add_parser("sign-update", help="Sign the update information for a finished release (see docs/releasing.md)")
-    sign_parser.add_argument("directory", type=Path, help="Folder with all three release archives")
+    sign_parser.add_argument("directory", type=Path, help="Folder with the Windows and Linux release archives")
     sign_parser.add_argument("--notes", type=Path, required=True, help="Release notes in Markdown")
     sign_parser.add_argument("--key", type=Path, action="append", required=True,
                              help="Private key file; repeat to sign with more than one")
@@ -623,7 +625,7 @@ def main():
     if args.command == "setup":
         setup(args.glibc)
     elif args.command == "verify":
-        verify(args.directory, args.require_both, args.allow_preview, args.require_linux_both,
+        verify(args.directory, args.require_both, args.allow_preview, args.require_linux,
                args.allow_untested)
     elif args.command == "sign-update":
         sign_update(args.directory, args.notes, args.key, args.allow_untested)
@@ -635,7 +637,7 @@ def main():
             raise Failure("Commit changes before creating release artifacts, or use --preview.")
         linux_release.build(ROOT, run, args)
         if source_state() != state:
-            raise Failure("Sources changed between Linux builds. Rebuild both variants from the same sources.")
+            raise Failure("Sources changed during the Linux build. Rebuild the archive.")
     else:
         ctx = context(args.glibc)
         if args.command == "test":

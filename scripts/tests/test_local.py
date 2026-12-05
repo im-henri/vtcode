@@ -27,7 +27,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
 
     def archive(self, target=None, *, preview=False, dirty=False, revision="a" * 40, executable=True,
                 baseline="2.28", required_glibc=None, report_baseline=None, skip_tests=False,
-                missing_bundled=False):
+                missing_bundled=False, legacy=False):
         target = target or local.TARGETS["win32"]
         binary = "vtcode.exe" if target == local.TARGETS["win32"] else "vtcode"
         state = {"sourceRevision": revision, "sourceDirty": dirty, "sourceFingerprint": "b" * 64}
@@ -57,9 +57,10 @@ class ReleaseIntegrityTests(unittest.TestCase):
         if skip_tests:
             manifest["testsSkipped"] = True
         if target == local.TARGETS["linux"] and baseline:
+            manifest["formatVersion"] = 2 if legacy else 3
             manifest.update(glibcBaseline=baseline, linuxAbi=local.linux_abi.inspect(payload[binary]))
         payload["manifest.json"] = json.dumps(manifest).encode()
-        name = local.archive_name("1.2.3", target, baseline if target == local.TARGETS["linux"] else None)
+        name = local.archive_name("1.2.3", local.update_package_target(manifest))
         archive = self.directory / (name + (".zip" if binary.endswith(".exe") else ".tar.gz"))
         if archive.suffix == ".zip":
             with zipfile.ZipFile(archive, "w") as container:
@@ -81,7 +82,6 @@ class ReleaseIntegrityTests(unittest.TestCase):
     def test_valid_windows_and_linux_archives_can_be_verified_together(self):
         self.archive()
         self.archive(local.TARGETS["linux"])
-        self.archive(local.TARGETS["linux"], baseline="2.43")
         local.verify(self.directory, require_both=True)
 
     def test_archive_requires_every_source_in_the_bundled_grammar_catalog(self):
@@ -89,10 +89,9 @@ class ReleaseIntegrityTests(unittest.TestCase):
         with self.assertRaisesRegex(local.Failure, "Missing bundled grammar source"):
             local.verify_archive(archive)
 
-    def test_linux_pair_can_be_verified_without_windows(self):
+    def test_linux_archive_can_be_verified_without_windows(self):
         self.archive(local.TARGETS["linux"])
-        self.archive(local.TARGETS["linux"], baseline="2.43")
-        local.verify(self.directory, require_linux_both=True)
+        local.verify(self.directory, require_linux=True)
 
     def test_linux_baseline_is_checked_against_binary(self):
         archive = self.archive(local.TARGETS["linux"], required_glibc="2.43")
@@ -108,8 +107,24 @@ class ReleaseIntegrityTests(unittest.TestCase):
         archive = self.archive(local.TARGETS["linux"], baseline=None)
         local.verify_archive(archive)
         self.archive()
-        with self.assertRaisesRegex(local.Failure, "both Linux archives"):
+        with self.assertRaisesRegex(local.Failure, "one Linux glibc 2.28 archive"):
             local.verify(self.directory, require_both=True)
+
+    def test_old_variant_archives_cannot_be_signed_or_mixed_into_a_new_release(self):
+        self.archive()
+        for baseline in ("2.28", "2.43"):
+            archive = self.archive(local.TARGETS["linux"], baseline=baseline, legacy=True)
+            local.verify_archive(archive)
+            with self.assertRaises(local.Failure):
+                local.verify(self.directory, require_both=True)
+        self.archive(local.TARGETS["linux"])
+        with self.assertRaises(local.Failure):
+            local.verify(self.directory, require_both=True)
+
+    def test_renamed_linux_archive_must_use_the_supported_baseline(self):
+        archive = self.archive(local.TARGETS["linux"], baseline="2.43")
+        with self.assertRaisesRegex(local.Failure, "unsupported Linux glibc baseline"):
+            local.verify_archive(archive)
 
     def test_checksum_detects_archive_corruption(self):
         archive = self.archive()
@@ -168,7 +183,6 @@ class ReleaseIntegrityTests(unittest.TestCase):
     def test_two_platforms_must_have_the_same_revision(self):
         self.archive()
         self.archive(local.TARGETS["linux"], revision="c" * 40)
-        self.archive(local.TARGETS["linux"], baseline="2.43")
         with self.assertRaisesRegex(local.Failure, "different sources"):
             local.verify(self.directory, require_both=True)
 
@@ -203,11 +217,10 @@ class ReleaseIntegrityTests(unittest.TestCase):
 
     def test_update_information_matches_the_archives_and_the_updater(self):
         targets = {}
-        for target, baseline in ((local.TARGETS["win32"], None), (local.TARGETS["linux"], "2.28"),
-                                 (local.TARGETS["linux"], "2.43")):
+        for target, baseline in ((local.TARGETS["win32"], None), (local.TARGETS["linux"], "2.28")):
             archive = self.archive(target, baseline=baseline)
             # The name must be archive_name(version, target) in src/update/manifest.rs.
-            name = target + (f"-glibc-{baseline}" if baseline else "")
+            name = "x86_64-unknown-linux" if baseline else target
             extension = ".zip" if target == local.TARGETS["win32"] else ".tar.gz"
             self.assertEqual(archive.name, f"vtcode-1.2.3-{name}-portable{extension}")
             targets[name] = archive
@@ -226,8 +239,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
                 "binarySize": binary["size"], "binarySha256": binary["sha256"]})
 
     def test_update_information_is_only_signed_from_the_released_sources(self):
-        for target, baseline in ((local.TARGETS["win32"], None), (local.TARGETS["linux"], "2.28"),
-                                 (local.TARGETS["linux"], "2.43")):
+        for target, baseline in ((local.TARGETS["win32"], None), (local.TARGETS["linux"], "2.28")):
             self.archive(target, baseline=baseline)
         notes = self.directory / "notes.md"
         notes.write_text("Notes", encoding="utf-8")
@@ -321,7 +333,8 @@ class ReleaseIntegrityTests(unittest.TestCase):
         reuse.assert_not_called()
         self.assertEqual(cached_report.read_bytes(), b"existing cached test report")
         extension = ".zip" if sys.platform == "win32" else ".tar.gz"
-        archive = output / "preview/v1.2.3" / (local.archive_name("1.2.3", target, baseline) + extension)
+        package_target = "x86_64-unknown-linux" if baseline else target
+        archive = output / "preview/v1.2.3" / (local.archive_name("1.2.3", package_target) + extension)
         manifest = local.verify_archive(archive, allow_preview=True)
         self.assertTrue(manifest["sourceDirty"])
         self.assertTrue(manifest["preview"])

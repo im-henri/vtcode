@@ -31,9 +31,9 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(linux[linux.index("--glibc") + 1], "2.28")
         self.assertEqual(linux[linux.index("--engine") + 1], "podman")
 
-    def test_each_linux_variant_and_both_are_available(self):
+    def test_linux_default_explicit_baseline_and_legacy_both_select_one_build(self):
         with patch.object(sys, "platform", "linux"):
-            for version in (None, "both", "2.28", "2.43"):
+            for version in (None, "both", "2.28"):
                 with self.subTest(version=version):
                     args = build.parse_args(["--target", "linux", *(["--glibc", version] if version else [])])
                     commands = build.build_commands(args)
@@ -71,7 +71,7 @@ class BuildTests(unittest.TestCase):
         cases = [("linux", ["--target", "windows"]), ("linux", ["--target", "all"]),
                  ("win32", ["--target", "windows", "--glibc", "2.28"]),
                  ("win32", ["--target", "windows", "--engine", "podman"]),
-                 ("linux", ["--glibc", "2.99"]), ("darwin", [])]
+                 ("linux", ["--glibc", "2.43"]), ("darwin", [])]
         for host, arguments in cases:
             with (self.subTest(host=host, arguments=arguments), patch.object(sys, "platform", host),
                   contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error):

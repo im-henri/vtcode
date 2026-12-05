@@ -1,5 +1,5 @@
 # Use the same arguments as build.py; for example:
-# .\scripts\build.ps1 --target all --glibc both --output-dir D:\VTCode-builds
+# .\scripts\build.ps1 --target all --output-dir D:\VTCode-builds
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $buildScript = Join-Path $PSScriptRoot 'build.py'

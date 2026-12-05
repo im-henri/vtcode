@@ -21,7 +21,7 @@ class LinuxReleaseTests(unittest.TestCase):
                                       "skip_tests": False, "release_without_tests": False,
                                       "output_dir": None} | overrides))
 
-    def test_both_variants_use_different_images_and_caches(self):
+    def test_default_build_runs_only_the_glibc_228_container(self):
         with tempfile.TemporaryDirectory() as temporary:
             calls = []
             with (patch.object(sys, "platform", "linux"),
@@ -32,17 +32,15 @@ class LinuxReleaseTests(unittest.TestCase):
                   patch.dict(os.environ, {"VTCODE_LINUX_RELEASE_CACHE": temporary})):
                 uname.return_value.machine = "x86_64"
                 linux_release.build(local.ROOT, lambda command: calls.append([str(arg) for arg in command]), self.options())
-            builds = [call for call in calls if "build" in call]
-            runs = [call for call in calls if "run" in call]
-            self.assertEqual(len(builds), 2)
-            self.assertEqual(len(runs), 2)
-            for baseline, build, run in zip(("2.28", "2.43"), builds, runs):
-                self.assertIn(f"BASE_IMAGE={linux_release.IMAGES[baseline]}", build)
-                self.assertIn(f"{Path(temporary) / ('glibc-' + baseline)}:/cache", run)
-                self.assertIn(f"{local.ROOT}:{linux_release.CONTAINER_WORKSPACE}", run)
-                self.assertEqual(run[run.index("--workdir") + 1], linux_release.CONTAINER_WORKSPACE)
-                self.assertEqual(run[-3:], ["--glibc", baseline, "--preview"])
-                self.assertIn("--userns=keep-id", run)
+            build, run = calls
+            self.assertIn("build", build)
+            self.assertIn("GLIBC_BASELINE=2.28", build)
+            self.assertIn("run", run)
+            self.assertIn(f"{Path(temporary) / 'glibc-2.28'}:/cache", run)
+            self.assertIn(f"{local.ROOT}:{linux_release.CONTAINER_WORKSPACE}", run)
+            self.assertEqual(run[run.index("--workdir") + 1], linux_release.CONTAINER_WORKSPACE)
+            self.assertEqual(run[-3:], ["--glibc", "2.28", "--preview"])
+            self.assertIn("--userns=keep-id", run)
 
     def test_payload_paths_distinguish_lsp_literals_from_build_paths(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -85,7 +83,7 @@ class LinuxReleaseTests(unittest.TestCase):
         self.assertIn("--exec", calls[1])
         self.assertNotIn("\\", calls[0][-1])
         self.assertIn("/mnt/c/repository with spaces", calls[1])
-        self.assertEqual(calls[1][-4:], ["--glibc", "2.28", "--preview", "--reuse-tests"])
+        self.assertEqual(calls[1][-2:], ["--preview", "--reuse-tests"])
 
     def test_windows_forwards_skip_tests_to_wsl(self):
         calls = []
@@ -116,13 +114,13 @@ class LinuxReleaseTests(unittest.TestCase):
             self.assertEqual(log.read_text().splitlines(), ["scripts/local.py", "release", *arguments])
 
     def test_native_baseline_must_match_host_glibc(self):
-        with patch.object(sys, "platform", "linux"), patch.object(local, "run", return_value="glibc 2.43"):
+        with patch.object(sys, "platform", "linux"), patch.object(local, "run", side_effect=["glibc 2.43", "glibc 2.28"]):
             with self.assertRaisesRegex(local.Failure, "Requested glibc 2.28"):
                 local.environment("2.28")
             with patch.dict(os.environ, {"CARGO_TARGET_DIR": "/build/target"}):
-                env = local.environment("2.43")
-                self.assertEqual(env["CARGO_TARGET_DIR"], str(Path("/build/target") / "glibc-2.43"))
-                self.assertEqual(env["VTCODE_GLIBC_BASELINE"], "2.43")
+                env = local.environment("2.28")
+                self.assertEqual(env["CARGO_TARGET_DIR"], str(Path("/build/target") / "glibc-2.28"))
+                self.assertEqual(env["VTCODE_GLIBC_BASELINE"], "2.28")
 
     def test_windows_translates_the_output_path_before_forwarding_to_wsl(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -137,14 +135,13 @@ class LinuxReleaseTests(unittest.TestCase):
 
             with patch.object(sys, "platform", "win32"):
                 linux_release.build(local.ROOT, run,
-                                    self.options(glibc="2.43", output_dir=output))
+                                    self.options(output_dir=output))
         self.assertEqual(len(calls), 3)
         self.assertIn("--exec", calls[1])
         self.assertEqual(calls[1][-3:], ["wslpath", "-u", resolved_output])
         self.assertEqual(calls[2][-2:], ["--output-dir", "/mnt/d/build output"])
-        self.assertEqual(calls[2][calls[2].index("--glibc") + 1], "2.43")
 
-    def test_linux_mounts_custom_output_separately_from_each_variants_cache(self):
+    def test_linux_mounts_custom_output_separately_from_the_build_cache(self):
         with tempfile.TemporaryDirectory() as temporary:
             calls = []
             output = Path(temporary) / "build output"
@@ -158,13 +155,11 @@ class LinuxReleaseTests(unittest.TestCase):
                 linux_release.build(local.ROOT, lambda command: calls.append([str(arg) for arg in command]),
                                     self.options(engine="docker", output_dir=output, skip_tests=True))
             self.assertTrue(output.is_dir())
-            runs = [call for call in calls if "run" in call]
-            self.assertEqual(len(runs), 2)
-            for baseline, command in zip(("2.28", "2.43"), runs):
-                self.assertIn(f"{output.resolve()}:{linux_release.CONTAINER_OUTPUT}", command)
-                self.assertIn(f"{Path(temporary) / 'cache' / ('glibc-' + baseline)}:/cache", command)
-                self.assertEqual(command[-6:], ["--glibc", baseline, "--preview", "--skip-tests",
-                                               "--output-dir", linux_release.CONTAINER_OUTPUT])
+            run, = [call for call in calls if "run" in call]
+            self.assertIn(f"{output.resolve()}:{linux_release.CONTAINER_OUTPUT}", run)
+            self.assertIn(f"{Path(temporary) / 'cache' / 'glibc-2.28'}:/cache", run)
+            self.assertEqual(run[-6:], ["--glibc", "2.28", "--preview", "--skip-tests",
+                                        "--output-dir", linux_release.CONTAINER_OUTPUT])
 
     def test_test_report_from_other_baseline_is_not_reusable(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -335,15 +335,19 @@ impl Facts {
         }
     }
 
-    /// The package for this server. Without a target from the server,
-    /// choose the newest glibc baseline that its glibc can run.
+    /// Prefer the installed target, then use the host glibc for Linux archives
+    /// when the server predates target reporting or its archive was renamed.
     fn package<'a>(&self, release: &'a Release) -> Result<(String, &'a Package), String> {
         if let Some(target) = &self.target {
-            return release
-                .packages
-                .get_key_value(target)
-                .map(|(target, package)| (target.clone(), package))
-                .ok_or_else(|| format!("VTCode {} has no download for {target}", release.version));
+            if let Some(package) = release.packages.get(target) {
+                return Ok((target.clone(), package));
+            }
+            if linux_package_baseline(target).is_none() {
+                return Err(format!(
+                    "VTCode {} has no download for {target}",
+                    release.version
+                ));
+            }
         }
         let unsupported = || {
             format!(
@@ -363,13 +367,21 @@ impl Facts {
             .packages
             .iter()
             .filter_map(|(target, package)| {
-                let baseline = target.strip_prefix("x86_64-unknown-linux-gnu-glibc-")?;
-                let baseline = parse_glibc(baseline).filter(|baseline| *baseline <= glibc)?;
+                let baseline =
+                    linux_package_baseline(target).filter(|baseline| *baseline <= glibc)?;
                 Some((baseline, target, package))
             })
             .max_by_key(|(baseline, _, _)| *baseline)
             .map(|(_, target, package)| (target.clone(), package))
             .ok_or_else(unsupported)
+    }
+}
+
+fn linux_package_baseline(target: &str) -> Option<(u32, u32)> {
+    if target == install::LINUX_PACKAGE_TARGET {
+        Some((2, 28))
+    } else {
+        parse_glibc(target.strip_prefix("x86_64-unknown-linux-gnu-glibc-")?)
     }
 }
 

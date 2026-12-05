@@ -114,7 +114,7 @@ Run `vtcode --help` for all options. Without a path, VTCode opens an empty windo
 > [!TIP]
 > When **↑ Update** appears in the status bar, click it to download the update, then restart when you're ready. On servers, run `vtcode --update`. If you update by hand instead, keep `settings.json` and the `.vtcode/` folder that sit beside the executable. They hold your settings, sessions and saved SSH targets. → [Updates](docs/updates.md)
 
-Linux x86_64 builds come in glibc 2.28+ and 2.43+ variants (check with `getconf GNU_LIBC_VERSION`). Stock Alpine/musl needs a different build.
+The Linux x86_64 archive requires glibc 2.28 or newer. Check your version with `getconf GNU_LIBC_VERSION`. For other targets, including Alpine/musl, [build from source](#build-from-source).
 
 ### Essential shortcuts
 
@@ -201,11 +201,11 @@ cargo run --locked --profile fastrelease -- path/to/project  # faster incrementa
 To build portable release packages:
 
 ```sh
-scripts/build.ps1 --target all                     # Windows
-sh scripts/build.sh --target linux --glibc both    # Linux
+scripts/build.ps1 --target all       # Windows
+sh scripts/build.sh --target linux   # Linux
 ```
 
-Options: `--output-dir PATH`, `--glibc 2.28|2.43`, and `--skip-tests` to package without running tests.
+Use `--output-dir PATH` to choose an output directory or `--skip-tests` to package without running tests.
 
 ## License
 

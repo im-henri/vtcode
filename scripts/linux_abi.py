@@ -8,7 +8,10 @@ import re
 import struct
 
 
-BASELINES = ("2.28", "2.43")
+BASELINE = "2.28"
+# Published format 2 archives can still be checked against their original baseline.
+VERIFIABLE_BASELINES = (BASELINE, "2.43")
+PACKAGE_TARGET = "x86_64-unknown-linux"
 INTERPRETER = "/lib64/ld-linux-x86-64.so.2"
 SYSTEM_LIBRARIES = {
     "libc.so.6", "libm.so.6", "libgcc_s.so.1", "ld-linux-x86-64.so.2",
@@ -109,7 +112,7 @@ def inspect(data):
 
 
 def verify(data, baseline):
-    if baseline not in BASELINES:
+    if baseline not in VERIFIABLE_BASELINES:
         raise ValueError(f"Unsupported Linux release baseline: {baseline}")
     abi = inspect(data)
     if abi["interpreter"] != INTERPRETER:

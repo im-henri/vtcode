@@ -30,13 +30,13 @@ import time
 import traceback
 import zipfile
 
+import linux_abi
 import pyte
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = sys.platform == "win32"
 EXE = ".exe" if WINDOWS else ""
-BASELINE = "2.43"
-TARGET = "x86_64-pc-windows-msvc" if WINDOWS else f"x86_64-unknown-linux-gnu-glibc-{BASELINE}"
+TARGET = "x86_64-pc-windows-msvc" if WINDOWS else linux_abi.PACKAGE_TARGET
 COLUMNS, ROWS = 120, 40
 CTRL_S, ESC, ENTER, TAB, F1 = "\x13", "\x1b", "\r", "\t", "\x1bOP"
 OLD, NEW, NEXT, CRASHING = "90.0.0", "90.0.1", "90.0.2", "90.0.3"
@@ -71,7 +71,7 @@ def build(work, reuse):
         env = os.environ | {"VTCODE_PACKAGE": "release", "VTCODE_UPDATE_TEST_VERSION": version}
         env.pop("VTCODE_UPDATE_TEST_CRASH", None)
         if not WINDOWS:
-            env["VTCODE_GLIBC_BASELINE"] = BASELINE
+            env["VTCODE_GLIBC_BASELINE"] = linux_abi.BASELINE
         if version == CRASHING:
             env["VTCODE_UPDATE_TEST_CRASH"] = "1"
         subprocess.run(["cargo", "build", "--quiet", "--locked", "--bin", "vtcode", "--features", "update-test"],

@@ -29,8 +29,8 @@ def parse_args(argv=None):
     parser.add_argument("--target", choices=("windows", "linux", "all"),
                         default="windows" if sys.platform == "win32" else "linux",
                         help="Platform(s) to build; defaults to the current platform")
-    parser.add_argument("--glibc", choices=("both", *local.linux_abi.BASELINES),
-                        help="Linux version to build: 2.28, 2.43, or both (default)")
+    parser.add_argument("--glibc", choices=(local.linux_abi.BASELINE, "both"), metavar="2.28",
+                        help="Linux release baseline (default: 2.28)")
     parser.add_argument("--output-dir", type=Path,
                         help="Output root; packages go in <root>/preview/v<VERSION> (default: repo/dist)")
     parser.add_argument("--wsl-distro", default="Ubuntu",
