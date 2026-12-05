@@ -164,6 +164,7 @@ impl App {
         }
         let mut shared = Editor::new();
         shared.copy_document_from(&tab.editor);
+        shared.word_wrap = tab.editor.word_wrap;
         shared.bg_loading = tab.editor.bg_loading;
         shared.pending_session_restore = tab.editor.pending_session_restore.clone();
 
@@ -309,6 +310,7 @@ fn complete_group(
             let editor = &mut tab.editor;
             let pending = NavigationSelection::capture(editor);
             editor.copy_document_from(shared);
+            editor.word_wrap = shared.word_wrap;
             editor.bg_loading = shared.bg_loading;
             editor.pending_session_restore = shared.pending_session_restore.clone();
             navigation.redirect_file_open(editor.navigation_id, editor.navigation_id, actual_path);

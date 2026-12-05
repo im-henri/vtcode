@@ -735,6 +735,13 @@ impl App {
                             }
                         }
                         tab.editor.file_path = Some(path);
+                        if tab.kind == crate::app::TabKind::File {
+                            let wrap = tab.editor.preferred_word_wrap(
+                                self.default_word_wrap,
+                                &self.word_wrap_by_file_type,
+                            );
+                            tab.editor.set_view_word_wrap(wrap, false);
+                        }
                     }
                 }
                 self.load_visible_deferred_files();
@@ -870,6 +877,11 @@ impl App {
                 previous = tab.editor.file_path.clone();
             }
             tab.editor.file_path = Some(path.to_path_buf());
+            tab.editor.untitled_word_wrap = None;
+            let wrap = tab
+                .editor
+                .preferred_word_wrap(self.default_word_wrap, &self.word_wrap_by_file_type);
+            tab.editor.set_view_word_wrap(wrap, false);
             tab.editor.suggested_file_name = None;
             tab.editor.publish_document();
             tab.preview = false;

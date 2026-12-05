@@ -524,6 +524,7 @@ fn saved(path: Option<String>, text: Option<&str>) -> crate::session::SavedTab {
         unsaved_file: None,
         pending_unsaved_content: text.map(ropey::Rope::from_str),
         undo_history_file: None,
+        untitled_word_wrap: None,
         language_override: None,
         undo_entries: None,
         redo_entries: None,

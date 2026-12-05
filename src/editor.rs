@@ -676,6 +676,7 @@ pub(crate) struct Editor {
     pub(crate) diff_display_rows: Option<Vec<Option<WrappedRowInfo>>>,
     pub(crate) diff_text_inset: usize,
     pub word_wrap: bool,
+    pub(crate) untitled_word_wrap: Option<bool>,
     /// Word wrap column (0 = viewport width, >0 = fixed column)
     pub word_wrap_column: usize,
     pub whitespace_mode: crate::app::WhitespaceMode,
@@ -897,6 +898,7 @@ impl Editor {
             diff_display_rows: None,
             diff_text_inset: 0,
             word_wrap: false,
+            untitled_word_wrap: None,
             word_wrap_column: 0,
             whitespace_mode: crate::app::WhitespaceMode::None,
             tab_size: 4,

@@ -408,6 +408,7 @@ fn ssh_host_keeps_workspace_sets_and_recovery_after_launch_options_change() {
         unsaved_file: None,
         pending_unsaved_content: Some("unsaved notes".into()),
         undo_history_file: None,
+        untitled_word_wrap: None,
         language_override: None,
         undo_entries: None,
         redo_entries: None,

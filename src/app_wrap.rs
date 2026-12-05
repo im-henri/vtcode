@@ -5,6 +5,66 @@ use crate::background::{BackgroundWorkers, CancellationToken, WrapLayoutTarget};
 use crate::editor::Editor;
 use crate::editor_wrap::WrapRowOffsets;
 
+type WrapByFileType = std::collections::BTreeMap<String, bool>;
+
+fn wrap_file_type(path: &std::path::Path) -> String {
+    let remote_name = crate::remote::workspace::display_name(path);
+    let path = remote_name
+        .as_deref()
+        .map(std::path::Path::new)
+        .unwrap_or(path);
+    match path.extension().filter(|ext| !ext.is_empty()) {
+        Some(ext) => format!("*.{}", ext.to_string_lossy().to_ascii_lowercase()),
+        None => path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+    }
+}
+
+impl Editor {
+    pub(crate) fn preferred_word_wrap(&self, default: bool, types: &WrapByFileType) -> bool {
+        !self.large_file_mode
+            && match self.file_path.as_deref() {
+                Some(path) if !types.is_empty() => {
+                    types.get(&wrap_file_type(path)).copied().unwrap_or(default)
+                }
+                Some(_) => default,
+                None => self.untitled_word_wrap.unwrap_or(default),
+            }
+    }
+
+    /// Keep the caret on the same screen row when changing between line and wrap offsets.
+    pub(crate) fn set_view_word_wrap(&mut self, enabled: bool, row_diff: bool) {
+        if enabled == self.word_wrap {
+            return;
+        }
+        let width = self.effective_wrap_width();
+        if row_diff || self.bg_loading {
+            self.word_wrap = enabled;
+            if enabled {
+                self.horizontal_scroll = 0;
+            }
+        } else if enabled {
+            let screen_row = self
+                .cursor_line
+                .saturating_sub(self.scroll_offset)
+                .min(self.viewport_height.saturating_sub(1));
+            self.word_wrap = true;
+            let wrap_row = self.wrapped_row_for_position(self.cursor_line, self.cursor_col, width);
+            self.set_wrap_scroll_offset(wrap_row.saturating_sub(screen_row));
+        } else {
+            let wrap_row = self.wrapped_row_for_position(self.cursor_line, self.cursor_col, width);
+            let screen_row = wrap_row
+                .saturating_sub(self.wrap_scroll_offset)
+                .min(self.viewport_height.saturating_sub(1));
+            self.word_wrap = false;
+            self.scroll_offset = self.cursor_line.saturating_sub(screen_row);
+        }
+    }
+}
+
 pub(crate) struct PendingWrapLayout {
     target: WrapLayoutTarget,
     cancel: CancellationToken,
@@ -144,6 +204,131 @@ fn queue_split_layouts(
 }
 
 impl App {
+    pub(crate) fn toggle_editor_word_wrap(&mut self) {
+        let row_diff = self.row_diff_active();
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        tab.editor.refresh_document();
+        let enabled = !tab.editor.word_wrap;
+        let scope_label = if tab.kind != TabKind::File {
+            tab.editor.set_view_word_wrap(enabled, row_diff);
+            "this view".to_owned()
+        } else if tab.editor.large_file_mode {
+            self.notify("Word wrap is unavailable in large file mode");
+            return;
+        } else if let Some(path) = &tab.editor.file_path {
+            let key = wrap_file_type(path);
+            let scope = if self
+                .settings_workspace
+                .word_wrap_by_file_type
+                .as_ref()
+                .is_some_and(|types| types.contains_key(&key))
+            {
+                crate::settings::SettingsScope::Workspace
+            } else {
+                crate::settings::SettingsScope::Global
+            };
+            if let Err(error) = self.patch_settings_layer(scope, "wordWrapByFileType", |settings| {
+                settings
+                    .word_wrap_by_file_type
+                    .get_or_insert_with(Default::default)
+                    .insert(key.clone(), enabled);
+            }) {
+                self.notify_error(format!("Could not save word wrap for {key}: {error}"));
+                return;
+            }
+            let types = self
+                .settings_for_scope(crate::settings::SettingsScope::Workspace)
+                .word_wrap_by_file_type;
+            self.settings_effective
+                .word_wrap_by_file_type
+                .clone_from(&types);
+            self.apply_word_wrap_settings(None, types.as_ref());
+            // A view can have a temporary override even when its type already
+            // has the requested preference.
+            self.tabs[self.active_tab]
+                .editor
+                .set_view_word_wrap(enabled, row_diff);
+            key
+        } else {
+            let identity = tab.editor.save_identity;
+            for tab in self
+                .tabs
+                .iter_mut()
+                .chain(self.groups.iter_mut().flat_map(|group| &mut group.tabs))
+            {
+                if tab.kind == TabKind::File
+                    && tab.editor.file_path.is_none()
+                    && tab.editor.save_identity == identity
+                {
+                    tab.editor.untitled_word_wrap = Some(enabled);
+                    tab.editor.set_view_word_wrap(enabled, false);
+                }
+            }
+            "this document".to_owned()
+        };
+        let state = if enabled { "On" } else { "Off" };
+        self.notify(format!("Word Wrap: {state} ({scope_label})"));
+    }
+
+    pub(crate) fn apply_word_wrap_settings(
+        &mut self,
+        default: Option<bool>,
+        types: Option<&WrapByFileType>,
+    ) {
+        let changed_types = types.filter(|types| *types != &self.word_wrap_by_file_type);
+        if default.is_none() && changed_types.is_none() {
+            return;
+        }
+        let row_diff = self.row_diff_active();
+        let default_value = default.unwrap_or(self.default_word_wrap);
+        let new_types = changed_types.unwrap_or(&self.word_wrap_by_file_type);
+        for (index, tab) in self
+            .tabs
+            .iter_mut()
+            .chain(self.groups.iter_mut().flat_map(|group| &mut group.tabs))
+            .enumerate()
+        {
+            if tab.kind == TabKind::File {
+                let enabled = tab.editor.preferred_word_wrap(default_value, new_types);
+                if default.is_some()
+                    || tab
+                        .editor
+                        .preferred_word_wrap(self.default_word_wrap, &self.word_wrap_by_file_type)
+                        != enabled
+                {
+                    tab.editor
+                        .set_view_word_wrap(enabled, row_diff && index == self.active_tab);
+                }
+            }
+        }
+        self.default_word_wrap = default_value;
+        if let Some(types) = changed_types {
+            self.word_wrap_by_file_type.clone_from(types);
+        }
+    }
+
+    pub(crate) fn refresh_large_file_modes(&mut self, threshold_bytes: u64, retry_analysis: bool) {
+        for tab in self
+            .tabs
+            .iter_mut()
+            .chain(self.groups.iter_mut().flat_map(|group| &mut group.tabs))
+        {
+            let editor = &mut tab.editor;
+            let was_large = editor.large_file_mode;
+            if retry_analysis {
+                editor.rich_features_timed_out = false;
+            }
+            editor.update_large_file_mode(threshold_bytes);
+            if was_large && !editor.large_file_mode && tab.kind == TabKind::File {
+                let enabled = editor
+                    .preferred_word_wrap(self.default_word_wrap, &self.word_wrap_by_file_type);
+                editor.set_view_word_wrap(enabled, false);
+            }
+        }
+    }
+
     /// Prepare exact layouts for every visible editor without moving focus or
     /// collecting the split tree into a temporary list on each resize frame.
     pub(crate) fn refresh_wrap_layout_async(&mut self) {

@@ -989,6 +989,7 @@ impl App {
         editor.horizontal_scroll = source.horizontal_scroll;
         editor.wrap_scroll_offset = source.wrap_scroll_offset;
         editor.word_wrap = source.word_wrap;
+        editor.untitled_word_wrap = source.untitled_word_wrap;
         editor.word_wrap_column = source.word_wrap_column;
         editor.whitespace_mode = source.whitespace_mode;
         editor.typewriter_mode = source.typewriter_mode;

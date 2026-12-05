@@ -186,6 +186,7 @@ impl App {
             tab_size: Some(tab_size),
             use_tabs: Some(use_tabs),
             word_wrap: Some(word_wrap),
+            word_wrap_by_file_type: Some(self.word_wrap_by_file_type.clone()),
             word_wrap_column: Some(self.word_wrap_column),
             whitespace_mode: Some(whitespace_mode_str),
             comment_whitespace_mode: Some(
@@ -496,21 +497,7 @@ impl App {
                 }
             }
         }
-        if let Some(v) = s.word_wrap {
-            self.default_word_wrap = v;
-            for tab in &mut self.tabs {
-                if tab.kind == TabKind::File {
-                    tab.editor.word_wrap = v;
-                }
-            }
-            for group in &mut self.groups {
-                for tab in &mut group.tabs {
-                    if tab.kind == TabKind::File {
-                        tab.editor.word_wrap = v;
-                    }
-                }
-            }
-        }
+        self.apply_word_wrap_settings(s.word_wrap, s.word_wrap_by_file_type.as_ref());
         if let Some(v) = s.word_wrap_column {
             self.word_wrap_column = v;
             for tab in &mut self.tabs {
@@ -761,20 +748,7 @@ impl App {
         if let Some(v) = s.large_file_threshold_mb {
             self.large_file_threshold_mb = v.clamp(1, 16_384);
             let threshold_bytes = self.large_file_threshold_mb.saturating_mul(1024 * 1024);
-            for tab in &mut self.tabs {
-                tab.editor.update_large_file_mode(threshold_bytes);
-                if !tab.editor.large_file_mode {
-                    tab.editor.word_wrap = self.default_word_wrap;
-                }
-            }
-            for group in &mut self.groups {
-                for tab in &mut group.tabs {
-                    tab.editor.update_large_file_mode(threshold_bytes);
-                    if !tab.editor.large_file_mode {
-                        tab.editor.word_wrap = self.default_word_wrap;
-                    }
-                }
-            }
+            self.refresh_large_file_modes(threshold_bytes, false);
         }
         if let Some(v) = s.large_file_analysis_timeout_ms {
             self.large_file_analysis_timeout_ms = v.clamp(100, 60_000);
@@ -1167,7 +1141,7 @@ impl App {
         Ok(())
     }
 
-    fn patch_settings_layer(
+    pub(crate) fn patch_settings_layer(
         &mut self,
         scope: crate::settings::SettingsScope,
         key: &str,
@@ -1711,6 +1685,7 @@ impl App {
         {
             let mut saved = restore.tab.clone();
             saved.text_color = tab.text_color;
+            saved.untitled_word_wrap = tab.editor.untitled_word_wrap;
             if restore.load != crate::session::RestoreLoad::Eager {
                 saved.pinned = tab.pinned;
                 saved.preview = tab.preview && !tab.pinned;
@@ -1738,6 +1713,7 @@ impl App {
             pending_unsaved_content: unsaved,
             unsaved_file: None,
             undo_history_file: None,
+            untitled_word_wrap: tab.editor.untitled_word_wrap,
             language_override: tab.editor.language_override.clone(),
             undo_entries,
             redo_entries,
@@ -1939,6 +1915,7 @@ impl App {
         let lang_assoc = self.language_associations.clone();
         let scope_rules = self.animation_settings.scope_languages.clone();
         let default_word_wrap = self.default_word_wrap;
+        let wrap_by_type = self.word_wrap_by_file_type.clone();
         let word_wrap_column = self.word_wrap_column;
         let default_whitespace_mode = self.default_whitespace_mode;
         let default_tab_size = self.default_tab_size;
@@ -1969,7 +1946,8 @@ impl App {
             editor.set_language_associations(&lang_assoc);
             editor.scope_bubble_rules = scope_rules.clone();
             editor.read_only = true;
-            editor.word_wrap = default_word_wrap;
+            editor.untitled_word_wrap = saved_tab.untitled_word_wrap;
+            editor.word_wrap = editor.preferred_word_wrap(default_word_wrap, &wrap_by_type);
             editor.word_wrap_column = word_wrap_column;
             editor.whitespace_mode = default_whitespace_mode;
             editor.tab_size = default_tab_size;
@@ -2704,6 +2682,7 @@ mod tests {
             pending_unsaved_content: None,
             unsaved_file: None,
             undo_history_file: None,
+            untitled_word_wrap: None,
             language_override: None,
             undo_entries: None,
             redo_entries: None,
@@ -2737,6 +2716,7 @@ mod tests {
                 pending_unsaved_content: Some("unsaved buffer\n".into()),
                 unsaved_file: None,
                 undo_history_file: None,
+                untitled_word_wrap: None,
                 language_override: None,
                 undo_entries: None,
                 redo_entries: None,
@@ -2849,6 +2829,7 @@ mod tests {
                 pending_unsaved_content: Some("kept unsaved\n".into()),
                 unsaved_file: None,
                 undo_history_file: None,
+                untitled_word_wrap: None,
                 language_override: None,
                 undo_entries: None,
                 redo_entries: None,

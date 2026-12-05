@@ -64,6 +64,8 @@ pub struct SavedTab {
     /// Reference to undo history file in the portable workspace unsaved/ directory (if any)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo_history_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untitled_word_wrap: Option<bool>,
     /// Language override for syntax highlighting
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language_override: Option<String>,
@@ -1171,6 +1173,7 @@ mod tests {
                 unsaved_file: None,
                 pending_unsaved_content: Some("unsaved edits".into()),
                 undo_history_file: None,
+                untitled_word_wrap: None,
                 language_override: None,
                 undo_entries: None,
                 redo_entries: None,
@@ -1207,6 +1210,7 @@ mod tests {
             unsaved_file: None,
             pending_unsaved_content: Some(content.into()),
             undo_history_file: None,
+            untitled_word_wrap: None,
             language_override: None,
             undo_entries: Some(vec![(
                 "before".into(),
@@ -1862,6 +1866,7 @@ mod tests {
                 unsaved_file: None,
                 pending_unsaved_content: None,
                 undo_history_file: None,
+                untitled_word_wrap: None,
                 language_override: Some("rust".to_string()),
                 undo_entries: None,
                 redo_entries: None,
@@ -1907,6 +1912,7 @@ mod tests {
                     unsaved_file: None,
                     pending_unsaved_content: None,
                     undo_history_file: None,
+                    untitled_word_wrap: None,
                     language_override: None,
                     undo_entries: None,
                     redo_entries: None,
@@ -1925,6 +1931,7 @@ mod tests {
                     unsaved_file: None,
                     pending_unsaved_content: None,
                     undo_history_file: None,
+                    untitled_word_wrap: None,
                     language_override: None,
                     undo_entries: None,
                     redo_entries: None,
@@ -1965,6 +1972,7 @@ mod tests {
                 unsaved_file: None,
                 pending_unsaved_content: Some(content.into()),
                 undo_history_file: None,
+                untitled_word_wrap: None,
                 language_override: None,
                 undo_entries: None,
                 redo_entries: None,
@@ -2034,6 +2042,7 @@ mod tests {
                 unsaved_file: None,
                 pending_unsaved_content: None,
                 undo_history_file: None,
+                untitled_word_wrap: None,
                 language_override: None,
                 undo_entries: None,
                 redo_entries: None,
@@ -2053,6 +2062,7 @@ mod tests {
                     unsaved_file: None,
                     pending_unsaved_content: None,
                     undo_history_file: None,
+                    untitled_word_wrap: None,
                     language_override: None,
                     undo_entries: None,
                     redo_entries: None,
@@ -2105,6 +2115,7 @@ mod tests {
                 unsaved_file: None,
                 pending_unsaved_content: None,
                 undo_history_file: None,
+                untitled_word_wrap: None,
                 language_override: Some("Rust".to_string()),
                 undo_entries: None,
                 redo_entries: None,
@@ -2193,6 +2204,7 @@ mod tests {
             unsaved_file: None,
             pending_unsaved_content: None,
             undo_history_file: None,
+            untitled_word_wrap: None,
             language_override: None,
             undo_entries: Some(vec![(
                 "content".into(),

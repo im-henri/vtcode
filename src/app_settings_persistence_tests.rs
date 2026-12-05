@@ -561,7 +561,6 @@ fn preference_commands_save_both_toggle_directions_without_unrelated_overrides()
     for (command, setting) in [
         ("toggle_minimap", "minimap"),
         ("toggle_error_lens", "error_lens"),
-        ("toggle_word_wrap", "word_wrap"),
         ("toggle_whitespace", "whitespace"),
         ("toggle_cursor_blinking", "cursor_blinking"),
         ("toggle_indent_rainbow", "indent_rainbow"),
@@ -587,6 +586,140 @@ fn preference_commands_save_both_toggle_directions_without_unrelated_overrides()
         assert_eq!(saved(&app, SettingsScope::Global).tab_size, None);
         assert!(!app.settings_workspace_path.exists());
     }
+}
+
+#[test]
+fn editor_word_wrap_follows_the_file_type_across_tabs_groups_and_restarts() {
+    fn open(app: &mut App, path: &std::path::Path) {
+        app.open_file(path);
+        app.wait_for_background(std::time::Duration::from_secs(5), |app| {
+            app.editor().is_some_and(|editor| !editor.bg_loading)
+        });
+        assert!(!app.editor().unwrap().load_failed);
+    }
+
+    let (dir, mut app) = fixture();
+    let files = ["one.md", "two.MD", "three.md", "source.rs"].map(|name| dir.path().join(name));
+    for path in &files {
+        std::fs::write(path, "example").unwrap();
+    }
+    open(&mut app, &files[0]);
+    app.execute_palette_command("split_editor");
+    open(&mut app, &files[3]);
+    open(&mut app, &files[1]);
+    app.execute_palette_command("toggle_word_wrap");
+    assert!(app.editor().unwrap().word_wrap);
+    assert!(app.groups[0].tabs[0].editor.word_wrap);
+    assert!(
+        !app.tabs
+            .iter()
+            .find(|t| t.editor.file_path.as_ref() == Some(&files[3]))
+            .unwrap()
+            .editor
+            .word_wrap
+    );
+    assert!(!app.default_word_wrap);
+    let global = saved(&app, SettingsScope::Global);
+    assert_eq!(global.word_wrap, None);
+    assert!(global.word_wrap_by_file_type.as_ref().unwrap()["*.md"]);
+
+    // Check both the loading placeholder and the editor after the worker finishes.
+    app.open_file(&files[2]);
+    assert!(app.editor().unwrap().word_wrap);
+    open(&mut app, &files[2]);
+    assert!(app.editor().unwrap().word_wrap);
+    let mut restarted = App::new(dir.path().to_owned());
+    restarted.settings_global = global;
+    restarted.apply_effective_settings();
+    open(&mut restarted, &files[1]);
+    assert!(restarted.editor().unwrap().word_wrap);
+    open(&mut restarted, &files[3]);
+    assert!(!restarted.editor().unwrap().word_wrap);
+
+    app.toggle_setting("word_wrap");
+    assert!(app.default_word_wrap);
+    app.execute_palette_command("toggle_word_wrap");
+    assert!(!app.editor().unwrap().word_wrap);
+    assert!(!app.groups[0].tabs[0].editor.word_wrap);
+    open(&mut app, &files[3]);
+    assert!(app.editor().unwrap().word_wrap);
+    assert!(
+        !saved(&app, SettingsScope::Global)
+            .word_wrap_by_file_type
+            .unwrap()["*.md"]
+    );
+}
+
+#[test]
+fn untitled_word_wrap_stays_with_its_document_until_save_as() {
+    let (dir, mut app) = fixture();
+    app.new_file();
+    app.editor_mut().unwrap().suggested_file_name = Some("draft.txt".into());
+    app.execute_palette_command("split_editor");
+    app.execute_palette_command("toggle_word_wrap");
+    assert!(app.groups[0].tabs[0].editor.word_wrap);
+    assert!(!app.settings_global_path.exists());
+    app.new_file();
+    assert!(!app.editor().unwrap().word_wrap);
+    app.toggle_setting("line_numbers");
+    assert!(app.tabs[0].editor.word_wrap);
+
+    let session = app.build_session();
+    let data = serde_json::to_string(&session).unwrap();
+    let mut restarted = App::new(dir.path().to_owned());
+    restarted.restore_session(&serde_json::from_str(&data).unwrap());
+    restarted.wait_for_background(std::time::Duration::from_secs(5), |app| {
+        app.tabs.iter().all(|t| !t.editor.bg_loading)
+    });
+    assert!(restarted.tabs[0].editor.word_wrap);
+    assert!(!restarted.editor().unwrap().word_wrap);
+
+    app.active_tab = 0;
+    let path = dir.path().join("draft.txt");
+    app.save_as_active = true;
+    app.save_as_query = path.display().to_string();
+    app.execute_save_as();
+    app.wait_for_background(std::time::Duration::from_secs(5), |app| {
+        app.pending_save_as.is_empty()
+    });
+    assert_eq!(
+        app.tabs[0].editor.file_path.as_deref(),
+        Some(path.as_path())
+    );
+    assert!(!app.tabs[0].editor.word_wrap);
+    assert!(!app.groups[0].tabs[0].editor.word_wrap);
+    assert!(app.word_wrap_by_file_type.is_empty());
+    assert_eq!(app.tabs[0].editor.untitled_word_wrap, None);
+}
+
+#[test]
+fn editor_word_wrap_uses_exact_extensionless_names_and_respects_workspace_overrides() {
+    let (dir, mut app) = fixture();
+    std::fs::create_dir_all(app.settings_workspace_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &app.settings_workspace_path,
+        r#"{"wordWrapByFileType":{"Makefile":true},"custom":123}"#,
+    )
+    .unwrap();
+    app.settings_workspace = saved(&app, SettingsScope::Workspace);
+    app.apply_effective_settings();
+    for name in ["Makefile", "Dockerfile"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "text").unwrap();
+        app.open_file(&path);
+        app.wait_for_background(std::time::Duration::from_secs(5), |app| {
+            !app.editor().unwrap().bg_loading
+        });
+        assert_eq!(app.editor().unwrap().word_wrap, name == "Makefile");
+    }
+    app.open_file(&dir.path().join("Makefile"));
+    app.execute_palette_command("toggle_word_wrap");
+    assert!(!app.editor().unwrap().word_wrap);
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&app.settings_workspace_path).unwrap()).unwrap();
+    assert_eq!(stored["wordWrapByFileType"]["Makefile"], false);
+    assert_eq!(stored["custom"], 123);
+    assert!(!app.settings_global_path.exists());
 }
 
 #[test]

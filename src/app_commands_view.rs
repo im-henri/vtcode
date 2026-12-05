@@ -185,47 +185,7 @@ impl App {
             "toggle_relative_lines" => {
                 self.relative_line_numbers = !self.relative_line_numbers;
             }
-            "toggle_word_wrap" => {
-                let diff = self.row_diff_active();
-                if let Some(ed) = self.editor_mut() {
-                    let wrap_width = ed.effective_wrap_width();
-                    if diff {
-                        ed.word_wrap = !ed.word_wrap;
-                        if ed.word_wrap {
-                            ed.horizontal_scroll = 0;
-                        }
-                    } else if ed.word_wrap {
-                        let cursor_wrap_row =
-                            ed.wrapped_row_for_position(ed.cursor_line, ed.cursor_col, wrap_width);
-                        let cursor_screen_row = cursor_wrap_row
-                            .saturating_sub(ed.wrap_scroll_offset)
-                            .min(ed.viewport_height.saturating_sub(1));
-                        ed.word_wrap = false;
-                        ed.scroll_offset = ed.cursor_line.saturating_sub(cursor_screen_row);
-                    } else {
-                        let cursor_screen_row = ed
-                            .cursor_line
-                            .saturating_sub(ed.scroll_offset)
-                            .min(ed.viewport_height.saturating_sub(1));
-                        ed.word_wrap = true;
-                        ed.horizontal_scroll = 0;
-                        let cursor_wrap_row =
-                            ed.wrapped_row_for_position(ed.cursor_line, ed.cursor_col, wrap_width);
-                        ed.set_wrap_scroll_offset(
-                            cursor_wrap_row.saturating_sub(cursor_screen_row),
-                        );
-                    }
-                    self.default_word_wrap = ed.word_wrap;
-                }
-                let msg = self.editor().map_or("", |e| {
-                    if e.word_wrap {
-                        "Word Wrap: On"
-                    } else {
-                        "Word Wrap: Off"
-                    }
-                });
-                self.notify(msg);
-            }
+            "toggle_word_wrap" => self.toggle_editor_word_wrap(),
             "toggle_whitespace" => {
                 let current_mode = self
                     .tabs

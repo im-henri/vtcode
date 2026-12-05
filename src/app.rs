@@ -730,6 +730,7 @@ pub(crate) struct App {
     pub default_tab_size: usize,
     pub default_use_tabs: bool,
     pub default_word_wrap: bool,
+    pub(crate) word_wrap_by_file_type: std::collections::BTreeMap<String, bool>,
     pub default_whitespace_mode: WhitespaceMode,
     /// None inherits each editor's general whitespace mode.
     pub(crate) comment_whitespace_mode: Option<WhitespaceMode>,
@@ -1809,6 +1810,7 @@ impl App {
             default_tab_size: 4,
             default_use_tabs: false,
             default_word_wrap: false,
+            word_wrap_by_file_type: Default::default(),
             default_whitespace_mode: WhitespaceMode::Boundary,
             comment_whitespace_mode: Some(WhitespaceMode::All),
             default_read_only: false,
@@ -2912,8 +2914,9 @@ impl App {
                                     if tab.kind == TabKind::GitRevision {
                                         continue;
                                     }
+                                    let previous = tab.editor.file_path.clone();
                                     tab.editor.refresh_document();
-                                    let Some(path) = tab.editor.file_path.clone() else {
+                                    let Some(path) = tab.editor.file_path.as_deref() else {
                                         continue;
                                     };
                                     for (from, to) in &outcome.renames {
@@ -2922,6 +2925,14 @@ impl App {
                                             tab.editor.publish_document();
                                             break;
                                         }
+                                    }
+                                    if tab.kind == TabKind::File && tab.editor.file_path != previous
+                                    {
+                                        let wrap = tab.editor.preferred_word_wrap(
+                                            self.default_word_wrap,
+                                            &self.word_wrap_by_file_type,
+                                        );
+                                        tab.editor.set_view_word_wrap(wrap, false);
                                     }
                                 }
                             };
@@ -3591,6 +3602,7 @@ impl App {
                     let scope_rules = self.animation_settings.scope_languages.clone();
                     let default_read_only = self.default_read_only;
                     let default_word_wrap = self.default_word_wrap;
+                    let wrap_by_type = &self.word_wrap_by_file_type;
                     let word_wrap_column = self.word_wrap_column;
                     let default_whitespace_mode = self.default_whitespace_mode;
                     let default_tab_size = self.default_tab_size;
@@ -3656,7 +3668,12 @@ impl App {
                             tab.editor.read_only = default_read_only
                                 || encoding == "Binary"
                                 || matches!(tab.kind, TabKind::Diff(_) | TabKind::CommitDetails);
-                            tab.editor.word_wrap = default_word_wrap && !tab.editor.large_file_mode;
+                            tab.editor.word_wrap = if tab.kind == TabKind::File {
+                                tab.editor
+                                    .preferred_word_wrap(default_word_wrap, wrap_by_type)
+                            } else {
+                                default_word_wrap && !tab.editor.large_file_mode
+                            };
                             tab.editor.word_wrap_column = word_wrap_column;
                             tab.editor.whitespace_mode = default_whitespace_mode;
                             tab.editor.tab_size = default_tab_size;

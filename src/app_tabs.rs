@@ -681,6 +681,8 @@ impl App {
         // are enough to freeze a terminal frame.
         let mut editor = Editor::new_loading(&open_path, 0);
         editor.pending_reopen_view = saved_view;
+        editor.word_wrap =
+            editor.preferred_word_wrap(self.default_word_wrap, &self.word_wrap_by_file_type);
         editor.set_language_associations(&self.language_associations);
         editor.scope_bubble_rules = self.animation_settings.scope_languages.clone();
         editor.word_wrap_column = self.word_wrap_column;
@@ -1457,6 +1459,7 @@ impl App {
         editor.cursor_col = source.cursor_col;
         editor.read_only = source.read_only;
         editor.word_wrap = source.word_wrap;
+        editor.untitled_word_wrap = source.untitled_word_wrap;
         editor.word_wrap_column = source.word_wrap_column;
         editor.modified = source.modified;
         editor.content_version = source.content_version;

@@ -194,7 +194,8 @@ impl App {
                 .as_ref()
                 .is_some_and(|saved| saved.is_instance(&editor.rope))
             && editor.read_only == self.default_read_only
-            && editor.word_wrap == (self.default_word_wrap && !editor.large_file_mode)
+            && editor.word_wrap
+                == editor.preferred_word_wrap(self.default_word_wrap, &self.word_wrap_by_file_type)
             && editor.selection_anchor.is_none()
             && editor.extra_cursors.is_empty()
             && editor.selection_history.is_empty()

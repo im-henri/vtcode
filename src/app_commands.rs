@@ -132,7 +132,6 @@ impl App {
                     | "toggle_tab_bar"
                     | "toggle_menu_bar"
                     | "toggle_relative_lines"
-                    | "toggle_word_wrap"
                     | "toggle_whitespace"
                     | "toggle_cursor_style"
                     | "toggle_cursor_blinking"

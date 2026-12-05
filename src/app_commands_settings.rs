@@ -124,25 +124,7 @@ impl App {
                 }
             }
             "word_wrap" => {
-                self.default_word_wrap = !self.default_word_wrap;
-                for tab in &mut self.tabs {
-                    if tab.kind == crate::app::TabKind::File {
-                        tab.editor.word_wrap = self.default_word_wrap;
-                        if tab.editor.word_wrap {
-                            tab.editor.horizontal_scroll = 0;
-                        }
-                    }
-                }
-                for group in &mut self.groups {
-                    for tab in &mut group.tabs {
-                        if tab.kind == crate::app::TabKind::File {
-                            tab.editor.word_wrap = self.default_word_wrap;
-                            if tab.editor.word_wrap {
-                                tab.editor.horizontal_scroll = 0;
-                            }
-                        }
-                    }
-                }
+                self.apply_word_wrap_settings(Some(!self.default_word_wrap), None);
             }
             "word_wrap_column" => {
                 // Cycle through: 0 (viewport) -> 80 -> 120 -> 0
@@ -357,20 +339,7 @@ impl App {
                     _ => 10,
                 };
                 let threshold_bytes = self.large_file_threshold_mb.saturating_mul(1024 * 1024);
-                for tab in &mut self.tabs {
-                    tab.editor.update_large_file_mode(threshold_bytes);
-                    if !tab.editor.large_file_mode {
-                        tab.editor.word_wrap = self.default_word_wrap;
-                    }
-                }
-                for group in &mut self.groups {
-                    for tab in &mut group.tabs {
-                        tab.editor.update_large_file_mode(threshold_bytes);
-                        if !tab.editor.large_file_mode {
-                            tab.editor.word_wrap = self.default_word_wrap;
-                        }
-                    }
-                }
+                self.refresh_large_file_modes(threshold_bytes, false);
                 self.notify(format!(
                     "Large file threshold: {} MB",
                     self.large_file_threshold_mb
@@ -389,22 +358,7 @@ impl App {
                 // again under the new budget. Size-based large-file mode still
                 // remains in force independently.
                 let threshold_bytes = self.large_file_threshold_mb.saturating_mul(1024 * 1024);
-                for tab in &mut self.tabs {
-                    tab.editor.rich_features_timed_out = false;
-                    tab.editor.update_large_file_mode(threshold_bytes);
-                    if !tab.editor.large_file_mode {
-                        tab.editor.word_wrap = self.default_word_wrap;
-                    }
-                }
-                for group in &mut self.groups {
-                    for tab in &mut group.tabs {
-                        tab.editor.rich_features_timed_out = false;
-                        tab.editor.update_large_file_mode(threshold_bytes);
-                        if !tab.editor.large_file_mode {
-                            tab.editor.word_wrap = self.default_word_wrap;
-                        }
-                    }
-                }
+                self.refresh_large_file_modes(threshold_bytes, true);
                 self.notify(format!(
                     "Rich analysis timeout: {} ms",
                     self.large_file_analysis_timeout_ms

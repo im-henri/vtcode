@@ -651,7 +651,9 @@ impl App {
                 "Disable Scope Bubble for comma-separated language names or IDs, such as python, cpp, or JavaScript. Names are case-insensitive; an empty list allows every language. Folder values replace the Global list."
             }
             "use_tabs" => "Insert tab characters instead of spaces when indenting.",
-            "word_wrap" => "Wrap long lines so they stay visible without horizontal scrolling.",
+            "word_wrap" => {
+                "Default for files without a word wrap preference. Toggle Word Wrap in an editor to set it for that file type or untitled document."
+            }
             "word_wrap_column" => "Column at which to wrap lines (0 = viewport width).",
             "whitespace" => {
                 "Controls rendering of whitespace: None, Boundary (tabs, indentation, repeated and trailing spaces), Selection (only selected), Trailing, All."
@@ -1140,7 +1142,11 @@ impl App {
                 on_off(use_tabs),
                 "use_tabs".into(),
             ),
-            ("Word Wrap".into(), on_off(word_wrap), "word_wrap".into()),
+            (
+                "Default Word Wrap".into(),
+                on_off(word_wrap),
+                "word_wrap".into(),
+            ),
             (
                 "Word Wrap Column".into(),
                 if self.word_wrap_column == 0 {

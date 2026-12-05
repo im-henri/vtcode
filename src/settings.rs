@@ -143,6 +143,8 @@ pub struct Settings {
     pub tab_size: Option<u8>,
     pub use_tabs: Option<bool>,
     pub word_wrap: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub word_wrap_by_file_type: Option<std::collections::BTreeMap<String, bool>>,
     pub word_wrap_column: Option<usize>,
     pub whitespace_mode: Option<String>,
     pub comment_whitespace_mode: Option<String>,
@@ -533,6 +535,17 @@ impl Settings {
             tab_size: other.tab_size.or(self.tab_size),
             use_tabs: other.use_tabs.or(self.use_tabs),
             word_wrap: other.word_wrap.or(self.word_wrap),
+            word_wrap_by_file_type: match (
+                &self.word_wrap_by_file_type,
+                &other.word_wrap_by_file_type,
+            ) {
+                (Some(base), Some(overrides)) => {
+                    let mut merged = base.clone();
+                    merged.extend(overrides.clone());
+                    Some(merged)
+                }
+                (base, overrides) => overrides.as_ref().or(base.as_ref()).cloned(),
+            },
             word_wrap_column: other.word_wrap_column.or(self.word_wrap_column),
             whitespace_mode: other
                 .whitespace_mode
