@@ -29,6 +29,83 @@ fn tab(path: &Path) -> Tab {
 }
 
 #[test]
+fn live_log_appends_keep_each_split_at_its_reading_position() {
+    use ratatui::{Terminal, backend::TestBackend};
+    use std::io::Write;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("live.log");
+    std::fs::write(&path, format!("{}\n", "entry ".repeat(30)).repeat(300)).unwrap();
+    let mut log = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    let mut editor = Editor::new();
+    editor.open_file(&path).unwrap();
+    let mut app = App::new_deferred(root.path().to_owned());
+    app.source_control_enabled = false;
+    app.show_explorer = false;
+    app.tabs.push(Tab::new_file(editor));
+    app.execute_palette_command("split_editor");
+    app.tabs[0].editor.word_wrap = false;
+    app.groups[0].tabs[0].editor.word_wrap = true;
+    let mut terminal = Terminal::new(TestBackend::new(120, 25)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::draw(frame, &mut app))
+        .unwrap();
+    app.tabs[0].editor.set_cursor(2, 4);
+    let wrapped = &mut app.groups[0].tabs[0].editor;
+    wrapped.set_cursor(280, 5);
+    let width = wrapped.effective_wrap_width();
+    let wrapped_row = wrapped.wrapped_row_for_position(75, 110, width);
+    assert!(
+        wrapped
+            .wrapped_row_at(wrapped_row, width)
+            .unwrap()
+            .start_col
+            > 0
+    );
+    wrapped.set_wrap_scroll_offset(wrapped_row);
+
+    for append in 1..=3 {
+        writeln!(log, "update {append}").unwrap();
+        app.queue_file_reload(path.clone());
+        // Scroll again while the read is in flight.
+        let top = 120 + append;
+        app.tabs[0].editor.set_visible_scroll_offset(top);
+        app.tabs[0].editor.horizontal_scroll = 15;
+        until(|| {
+            app.poll_background_results();
+            app.pending_file_reloads.is_empty()
+        });
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let plain = app.editor().unwrap();
+        assert_eq!(plain.line_count(), 301 + append);
+        assert_eq!((plain.scroll_offset, plain.horizontal_scroll), (top, 15));
+        assert_eq!((plain.cursor_line, plain.cursor_col), (2, 4));
+        let wrapped = &app.groups[0].tabs[0].editor;
+        assert_eq!(
+            (wrapped.scroll_offset, wrapped.wrap_scroll_offset),
+            (75, wrapped_row)
+        );
+        assert_eq!((wrapped.cursor_line, wrapped.cursor_col), (280, 5));
+    }
+    std::fs::write(&path, "rotated\n").unwrap();
+    app.queue_file_reload(path.clone());
+    until(|| {
+        app.poll_background_results();
+        app.pending_file_reloads.is_empty()
+    });
+    for editor in [&app.tabs[0].editor, &app.groups[0].tabs[0].editor] {
+        assert_eq!(editor.line_count(), 2);
+        assert!(editor.scroll_offset < editor.line_count());
+        assert!(editor.cursor_line < editor.line_count());
+    }
+}
+
+#[test]
 fn remote_reload_skips_closed_dirty_loading_and_immutable_views_without_io() {
     let root = tempfile::tempdir().unwrap();
     let traffic = Arc::new(AtomicUsize::new(0));

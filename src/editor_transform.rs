@@ -1353,11 +1353,15 @@ impl Editor {
                 return Ok(());
             };
             let loaded = crate::editor::load_text_file(&path)?;
-            if !self.apply_reloaded_file(loaded) {
+            if !self.replace_with_disk_snapshot(loaded) {
                 // Explicit Reload still resets the view, even when its content
                 // is unchanged. Watcher notifications leave the view alone.
                 self.reset_reloaded_view();
             }
+            self.scroll_offset = self.cursor_line.saturating_sub(10);
+            self.wrap_scroll_offset = 0;
+            self.horizontal_scroll = 0;
+            self.pending_reload_top = None;
             Ok(())
         })
     }
@@ -1365,59 +1369,68 @@ impl Editor {
     /// Install a disk snapshot, returning whether the document text changed.
     pub(crate) fn apply_reloaded_file(&mut self, loaded: crate::editor::LoadedTextFile) -> bool {
         crate::editor_document::edit!(self, {
-            self.remote_checkpoint = loaded.remote_checkpoint;
-            if self.save_content_error().is_some() {
-                // This is the first real document after a loading/error/binary
-                // placeholder. UI messages must never become undoable edits.
-                self.apply_bg_loaded(
-                    loaded.rope,
-                    loaded.encoding,
-                    loaded.file_size,
-                    crate::editor::LARGE_FILE_THRESHOLD,
-                );
-                self.last_disk_modified = loaded.last_disk_modified;
-                self.read_only = loaded.encoding == "Binary";
-                self.reset_reloaded_view();
-                return true;
+            let top = crate::editor_view_state::ViewportTop::capture(self);
+            let changed = self.replace_with_disk_snapshot(loaded);
+            if changed {
+                top.restore(self);
             }
-            self.encoding = loaded.encoding;
-            self.file_size = loaded.file_size;
-            self.last_disk_modified = loaded.last_disk_modified;
-            self.disk_unavailable = false;
-            self.load_failed = false;
-
-            // Use the same changed-line bounds as save transformations. In
-            // particular, a line-count change must not shift cached syntax for
-            // the unchanged prefix as though the edit started on line zero.
-            let (old_lines, new_lines) =
-                crate::rope_changes::changed_lines(&self.rope, &loaded.rope, &|| false).unwrap();
-            if old_lines.is_empty() && new_lines.is_empty() {
-                // Saves/discards can generate duplicate watcher events. Keep the
-                // existing Rope identity, undo/redo stacks and cursor unchanged.
-                self.record_saved_snapshot(self.rope.clone());
-                self.update_large_file_mode(crate::editor::LARGE_FILE_THRESHOLD);
-                return false;
-            }
-            let dirty_from = old_lines.start.min(new_lines.start);
-            let dirty_through = old_lines.end.max(new_lines.end).saturating_sub(1);
-            let previous_lines = self.rope.len_lines();
-            self.save_undo_for_range(dirty_from, dirty_through);
-            self.rope = loaded.rope;
-            self.insertion_anchors = None;
-            self.update_large_file_mode(crate::editor::LARGE_FILE_THRESHOLD);
-            if let Some(mut state) = self.undo_stack.back_mut() {
-                // Reload can change text anywhere, independently of the cursor.
-                // Undo and redo must invalidate the whole replaced document too.
-                state.dirty_from = 0;
-                state.dirty_through = previous_lines.max(self.rope.len_lines()).saturating_sub(1);
-            }
-            self.mark_syntax_dirty_range(dirty_from, dirty_through);
-            self.break_undo_group();
-            self.content_version += 1;
-            self.record_saved_snapshot(self.rope.clone());
-            self.reset_reloaded_view();
-            true
+            changed
         })
+    }
+
+    fn replace_with_disk_snapshot(&mut self, loaded: crate::editor::LoadedTextFile) -> bool {
+        self.remote_checkpoint = loaded.remote_checkpoint;
+        if self.save_content_error().is_some() {
+            // This is the first real document after a loading/error/binary
+            // placeholder. UI messages must never become undoable edits.
+            self.apply_bg_loaded(
+                loaded.rope,
+                loaded.encoding,
+                loaded.file_size,
+                crate::editor::LARGE_FILE_THRESHOLD,
+            );
+            self.last_disk_modified = loaded.last_disk_modified;
+            self.read_only = loaded.encoding == "Binary";
+            self.reset_reloaded_view();
+            return true;
+        }
+        self.encoding = loaded.encoding;
+        self.file_size = loaded.file_size;
+        self.last_disk_modified = loaded.last_disk_modified;
+        self.disk_unavailable = false;
+        self.load_failed = false;
+
+        // Use the same changed-line bounds as save transformations. In
+        // particular, a line-count change must not shift cached syntax for
+        // the unchanged prefix as though the edit started on line zero.
+        let (old_lines, new_lines) =
+            crate::rope_changes::changed_lines(&self.rope, &loaded.rope, &|| false).unwrap();
+        if old_lines.is_empty() && new_lines.is_empty() {
+            // Saves/discards can generate duplicate watcher events. Keep the
+            // existing Rope identity, undo/redo stacks and cursor unchanged.
+            self.record_saved_snapshot(self.rope.clone());
+            self.update_large_file_mode(crate::editor::LARGE_FILE_THRESHOLD);
+            return false;
+        }
+        let dirty_from = old_lines.start.min(new_lines.start);
+        let dirty_through = old_lines.end.max(new_lines.end).saturating_sub(1);
+        let previous_lines = self.rope.len_lines();
+        self.save_undo_for_range(dirty_from, dirty_through);
+        self.rope = loaded.rope;
+        self.insertion_anchors = None;
+        self.update_large_file_mode(crate::editor::LARGE_FILE_THRESHOLD);
+        if let Some(mut state) = self.undo_stack.back_mut() {
+            // Reload can change text anywhere, independently of the cursor.
+            // Undo and redo must invalidate the whole replaced document too.
+            state.dirty_from = 0;
+            state.dirty_through = previous_lines.max(self.rope.len_lines()).saturating_sub(1);
+        }
+        self.mark_syntax_dirty_range(dirty_from, dirty_through);
+        self.break_undo_group();
+        self.content_version += 1;
+        self.record_saved_snapshot(self.rope.clone());
+        self.reset_reloaded_view();
+        true
     }
 
     fn reset_reloaded_view(&mut self) {
@@ -1434,10 +1447,6 @@ impl Editor {
         self.detect_line_ending();
         self.cursor_line = self.cursor_line.min(self.line_count().saturating_sub(1));
         self.cursor_col = self.cursor_col.min(self.line_len(self.cursor_line));
-        // Reset scroll to a sane position (ensure_visible will fix it on next render)
-        self.scroll_offset = self.cursor_line.saturating_sub(10);
-        self.wrap_scroll_offset = 0;
-        self.horizontal_scroll = 0;
     }
 
     /// Jump to next changed line (git diff)

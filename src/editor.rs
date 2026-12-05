@@ -797,6 +797,8 @@ pub(crate) struct Editor {
     /// Visual-row prefix tree, supporting local row-count changes and indexed
     /// scrolling without rebuilding offsets for every later line.
     pub(crate) cached_row_offsets: Option<(usize, crate::editor_wrap::WrapRowOffsets)>,
+    /// Provisional top line and source anchor while a reload awaits wrapped row offsets.
+    pub(crate) pending_reload_top: Option<(usize, crate::editor_view_state::ViewportTop)>,
     pub scroll_past_end: bool,
     /// Word wrap range cache: (line_idx, line_hash, wrap_width) -> ranges
     pub wrap_cache: WrapCache,
@@ -970,6 +972,7 @@ impl Editor {
             minimap_zoom: Default::default(),
             cached_wrapped_total: None,
             cached_row_offsets: None,
+            pending_reload_top: None,
             scroll_past_end: true,
             wrap_cache: WrapCache::default(),
             wrap_cache_version: u64::MAX,

@@ -389,7 +389,12 @@ impl App {
         if !editor.install_wrap_layout(target.wrap_width, offsets) {
             return false;
         }
-        editor.wrap_scroll_offset = editor.wrapped_row_for_position(top_line, 0, target.wrap_width);
+        let (line, col) = editor
+            .pending_reload_top
+            .take()
+            .filter(|(provisional_line, _)| *provisional_line == top_line)
+            .map_or((top_line, 0), |(_, top)| (top.line, top.col));
+        editor.wrap_scroll_offset = editor.wrapped_row_for_position(line, col, target.wrap_width);
         editor.sync_line_scroll_from_wrap(target.wrap_width);
         true
     }
@@ -493,6 +498,44 @@ mod tests {
             },
         );
         (target, offsets)
+    }
+
+    #[test]
+    fn reloading_a_wrapped_log_restores_its_continuation_after_the_layout_finishes() {
+        let mut app = split_fixture();
+        draw(&mut app, 160);
+        let (target, offsets) = manual_request(&mut app);
+        assert!(app.apply_wrap_layout_result(target, offsets));
+        let editor = app.editor_mut().unwrap();
+        let width = editor.effective_wrap_width();
+        let top = editor.wrapped_row_for_position(125, 90, width);
+        editor.set_wrap_scroll_offset(top);
+        assert!(editor.wrapped_row_at(top, width).unwrap().start_col > 0);
+        let append = |editor: &mut Editor| {
+            let mut rope = editor.rope.clone();
+            rope.insert(rope.len_chars(), "another entry\n");
+            editor.apply_reloaded_file(crate::editor::LoadedTextFile {
+                encoding: "UTF-8",
+                file_size: rope.len_bytes() as u64,
+                rope,
+                last_disk_modified: None,
+                remote_checkpoint: None,
+            })
+        };
+        // A second append can arrive while the first layout is still pending.
+        assert!(append(editor));
+        assert!(append(editor));
+        assert_eq!(editor.scroll_offset, 125);
+        let (target, offsets) = manual_request(&mut app);
+        assert!(app.apply_wrap_layout_result(target, offsets));
+        assert_eq!(app.editor().unwrap().wrap_scroll_offset, top);
+
+        let editor = app.editor_mut().unwrap();
+        assert!(append(editor));
+        editor.scroll_down(4);
+        let (target, offsets) = manual_request(&mut app);
+        assert!(app.apply_wrap_layout_result(target, offsets));
+        assert_eq!(app.editor().unwrap().scroll_offset, 129);
     }
 
     #[test]

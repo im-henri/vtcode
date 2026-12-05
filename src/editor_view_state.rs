@@ -1,5 +1,64 @@
-//! Lightweight view positions retained when a file is closed in this workspace.
+//! View positions retained across file reloads and reopens.
 use crate::editor::Editor;
+
+/// Source position at the top of a pane, including a wrapped continuation row.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ViewportTop {
+    pub(crate) line: usize,
+    pub(crate) col: usize,
+}
+
+impl ViewportTop {
+    pub(crate) fn capture(editor: &mut Editor) -> Self {
+        if editor.word_wrap && !editor.bg_loading {
+            if let Some((provisional_line, top)) = editor.pending_reload_top
+                && provisional_line == editor.scroll_offset
+            {
+                return top;
+            }
+            let width = editor.effective_wrap_width();
+            if editor.wrap_layout_ready(width)
+                && let Some(row) = editor.wrapped_row_at(editor.wrap_scroll_offset, width)
+            {
+                return Self {
+                    line: row.line_idx,
+                    col: row.start_col,
+                };
+            }
+        }
+        Self {
+            line: editor.scroll_offset,
+            col: 0,
+        }
+    }
+
+    pub(crate) fn restore(self, editor: &mut Editor) {
+        editor.pending_reload_top = None;
+        let line = self.line.min(editor.line_count().saturating_sub(1));
+        if editor.word_wrap {
+            let width = editor.effective_wrap_width();
+            let row = editor.wrapped_row_for_position(line, self.col, width);
+            editor.set_wrap_scroll_offset(row);
+            // Large documents temporarily paint one row per line until the
+            // worker returns. Keep the continuation unless the reader scrolls.
+            if !editor.wrap_layout_ready(width) && (self.col != 0 || line != editor.scroll_offset) {
+                editor.pending_reload_top = Some((
+                    editor.scroll_offset,
+                    Self {
+                        line,
+                        col: self.col,
+                    },
+                ));
+            }
+        } else {
+            editor.set_visible_scroll_offset(editor.visible_row_for_line(line));
+            if self.line != line {
+                // A truncation removed the line the reader had panned across.
+                editor.horizontal_scroll = editor.horizontal_scroll.min(editor.line_len(line));
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct ViewState {
@@ -28,25 +87,15 @@ impl ViewState {
                 };
             }
         }
-        let mut saved = Self {
+        let top = ViewportTop::capture(editor);
+        Self {
             cursor_line: editor.cursor_line,
             cursor_col: editor.cursor_col,
-            scroll: editor.scroll_offset,
+            scroll: top.line,
             horizontal: editor.horizontal_scroll,
             wrap_scroll: editor.wrap_scroll_offset,
-            wrap_col: 0,
-        };
-        if editor.word_wrap && !editor.bg_loading {
-            let width = editor.effective_wrap_width();
-            if let Some(row) = editor
-                .wrapped_rows(editor.wrap_scroll_offset, 1, width)
-                .first()
-            {
-                saved.scroll = row.line_idx;
-                saved.wrap_col = row.start_col;
-            }
+            wrap_col: top.col,
         }
-        saved
     }
 }
 

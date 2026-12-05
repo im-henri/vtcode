@@ -280,6 +280,10 @@ impl Editor {
             return;
         };
         let text_changed = !self.rope.is_instance(&doc.rope);
+        // A sibling can install a disk snapshot before this pane receives the
+        // watcher result. Preserve this pane's own reading position as well.
+        let reload_top = (text_changed && !doc.modified && !self.bg_loading)
+            .then(|| crate::editor_view_state::ViewportTop::capture(self));
         let saved_changed = match (&self.saved_rope, &doc.saved) {
             (Some(old), Some(new)) => !old.is_instance(new),
             (None, None) => false,
@@ -374,6 +378,9 @@ impl Editor {
             return;
         }
         self.clamp_cursor();
+        if let Some(top) = reload_top {
+            top.restore(self);
+        }
         let rope = &self.rope;
         let clamp = |(line, col): (usize, usize)| {
             let line = line.min(rope.len_lines() - 1);
