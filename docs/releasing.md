@@ -60,7 +60,7 @@ Mark the previous release as the latest one on GitHub. It must have its own
 `vtcode-update.json`. After their next check, users who have not installed the
 bad release are no longer offered it, and a downloaded copy is dropped.
 Installed copies are not downgraded, so publish a fix with a higher version
-number as soon as you can. Users can also run `vtcode --rollback`.
+number as soon as you can. Users can also run `vtcode --rollback` before the updated version confirms startup.
 
 Clients that saw the bad version ignore older ones, so the fix must have a
 higher version number.

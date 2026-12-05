@@ -685,53 +685,60 @@ struct Trial {
 /// file without a lock therefore belongs to a process that crashed.
 static ATTEMPT_LOCK: Mutex<Option<FileLock>> = Mutex::new(None);
 
+pub(crate) fn backup_pending(store: &Store) -> bool {
+    store.folder.join(TRIAL).is_file() || store.read().previous.is_some()
+}
+
 /// Call at startup, before the editor opens. `Some(version)` means a new
 /// version kept crashing and that previous version is back in place. Without
 /// a recent update, this costs one failed file open.
 pub(crate) fn begin_trial(store: &Store) -> Option<String> {
+    if !store.folder.join(TRIAL).is_file() {
+        return None;
+    }
+    let _lock = store.lock(Duration::from_secs(1)).ok()?;
+    if !running_installed_copy() {
+        return None;
+    }
     let data = std::fs::read(store.folder.join(TRIAL)).ok()?;
     let trial = serde_json::from_slice::<Trial>(&data).ok();
     if trial.is_none_or(|trial| trial.version != install::VERSION) {
-        // Left by an interrupted update, unless one is running right now.
-        if let Ok(_lock) = store.lock(Duration::ZERO) {
-            clear_trial(store);
-        }
+        // The installer stopped before swapping the executable.
+        clear_trial(store);
         return None;
     }
     if crashed_attempts(store) >= MAX_CRASHES {
-        // Another window may be rolling back too, so check again when locked.
-        let lock = store.lock(Duration::from_secs(10)).ok()?;
-        if crashed_attempts(store) >= MAX_CRASHES {
-            let result = roll_back_locked(store);
-            // After a failed rollback, stop trying on every start.
-            clear_trial(store);
-            drop(lock);
-            return match result {
-                Ok(previous) => {
-                    let message = format!(
-                        "VTCode {} stopped unexpectedly, so {previous} was restored.",
-                        install::VERSION
-                    );
-                    // Error OK: only the explanation would be missing.
-                    let _ = store.update(|state| state.message = Some(message));
-                    Some(previous)
-                }
-                Err(error) => {
-                    log_warn!("could not restore the previous version: {error}");
-                    None
-                }
-            };
-        }
+        let result = roll_back_locked(store);
+        // After a failed rollback, stop trying on every start.
+        clear_trial(store);
+        return match result {
+            Ok(previous) => {
+                let message = format!(
+                    "VTCode {} stopped unexpectedly, so {previous} was restored.",
+                    install::VERSION
+                );
+                // Error OK: only the explanation would be missing.
+                let _ = store.update(|state| state.message = Some(message));
+                Some(previous)
+            }
+            Err(error) => {
+                log_warn!("could not restore the previous version: {error}");
+                None
+            }
+        };
     }
-    let path = store
-        .folder
-        .join(format!("{ATTEMPT}{}.lock", std::process::id()));
-    if let Ok(file) = crate::fs_ops::open_lock_file(&path)
+    if let Ok(file) = crate::fs_ops::open_lock_file(&attempt_path(store))
         && let Ok(lock) = FileLock::try_acquire(file)
     {
         *attempt_lock() = Some(lock);
     }
     None
+}
+
+fn attempt_path(store: &Store) -> PathBuf {
+    store
+        .folder
+        .join(format!("{ATTEMPT}{}.lock", std::process::id()))
 }
 
 fn attempt_lock() -> std::sync::MutexGuard<'static, Option<FileLock>> {
@@ -760,10 +767,65 @@ fn crashed_attempts(store: &Store) -> usize {
         .count()
 }
 
-/// This version works: it ran for a while or exited normally.
+// A window opened from the backup, or one overtaken by a later update,
+// cannot confirm the executable currently installed.
+fn running_installed_copy() -> bool {
+    !install::was_replaced()
+        && !install::executable().file_name().is_some_and(|name| {
+            let name = name.to_string_lossy();
+            name.starts_with(".vtcode-previous-") || name.starts_with(".vtcode-update-")
+        })
+}
+
+/// Release this window's attempt without counting it as a crash.
+pub(crate) fn cancel_trial(store: &Store) {
+    if let Some(_attempt) = attempt_lock().take() {
+        let _ = std::fs::remove_file(attempt_path(store)); // A later start cleans up leftovers.
+    }
+}
+
+/// Confirm a healthy launch under the same lock as installation and rollback.
 pub(crate) fn finish_trial(store: &Store) {
-    if attempt_lock().take().is_some() {
-        clear_trial(store);
+    if !backup_pending(store) {
+        cancel_trial(store);
+        return;
+    }
+    let Ok(_lock) = store.lock(Duration::from_secs(1)) else {
+        cancel_trial(store);
+        return;
+    };
+    cancel_trial(store);
+    if !running_installed_copy() {
+        return;
+    }
+    let previous = match std::fs::read(store.folder.join(TRIAL)) {
+        Ok(data) => serde_json::from_slice::<Trial>(&data)
+            .ok()
+            .filter(|trial| trial.version == install::VERSION)
+            .map(|trial| trial.previous),
+        // Older updaters removed the confirmed trial but left the backup pinned.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            store.read().previous.filter(|previous| {
+                semver::Version::parse(previous)
+                    .ok()
+                    .zip(semver::Version::parse(install::VERSION).ok())
+                    .is_some_and(|(previous, running)| previous < running)
+            })
+        }
+        Err(_) => None,
+    };
+    let Some(previous) = previous else { return };
+    match store.update(|state| {
+        if state.previous.as_ref() == Some(&previous) {
+            state.previous = None;
+        }
+    }) {
+        Ok(state) if state.previous.is_none() => {
+            clear_trial(store);
+            store.clean_up();
+        }
+        Ok(_) => {}
+        Err(error) => log_warn!("could not finish the update trial: {error}"),
     }
 }
 
@@ -1060,8 +1122,36 @@ mod tests {
         assert_eq!(begin_trial(&store), None);
         assert_eq!(attempts(&store).len(), 3);
         assert_eq!(crashed_attempts(&store), 1);
+        let backup = install::previous_executable(folder.path(), "0.0.1");
+        std::fs::write(&backup, "previous editor").unwrap();
+        store
+            .update(|state| state.previous = Some("0.0.1".into()))
+            .unwrap();
+        cancel_trial(&store);
+        assert!(exists() && backup.exists());
+        assert_eq!(crashed_attempts(&store), 1);
+
+        // A late success from this window must not confirm a newer update.
+        trial("9999.0.0");
+        finish_trial(&store);
+        assert!(exists() && backup.exists());
+        assert_eq!(store.read().previous.as_deref(), Some("0.0.1"));
+
+        trial(install::VERSION);
+        assert_eq!(begin_trial(&store), None);
         finish_trial(&store);
         assert!(!exists());
+        assert!(!backup.exists());
+        assert_eq!(store.read().previous, None);
+
+        // Existing installs can have a confirmed backup with no trial file.
+        std::fs::write(&backup, "legacy backup").unwrap();
+        store
+            .update(|state| state.previous = Some("0.0.1".into()))
+            .unwrap();
+        finish_trial(&store);
+        assert!(!backup.exists());
+        assert_eq!(store.read().previous, None);
     }
 
     #[test]

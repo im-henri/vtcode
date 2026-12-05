@@ -422,7 +422,11 @@ def scenario_update_twice_in_one_terminal(work, releases):
             terminal.wait("No updates available", 10)
             terminal.wait(f"VTCode {NEXT} is up to date.", 5)
         check((install.project / "note.txt").read_text() == "saved line\n", "Restarting saved the file")
-        check(install.backup(NEW).exists(), "No backup to roll back to")
+        deadline = time.monotonic() + 30
+        while install.backup(NEW).exists() and time.monotonic() < deadline:
+            terminal.settle(0.2)
+        check(not install.backup(NEW).exists(), "A healthy editor kept the previous executable")
+        check("no previous version" in install.run("--rollback", expect=1), "Stale rollback target")
         check((install.folder / "README.md").read_text() == f"Readme {NEXT}\n", "The readme is old")
         check((install.folder / "LICENSE").read_text() == "Edited by the user\n", "An edited file was replaced")
         check(json.loads(install.settings.read_text())["futureSetting"] == {"keep": True}, "Settings were lost")
@@ -526,8 +530,12 @@ def scenario_a_second_window_keeps_working_and_can_restart(work, releases):
         terminal.start_editor()
         terminal.download(NEW)
         terminal.restart()
-        terminal.wait("saved line", 60)
-        terminal.settle(3)
+        terminal.wait(f"You are now using VTCode {NEW}.", 60)
+        deadline = time.monotonic() + 30
+        trial = install.state / "trial.json"
+        while trial.exists() and time.monotonic() < deadline:
+            terminal.settle(0.2)
+        check(not trial.exists(), "The new window did not finish its startup trial")
         check(install.is_build(NEW), "Not installed")
         check(OLD in other.about(), "The other window changed version")
         check(install.backup(OLD).exists(), "The running version's file is gone")
@@ -555,6 +563,17 @@ def scenario_command_line_update_and_rollback(work, releases):
     # An explicit update still works after a rollback.
     install.run("--update")
     check(install.version() == NEW, "Could not update again")
+
+
+def scenario_successful_headless_launch_removes_the_backup(work, releases):
+    install = Install(work, releases)
+    install.run("--update")
+    check(install.version() == NEW and install.backup(OLD).is_file(), "Missing trial backup")
+    install.run("--headless", "missing-directory", expect=1)
+    check(install.backup(OLD).is_file(), "Failed server startup discarded the backup")
+    install.run("--headless", "project")
+    check(not install.backup(OLD).exists(), "Healthy server kept the backup")
+    check("no previous version" in install.run("--rollback", expect=1), "Stale rollback target")
 
 
 def scenario_untrusted_updates_change_nothing(work, releases):

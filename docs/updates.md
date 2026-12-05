@@ -28,7 +28,7 @@ until you restart them.
 
 ```sh
 vtcode --update      # Download, check and install the latest release
-vtcode --rollback    # Return to the version before the last update
+vtcode --rollback    # Restore the previous version before startup is confirmed
 ```
 
 Use `--update` on servers. A headless VTCode never checks for updates.
@@ -75,10 +75,17 @@ Otherwise, ask whoever manages that install.
 - **Your files:** updates never replace `settings.json` or your data in
   `.vtcode/`. They refresh the readme and license files unless you edited them.
 
-The previous version stays beside the executable as
-`.vtcode-previous-<version>` (`.exe` on Windows). If VTCode won't start at all,
-run that file with the same arguments. To make it permanent, close every
-VTCode window, then rename it to `vtcode` (`vtcode.exe` on Windows).
+During the first launch, the previous executable is available as
+`.vtcode-previous-<version>` (`.exe` on Windows). Run `vtcode --rollback` to restore it.
+If VTCode won't start at all, run the backup directly. To make it permanent,
+close every VTCode window and rename it to `vtcode` (`vtcode.exe` on Windows).
+
+VTCode removes the backup once the updated editor or headless server has run
+for 10 seconds after startup, or exits normally sooner. Closing the loading
+screen keeps the backup for the next launch. An older window or server can
+keep using its copy until it closes. VTCode retries cleanup on later starts
+and leaves executable backups on network drives where other machines may be
+using them.
 
 On drives without hard links, such as exFAT, the executable is missing for a
 moment during the swap. If the power fails at that moment, rename the backup

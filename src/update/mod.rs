@@ -221,14 +221,46 @@ fn spawn(name: &str, task: impl FnOnce() + Send + 'static) -> bool {
         .is_ok()
 }
 
-/// Headless services also keep their version's files from being cleaned up.
+/// Keep the running build available for helpers, including during slow startup.
 pub(crate) fn hold_in_background() {
     if install::is_release() {
         spawn("update-lock", || {
-            if let Err(error) = Store::current().hold(install::VERSION) {
+            let store = Store::current();
+            if let Err(error) = store.hold(install::VERSION) {
                 log_warn!("could not mark this version as running: {error}");
+                return;
+            }
+            // Startup still needs the update lock to register a trial attempt.
+            if !apply::backup_pending(&store)
+                && let Ok(_lock) = store.lock(Duration::ZERO)
+            {
+                store.clean_up();
             }
         });
+    }
+}
+
+/// A headless server confirms startup after it is ready to handle requests.
+pub(crate) fn headless_ready() {
+    if !cfg!(test) && install::is_release() {
+        let store = Store::current();
+        if apply::backup_pending(&store) {
+            spawn("update-health", move || {
+                std::thread::sleep(HEALTHY_AFTER);
+                apply::finish_trial(&store);
+            });
+        }
+    }
+}
+
+/// A replaced process no longer needs its executable to start helpers.
+pub(crate) fn finish_on_exit(store: &Store) {
+    apply::finish_trial(store);
+    store.release_hold();
+    if install::was_replaced()
+        && let Ok(_lock) = store.lock(Duration::ZERO)
+    {
+        store.clean_up();
     }
 }
 
@@ -239,11 +271,6 @@ pub(crate) fn start(wake: UiWake) {
     }
     spawn("update-start", || {
         let store = Store::current();
-        // This fails in read-only installs, where updates can't be applied.
-        let _ = store.hold(install::VERSION);
-        if let Ok(_lock) = store.lock(Duration::ZERO) {
-            store.clean_up();
-        }
         let state = store.read();
         if let Some(message) = state.message.clone() {
             let _ = store.update(|state| state.message = None); // Error OK: shown again
@@ -533,7 +560,6 @@ pub(crate) fn install_on_exit(store: &Store) {
     if !safe {
         return;
     }
-    store.release_hold();
     if let Some(_alone) = store.no_other_process()
         && let Err(error) = apply::install_ready(store, &source.keys)
     {

@@ -1374,6 +1374,7 @@ fn serve_service(
     let mut decoder = wire::Decoder::new('C', session);
     let mut early_cancellations = std::collections::HashSet::new();
     let mut reader = BufReader::new(reader);
+    crate::update::headless_ready();
     let mut line = Vec::new();
     while wire::read_line(&mut reader, &mut line)? {
         let Some((id, data)) = decoder.line(&line)? else {

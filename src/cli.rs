@@ -59,7 +59,7 @@ pub(crate) const HELP: &str = concat!(
     "  --update                     Download, verify and install the latest release,\n",
     "                               without opening the UI. Windows that are already\n",
     "                               open keep their version until you restart them.\n\n",
-    "  --rollback                   Return to the version before the last update.\n\n",
+    "  --rollback                   Restore the previous version before startup is confirmed.\n\n",
     "  --                           Treat remaining arguments as literal paths.\n",
     "                               Use it before a path starting with '-'.\n\n",
     "Examples:\n",

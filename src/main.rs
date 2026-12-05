@@ -509,6 +509,7 @@ fn run_main() -> io::Result<Option<PathBuf>> {
         cli::Command::Headless(root) => {
             update::hold_in_background();
             remote::service::run(root.as_deref())?;
+            update::finish_on_exit(&update::store::Store::current());
             return Ok(None);
         }
         cli::Command::DetachedWindow(endpoint) => {
@@ -554,6 +555,7 @@ fn run_main() -> io::Result<Option<PathBuf>> {
             )
         }
     };
+    update::hold_in_background();
     let update_store = update::store::Store::current();
     if update::apply::begin_trial(&update_store).is_some() {
         // The previous version is back in place. Open the same thing with it.
@@ -622,12 +624,12 @@ fn run_main() -> io::Result<Option<PathBuf>> {
             }
         })?;
         let Some(loaded) = setup_loader.wait(&mut terminal, &mut events)? else {
-            update::apply::finish_trial(&update_store);
+            update::apply::cancel_trial(&update_store);
             return Ok(None);
         };
         let (setup, colors) = loaded?;
         let Some(workspace) = setup.wait(&mut terminal, &mut events, &colors)? else {
-            update::apply::finish_trial(&update_store);
+            update::apply::cancel_trial(&update_store);
             return Ok(None);
         };
         Some(workspace)
@@ -661,7 +663,7 @@ fn run_main() -> io::Result<Option<PathBuf>> {
     let Some(prepared) = loader.wait(&mut terminal, &mut events)? else {
         startup_timings.mark("cancelled");
         startup_timings.finish();
-        update::apply::finish_trial(&update_store);
+        update::apply::cancel_trial(&update_store);
         return Ok(None);
     };
     startup_timings.mark("manifest_ready");
@@ -686,7 +688,6 @@ fn run_main() -> io::Result<Option<PathBuf>> {
         eprintln!("Error: {err}");
         return Ok(None);
     }
-    update::apply::finish_trial(&update_store);
     let restart = app
         .workspaces
         .restart
@@ -694,6 +695,7 @@ fn run_main() -> io::Result<Option<PathBuf>> {
         .and_then(|restart| restart.record);
     let install_on_exit = restart.is_none() && app.update_mode != update::Mode::None;
     drop(app);
+    update::finish_on_exit(&update_store);
     if install_on_exit {
         update::install_on_exit(&update_store);
     }
