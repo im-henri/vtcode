@@ -1046,7 +1046,7 @@ fn search_results(app: &App) -> Option<String> {
     } else if app.search_matches.is_empty() {
         "No results".into()
     } else {
-        format!("{} of {}", app.search_current + 1, app.search_matches.len())
+        app.match_count_label(" of ")
     })
 }
 

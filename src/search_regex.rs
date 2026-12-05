@@ -528,6 +528,31 @@ impl SearchRegex {
             Engine::JavaScript(_) => {}
         }
         let mut matches = Vec::new();
+        let truncated =
+            self.visit_editor_matches(rope, selection, first_line..last_line, cancel, |hit| {
+                if matches.len() == limit {
+                    return true;
+                }
+                matches.push(hit);
+                false
+            });
+        if cancel.is_cancelled() {
+            (Vec::new(), false)
+        } else {
+            (matches, truncated)
+        }
+    }
+
+    /// Visit matches in document order until the visitor returns true. Multiline
+    /// patterns always keep their complete search scope for anchors and lookaround.
+    pub(crate) fn visit_editor_matches(
+        &self,
+        rope: &ropey::Rope,
+        selection: Option<(usize, usize, usize, usize)>,
+        lines: Range<usize>,
+        cancel: &CancellationToken,
+        mut visit: impl FnMut((usize, usize, usize)) -> bool,
+    ) -> bool {
         let bounds = selection.map(|(sl, sc, el, ec)| {
             let position = |line: usize, col: usize| {
                 let line = line.min(rope.len_lines() - 1);
@@ -579,11 +604,10 @@ impl SearchRegex {
                     let line_start = rope.line_to_char(row);
                     (row, start - line_start, end - line_start)
                 };
-                if !self.whole_word || is_whole_word_match(input, found.start, found.end) {
-                    if matches.len() == limit {
-                        return true;
-                    }
-                    matches.push(coordinates);
+                if (!self.whole_word || is_whole_word_match(input, found.start, found.end))
+                    && visit(coordinates)
+                {
+                    return true;
                 }
                 // Preserve Find's rule suppressing a trailing empty match
                 // after a nonempty match that already reached input end.
@@ -593,12 +617,12 @@ impl SearchRegex {
             }
             false
         };
-        let truncated = if self.needs_document {
+        if self.needs_document {
             let (start, end) = bounds.unwrap_or((0, rope.len_chars()));
             let mut text = String::new();
             for chunk in rope.slice(start..end).chunks() {
                 if cancel.is_cancelled() {
-                    return (Vec::new(), false);
+                    return false;
                 }
                 text.push_str(chunk);
             }
@@ -606,8 +630,8 @@ impl SearchRegex {
         } else {
             let mut limited = false;
             let mut line_buffer = String::new();
-            let first_line = first_line.min(rope.len_lines());
-            let last_line = last_line.min(rope.len_lines());
+            let first_line = lines.start.min(rope.len_lines());
+            let last_line = lines.end.min(rope.len_lines());
             let (first_line, last_line) = bounds.map_or((first_line, last_line), |(low, high)| {
                 (
                     first_line.max(rope.char_to_line(low)),
@@ -620,7 +644,7 @@ impl SearchRegex {
             let mut line_start = bounds.map_or(0, |_| rope.line_to_char(first_line));
             for (row, line) in (first_line..last_line).zip(rope.lines_at(first_line)) {
                 if cancel.is_cancelled() {
-                    return (Vec::new(), false);
+                    return false;
                 }
                 let (selected, start_col) = if let Some((low, high)) = bounds {
                     let row_start = line_start;
@@ -650,7 +674,7 @@ impl SearchRegex {
                     line_buffer.clear();
                     for chunk in selected.chunks() {
                         if cancel.is_cancelled() {
-                            return (Vec::new(), false);
+                            return false;
                         }
                         line_buffer.push_str(chunk);
                     }
@@ -663,11 +687,6 @@ impl SearchRegex {
                 }
             }
             limited
-        };
-        if cancel.is_cancelled() {
-            (Vec::new(), false)
-        } else {
-            (matches, truncated)
         }
     }
 }

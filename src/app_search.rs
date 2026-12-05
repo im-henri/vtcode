@@ -1,4 +1,5 @@
 use crate::app::{App, fuzzy_match};
+use crate::file_search::{MatchDirection, ReplaceResume};
 #[cfg(test)]
 use crate::source_symbols::source_symbol;
 use std::path::PathBuf;
@@ -1181,54 +1182,15 @@ impl App {
             editor.cursor_col,
         ));
         let mut position = if forward { (el, ec) } else { (sl, sc) };
-        let matches = if self.search_truncated {
-            let Ok(regex) = crate::search_regex::SearchRegex::editor(
-                &self.search_query,
-                self.search_case_sensitive,
-                self.search_whole_word,
-                self.search_regex,
-            ) else {
-                return;
-            };
-            std::borrow::Cow::Owned(
-                regex
-                    .scan(
-                        &rope,
-                        self.search_in_selection
-                            .then_some(self.search_selection_range)
-                            .flatten(),
-                        usize::MAX,
-                        &crate::background::CancellationToken::new(),
-                    )
-                    .0,
-            )
+        let direction = if forward {
+            MatchDirection::Next
         } else {
-            std::borrow::Cow::Borrowed(self.search_matches.as_slice())
+            MatchDirection::Previous
         };
-        if matches.is_empty() {
+        let Some(mut found) = self.navigation_search_match(&rope, position, direction) else {
             return;
-        }
-        let end_position = |&(row, _, end): &(usize, usize, usize)| {
-            let offset = (rope.line_to_char(row) + end).min(rope.len_chars());
-            let last = rope.char_to_line(offset);
-            (last, offset - rope.line_to_char(last))
         };
-        let choose = |position: (usize, usize)| {
-            if forward {
-                let index = matches.partition_point(|&(row, start, _)| (row, start) < position);
-                if index == matches.len() { 0 } else { index }
-            } else {
-                let index = matches.partition_point(|found| end_position(found) <= position);
-                if index == 0 {
-                    matches.len() - 1
-                } else {
-                    index - 1
-                }
-            }
-        };
-        let mut index = choose(position);
-        if matches[index].1 == matches[index].2 && (matches[index].0, matches[index].1) == position
-        {
+        if found.1 == found.2 && (found.0, found.1) == position {
             // VS Code steps to the next line for empty anchor matches.
             let line_stops = self.search_regex && self.search_query.contains(['^', '$']);
             position = if forward {
@@ -1247,23 +1209,12 @@ impl App {
             } else {
                 (position.0, position.1 - 1)
             };
-            index = choose(position);
+            let Some(next) = self.navigation_search_match(&rope, position, direction) else {
+                return;
+            };
+            found = next;
         }
-        let found = matches[index];
-        drop(matches);
-        self.search_current = match self.search_matches.binary_search(&found) {
-            Ok(index) => index,
-            Err(_) => {
-                // Keep the selected match available past the decoration limit.
-                self.search_matches
-                    .truncate(crate::app_search_algo::MAX_SEARCH_MATCHES - 1);
-                let index = self
-                    .search_matches
-                    .partition_point(|&candidate| candidate < found);
-                self.search_matches.insert(index, found);
-                index
-            }
-        };
+        self.select_search_match(found);
         self.jump_to_current_match();
     }
 
@@ -1366,39 +1317,38 @@ impl App {
         }
         let rope = prepared.rope();
         let inserted = rope.len_chars() - (old_length - (end - start));
-        let mut next = start + inserted;
-        if start == end && inserted == 0 {
-            next = if next < rope.len_chars() { next + 1 } else { 0 };
-        }
+        let next = start + inserted;
+        let row = rope.char_to_line(next);
+        let resume = ReplaceResume {
+            position: (row, next - rope.line_to_char(row)),
+            // A lookahead or end anchor can still match just after the inserted
+            // text. Skip that empty match, keeping any nonempty match there.
+            direction: if start == end {
+                MatchDirection::AfterEmptyReplacement
+            } else {
+                MatchDirection::Next
+            },
+        };
         let mut changed = false;
         if let Some(editor) = self.editor_mut() {
             let Ok(edits) = prepared.apply(editor) else {
                 return;
             };
             changed = edits > 0;
-            let next_line = editor.rope.char_to_line(next);
             editor.clear_selection();
-            editor.set_cursor(next_line, next - editor.rope.line_to_char(next_line));
+            editor.set_cursor(resume.position.0, resume.position.1);
         }
         self.adjust_search_selection_after_replace(&source, rope);
         self.last_edit_time = std::time::Instant::now();
         // Resume after the inserted text, including for zero-length matches.
         if changed {
-            self.search_current = usize::MAX;
-            self.update_search();
-        } else {
-            // Identical replacements still advance Find, but must not create
-            // an undo entry, dirty the file, or erase an existing redo branch.
-            let row = rope.char_to_line(next);
-            let position = (row, next - rope.line_to_char(row));
-            let index = self
-                .search_matches
-                .partition_point(|&(row, col, _)| (row, col) < position);
-            self.search_current = if index < self.search_matches.len() {
-                index
-            } else {
-                0
-            };
+            self.search_matches.clear();
+            self.refresh_file_search(Some(resume));
+            return;
+        }
+        // Identical replacements still advance Find without creating an undo entry.
+        if let Some(found) = self.navigation_search_match(rope, resume.position, resume.direction) {
+            self.select_search_match(found);
         }
         self.jump_to_current_match();
     }

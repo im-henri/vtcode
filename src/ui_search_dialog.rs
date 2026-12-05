@@ -151,45 +151,30 @@ pub(crate) fn completion_cursor_position(app: &mut App) -> Option<(u16, u16)> {
     let code_area = app.code_area?;
     let editor = app.editor_mut()?;
 
-    if editor.word_wrap {
-        let wrap_width = editor.effective_wrap_width();
-        let cursor_wrap_row =
-            editor.wrapped_row_for_position(editor.cursor_line, editor.cursor_col, wrap_width);
-        let segment_start = editor
-            .wrapped_rows(cursor_wrap_row, 1, wrap_width)
-            .first()
-            .map_or(0, |wrapped| wrapped.start_col);
-        let rel_row = cursor_wrap_row.saturating_sub(editor.wrap_scroll_offset);
-        let rel_col = editor.cursor_col.saturating_sub(segment_start);
-        return Some((
-            code_area.x + (rel_col as u16).min(code_area.width.saturating_sub(1)),
-            code_area.y + (rel_row as u16).min(code_area.height.saturating_sub(1)),
-        ));
-    }
-
-    let line = editor.rope.line(editor.cursor_line);
-    let visible_col = editor.cursor_col.saturating_sub(editor.horizontal_scroll);
-    let tab_size = editor.tab_size.max(1);
-    let mut display_x = 0usize;
-    let max_display_x = code_area.width.saturating_sub(1) as usize;
-    for ch in line
-        .chars_at(editor.horizontal_scroll.min(line.len_chars()))
-        .take(visible_col)
-    {
-        if display_x >= max_display_x {
-            break;
-        }
-        if ch == '\t' {
-            display_x += tab_size - (display_x % tab_size);
-        } else {
-            display_x += UnicodeWidthChar::width(ch).unwrap_or(1);
-        }
-    }
+    let (start_col, row) = if editor.word_wrap {
+        let width = editor.effective_wrap_width();
+        let row = editor.wrapped_row_for_position(editor.cursor_line, editor.cursor_col, width);
+        let segment = editor.wrapped_row_at(row, width)?;
+        (
+            segment.start_col,
+            row.saturating_sub(editor.wrap_scroll_offset),
+        )
+    } else {
+        let row = editor.visible_row_for_line(editor.cursor_line);
+        (
+            editor.horizontal_scroll,
+            row.saturating_sub(editor.visible_scroll_offset()),
+        )
+    };
+    let column = editor.clipped_cell_at_source_column(
+        editor.cursor_line,
+        start_col,
+        editor.cursor_col,
+        usize::from(code_area.width.saturating_sub(1)),
+    );
     Some((
-        code_area.x + display_x.min(max_display_x) as u16,
-        code_area.y
-            + (editor.cursor_line.saturating_sub(editor.scroll_offset) as u16)
-                .min(code_area.height.saturating_sub(1)),
+        code_area.x + column as u16,
+        code_area.y + row.min(usize::from(code_area.height.saturating_sub(1))) as u16,
     ))
 }
 
@@ -205,24 +190,23 @@ fn completion_popup_geometry(
         return None;
     }
     let (cursor_x, cursor_y) = completion_cursor_position(app)?;
-    let visible_count = item_count
-        .min(max_visible)
-        .min(viewport.height.saturating_sub(2) as usize);
+    let cursor_y = cursor_y.clamp(viewport.y, viewport.bottom() - 1);
+    let above = cursor_y - viewport.y;
+    let below = viewport.bottom() - cursor_y - 1;
+    let wanted = item_count.min(max_visible);
+    let down = usize::from(below) >= wanted + 2 || below >= above;
+    let available = if down { below } else { above };
+    let visible_count = wanted.min(usize::from(available.saturating_sub(2)));
     if visible_count == 0 {
         return None;
     }
     let popup_width = requested_width.min(viewport.width);
     let popup_height = visible_count as u16 + 2;
-    let viewport_right = viewport.x.saturating_add(viewport.width);
-    let viewport_bottom = viewport.y.saturating_add(viewport.height);
-    let x = cursor_x
-        .min(viewport_right.saturating_sub(popup_width))
-        .max(viewport.x);
-    let below_y = cursor_y.saturating_add(1);
-    let y = if below_y.saturating_add(popup_height) <= viewport_bottom {
-        below_y
+    let x = cursor_x.clamp(viewport.x, viewport.right() - popup_width);
+    let y = if down {
+        cursor_y + 1
     } else {
-        cursor_y.saturating_sub(popup_height).max(viewport.y)
+        cursor_y - popup_height
     };
     let popup_area = Rect::new(x, y, popup_width, popup_height);
     let inner_area = Rect::new(
@@ -446,12 +430,7 @@ pub(crate) fn draw_search_bar(f: &mut Frame, app: &mut App) {
             " No results".into()
         }
     } else {
-        format!(
-            " {}/{}{}",
-            app.search_current + 1,
-            app.search_matches.len(),
-            if app.search_truncated { "+" } else { "" }
-        )
+        format!(" {}", app.match_count_label("/"))
     };
     let query_width = inner.width.saturating_sub(18);
     let query_area = Rect::new(inner.x + 2, inner.y, query_width, 1);
@@ -944,17 +923,19 @@ mod tests {
 
     fn reference_completion_column(editor: &Editor, area: Rect) -> u16 {
         let text = editor.rope.line(editor.cursor_line).to_string();
-        let mut display_x = 0usize;
-        for ch in text
-            .chars()
-            .skip(editor.horizontal_scroll)
-            .take(editor.cursor_col.saturating_sub(editor.horizontal_scroll))
-        {
-            display_x += if ch == '\t' {
-                editor.tab_size.max(1) - display_x % editor.tab_size.max(1)
+        let mut logical = 0;
+        let mut display_x = 0;
+        let tab_size = editor.tab_size.max(1);
+        for (index, ch) in text.chars().take(editor.cursor_col).enumerate() {
+            let width = if ch == '\t' {
+                tab_size - logical % tab_size
             } else {
-                UnicodeWidthChar::width(ch).unwrap_or(1)
+                UnicodeWidthChar::width(ch).unwrap_or(0)
             };
+            logical += if ch == '\t' { width } else { 1 };
+            if index >= editor.horizontal_scroll {
+                display_x += width;
+            }
         }
         area.x + display_x.min(area.width.saturating_sub(1) as usize) as u16
     }
@@ -1004,6 +985,27 @@ mod tests {
         app.code_area = Some(Rect::new(5, 7, 80, 20));
         assert_eq!(completion_cursor_position(&mut app), Some((6, 9)));
         assert!(app.editor().unwrap().wrap_layout_ready(4));
+    }
+
+    #[test]
+    fn completion_anchor_follows_folded_rows_and_painted_cells() {
+        let mut editor = Editor::test_with_text("fold\n1\n2\n3\nabcdef\t界e\u{301}Z");
+        editor.folded_ranges.insert(0, 4);
+        editor.cursor_line = 4;
+        editor.cursor_col = 10;
+        editor.tab_size = 4;
+        editor.horizontal_scroll = 5;
+        let mut app = App::test_new();
+        app.tabs.push(Tab::new_file(editor));
+        app.code_area = Some(Rect::new(5, 7, 80, 20));
+        // From column five the painted prefix is f, two tab cells, 界, and é.
+        assert_eq!(completion_cursor_position(&mut app), Some((11, 8)));
+        let editor = app.editor_mut().unwrap();
+        editor.word_wrap = true;
+        editor.word_wrap_column = 6;
+        editor.viewport_width = 80;
+        // The continuation starts at the tab. It occupies two cells here too.
+        assert_eq!(completion_cursor_position(&mut app), Some((10, 9)));
     }
 
     #[test]
@@ -1093,6 +1095,31 @@ mod tests {
         let tooltip_row =
             (bar_bottom..20).find(|&row| buffer_row_text(buffer, row).contains("Match Case"));
         assert_eq!(tooltip_row, Some(bar_bottom + 1));
+    }
+
+    #[test]
+    fn short_completion_popups_keep_the_caret_and_selected_suggestion_visible() {
+        let mut app = App::test_new();
+        app.tabs
+            .push(Tab::new_file(Editor::test_with_text(&"x\n".repeat(12))));
+        app.vtcomplete_suggestions = (0..20).map(|i| format!("item{i}")).collect();
+        app.vtcomplete_selected = 15;
+        let viewport = Rect::new(4, 3, 35, 10);
+        app.code_area = Some(viewport);
+        for row in 0..viewport.height {
+            app.editor_mut().unwrap().cursor_line = usize::from(row);
+            let popup = vtcomplete_popup_geometry(&mut app, viewport).unwrap();
+            assert_eq!(popup.popup_area.intersection(viewport), popup.popup_area);
+            assert!(
+                !popup
+                    .popup_area
+                    .contains((viewport.x, viewport.y + row).into())
+            );
+            assert!(
+                (popup.scroll..popup.scroll + usize::from(popup.inner_area.height))
+                    .contains(&app.vtcomplete_selected)
+            );
+        }
     }
 
     #[test]

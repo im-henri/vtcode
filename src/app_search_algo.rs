@@ -1,4 +1,5 @@
 use crate::app::App;
+use crate::file_search::{MatchDirection, ReplaceResume};
 
 pub(crate) const MAX_SEARCH_MATCHES: usize = 19_999;
 
@@ -359,6 +360,140 @@ pub(crate) struct FileSearchKey {
     selection: Option<(usize, usize, usize, usize)>,
 }
 
+impl crate::file_search::State {
+    /// Pick the same result whether a search finishes in the active tab or
+    /// after a tab switch. Only the active view may reveal it at the caret.
+    pub(crate) fn update_current_match(
+        &mut self,
+        editor: &crate::editor::Editor,
+        previous: Option<(usize, usize, usize)>,
+    ) -> bool {
+        let caret = (editor.cursor_line, editor.cursor_col);
+        let selection = editor.selection_range();
+        let resume = self
+            .file_replace_resume
+            .take()
+            .filter(|resume| resume.position == caret && selection.is_none());
+        if self.search_matches.is_empty() {
+            self.search_current = 0;
+        } else if let Some(previous) = previous {
+            self.search_current = self
+                .search_matches
+                .binary_search(&previous)
+                .unwrap_or_else(|i| i.min(self.search_matches.len() - 1));
+        } else {
+            let position = selection.map_or(caret, |(line, col, _, _)| (line, col));
+            let direction = resume.map_or(MatchDirection::Next, |resume| resume.direction);
+            if let Some(found) = self.navigation_search_match(&editor.rope, position, direction) {
+                self.select_search_match(found);
+            }
+        }
+        resume.is_some()
+    }
+
+    pub(crate) fn navigation_search_match(
+        &self,
+        rope: &ropey::Rope,
+        position: (usize, usize),
+        direction: MatchDirection,
+    ) -> Option<(usize, usize, usize)> {
+        let forward = direction != MatchDirection::Previous;
+        let matches = self.search_matches.as_slice();
+        let first = *matches.first()?;
+        let last = *matches.last()?;
+        // Past the decoration limit the final slot can hold a distant selected
+        // match. Only the preceding entries form a guaranteed contiguous prefix.
+        let prefix = &matches[..matches.len() - usize::from(self.search_truncated)];
+        let caret = rope
+            .line_to_char(position.0.min(rope.len_lines() - 1))
+            .saturating_add(position.1);
+        let before = |&(row, start, end): &(usize, usize, usize)| {
+            if forward {
+                (row, start) < position
+                    || direction == MatchDirection::AfterEmptyReplacement
+                        && (row, start) == position
+                        && start == end
+            } else if row == position.0 {
+                end <= position.1
+            } else {
+                rope.line_to_char(row) + end <= caret
+            }
+        };
+        let index = prefix.partition_point(before);
+        if forward && let Some(&hit) = prefix.get(index) {
+            return Some(hit);
+        }
+        if !forward && index > 0 && (index < prefix.len() || !self.search_truncated) {
+            return Some(prefix[index - 1]);
+        }
+        if !self.search_truncated {
+            return Some(if forward { first } else { last });
+        }
+
+        let key = self.file_search_key.as_ref()?;
+        let regex = crate::search_regex::SearchRegex::cached_editor(
+            &key.query,
+            key.case_sensitive,
+            key.whole_word,
+            key.use_regex,
+        )
+        .ok()?;
+        let wrap_back = !forward && index == 0;
+        let start = if forward {
+            position.0
+        } else {
+            prefix.last().map_or(0, |hit| hit.0)
+        };
+        let end = if forward || wrap_back {
+            rope.len_lines()
+        } else {
+            position.0 + 1
+        };
+        let mut found = if forward {
+            first
+        } else {
+            *prefix.last().unwrap_or(&first)
+        };
+        regex.visit_editor_matches(
+            rope,
+            key.selection,
+            start..end,
+            &crate::background::CancellationToken::new(),
+            |hit| {
+                if forward {
+                    if before(&hit) {
+                        return false;
+                    }
+                    found = hit;
+                    return true;
+                }
+                if !wrap_back && !before(&hit) {
+                    return true;
+                }
+                found = hit;
+                false
+            },
+        );
+        Some(found)
+    }
+
+    pub(crate) fn select_search_match(&mut self, found: (usize, usize, usize)) {
+        self.search_current = match self.search_matches.binary_search(&found) {
+            Ok(index) => index,
+            Err(_) => {
+                // Keep the selected match available past the decoration limit.
+                self.search_matches
+                    .truncate(crate::app_search_algo::MAX_SEARCH_MATCHES - 1);
+                let index = self
+                    .search_matches
+                    .partition_point(|&candidate| candidate < found);
+                self.search_matches.insert(index, found);
+                index
+            }
+        };
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
@@ -649,6 +784,7 @@ impl App {
         }
         self.file_search_generation = self.file_search_generation.wrapping_add(1);
         self.bg_file_search_running = false;
+        self.file_replace_resume = None;
     }
 
     fn reset_file_search_results(&mut self) {
@@ -685,38 +821,18 @@ impl App {
         truncated: bool,
         error: Option<String>,
     ) {
-        let fallback_position = self.editor().map_or((0, 0), |editor| {
-            editor.selection_range().map_or(
-                (editor.cursor_line, editor.cursor_col),
-                |(line, col, _, _)| (line, col),
-            )
-        });
-
         self.search_truncated = truncated;
         self.file_search_matches_target = Some(target);
-        self.search_current = if self.search_matches.is_empty() {
-            0
-        } else if let Some(previous) = previous_match {
-            self.search_matches
-                .binary_search(&previous)
-                .unwrap_or_else(|index| index.min(self.search_matches.len() - 1))
-        } else {
-            let index = self
-                .search_matches
-                .partition_point(|&(line, col, _)| (line, col) < fallback_position);
-            if index < self.search_matches.len() {
-                index
-            } else {
-                0
-            }
-        };
+        let resume_replace = self.tabs.get_mut(self.active_tab).is_some_and(|tab| {
+            tab.file_search
+                .update_current_match(&tab.editor, previous_match)
+        });
         self.search_error = error.as_deref().map(crate::search_regex::error_summary);
         if let Some(error) = error {
             self.status_message = format!("Invalid regex: {error}");
         }
         if self.search_active
-            && self.search_input_focused
-            && !self.search_focus_replace
+            && (resume_replace || self.search_input_focused && !self.search_focus_replace)
             && !self.rendering_inactive_editor
         {
             self.jump_to_current_match();
@@ -890,6 +1006,10 @@ impl App {
     }
 
     pub(crate) fn update_search(&mut self) {
+        self.refresh_file_search(None);
+    }
+
+    pub(crate) fn refresh_file_search(&mut self, resume: Option<ReplaceResume>) {
         let _ = self.editor_mut();
         if self.status_message.starts_with("Invalid regex:") {
             self.status_message.clear();
@@ -950,6 +1070,7 @@ impl App {
             self.search_current = 0;
         }
         self.file_search_key = Some(key);
+        self.file_replace_resume = resume;
         let Some(rope) = self.editor().map(|editor| editor.rope.clone()) else {
             return;
         };

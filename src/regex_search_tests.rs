@@ -212,6 +212,32 @@ fn regex_search_replace_current_advances_past_empty_matches() {
 }
 
 #[test]
+fn replace_zero_width_matches_advances_over_unicode_and_line_endings() {
+    for ending in ["\n", "\r\n", "\r"] {
+        let mut app = find_app(&format!("é界{ending}界"), "(?=界)|$", false);
+        app.replace_query = "!".into();
+        for expected in [(0, 3, 3), (1, 0, 0), (1, 2, 2), (0, 2, 2)] {
+            app.replace_current();
+            assert_eq!(
+                app.search_matches[app.search_current], expected,
+                "{ending:?}"
+            );
+        }
+        assert_eq!(
+            app.editor().unwrap().rope.to_string(),
+            format!("é!界!{ending}!界!")
+        );
+    }
+
+    // Inserting before a line can reveal a nonempty match at the same boundary.
+    let mut app = find_app("b", "^|b", false);
+    app.replace_query = ">".into();
+    app.search_focus_replace = true;
+    app.replace_current();
+    assert_eq!(app.editor().unwrap().selected_text().as_deref(), Some("b"));
+}
+
+#[test]
 fn regex_search_cannot_replace_stale_ranges_while_refresh_is_pending() {
     for replace_all in [false, true] {
         let mut app = find_app("old\nfoo", "foo", false);
@@ -308,6 +334,63 @@ fn vscode_search_navigation_and_replace_all_continue_past_highlight_limit() {
     app.replace_all();
     assert_eq!(app.editor().unwrap().rope.to_string(), "x ".repeat(count));
     assert!(app.search_matches.is_empty());
+}
+
+#[test]
+fn navigation_among_highlighted_matches_in_a_truncated_search() {
+    let mut app = find_app(&"hit ".repeat(MAX_SEARCH_MATCHES * 3), "hit", false);
+    for index in 1..=64 {
+        app.search_next();
+        assert_eq!(app.search_current, index);
+    }
+    for index in (0..64).rev() {
+        app.search_prev();
+        assert_eq!(app.search_current, index);
+    }
+}
+
+#[test]
+fn identical_replacement_beyond_highlight_limit_advances_until_wraparound() {
+    let count = MAX_SEARCH_MATCHES + 3;
+    let mut app = find_app(&"x ".repeat(count), "x", false);
+    app.replace_query = "x".into();
+    app.search_prev();
+    app.search_prev();
+    assert_eq!(
+        app.match_count_label(" of "),
+        format!("{MAX_SEARCH_MATCHES}+ matches")
+    );
+    for index in [count - 1, 0, 1] {
+        app.replace_current();
+        assert_eq!(
+            app.editor().unwrap().selection_range(),
+            Some((0, index * 2, 0, index * 2 + 1))
+        );
+        assert!(!app.editor().unwrap().can_undo());
+    }
+}
+
+#[test]
+fn replacement_across_lines_resumes_beyond_highlight_limit() {
+    let count = MAX_SEARCH_MATCHES + 4;
+    let mut app = find_app(&"hit\r\nend\r\n".repeat(count), r"hit\nend", false);
+    let row = MAX_SEARCH_MATCHES * 2;
+    app.editor_mut().unwrap().clear_selection();
+    app.editor_mut().unwrap().set_cursor(row, 0);
+    app.search_next();
+    app.search_focus_replace = true;
+    app.replace_query = "done".into();
+    app.replace_current();
+    assert_eq!(
+        app.editor().unwrap().selection_range(),
+        Some((row + 1, 0, row + 2, 3))
+    );
+    assert_eq!(app.editor().unwrap().rope.line(row), "done\r\n");
+    app.search_prev();
+    assert_eq!(
+        app.editor().unwrap().selection_range(),
+        Some((row - 2, 0, row - 1, 3))
+    );
 }
 
 #[test]

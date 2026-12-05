@@ -137,6 +137,13 @@ class LinuxLabTests(unittest.TestCase):
         self.assertEqual(metrics["reason"], "timeout")
 
     def test_hangup_stops_the_workload_and_cpu_contender_and_writes_metrics(self):
+        def process_stat(pid):
+            try:
+                # The command name can contain spaces, parentheses, or non-UTF-8 bytes.
+                return Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                return None
+
         with tempfile.TemporaryDirectory() as directory:
             marker = Path(directory) / "started"
             metrics = Path(directory) / "metrics.json"
@@ -148,10 +155,11 @@ class LinuxLabTests(unittest.TestCase):
             try:
                 end = time.monotonic() + 5
                 while time.monotonic() < end:
-                    path = Path(f"/proc/{process.pid}/task/{process.pid}/children")
-                    for pid in map(int, path.read_text().split()):
-                        stat = Path(f"/proc/{pid}/stat").read_text().rsplit(')', 1)[1].split()
-                        children[pid] = stat[19]
+                    # The task/children file requires optional kernel support.
+                    for entry in Path("/proc").glob("[0-9]*"):
+                        stat = process_stat(entry.name)
+                        if stat and int(stat[1]) == process.pid:
+                            children[int(entry.name)] = stat[19]
                     if marker.exists() and len(children) == 2:
                         break
                     time.sleep(.01)
@@ -160,9 +168,9 @@ class LinuxLabTests(unittest.TestCase):
                 output, errors = process.communicate(timeout=5)
                 self.assertEqual(process.returncode, 130, (output, errors))
                 self.assertEqual(json.loads(metrics.read_text())["reason"], "cancelled")
-                for pid in children:
-                    path = Path(f"/proc/{pid}/stat")
-                    self.assertFalse(path.exists() and path.read_text().rsplit(')', 1)[1].split()[0] != "Z",
+                for pid, started in children.items():
+                    stat = process_stat(pid)
+                    self.assertFalse(stat and stat[19] == started and stat[0] != b"Z",
                                      f"Owned test process {pid} survived hangup")
             finally:
                 if process.poll() is None:
@@ -171,11 +179,10 @@ class LinuxLabTests(unittest.TestCase):
                 # A failing regression must not leave its own load behind.
                 for pid, started in children.items():
                     try:
-                        if Path(f"/proc/{pid}/stat").read_text().rsplit(')', 1)[1].split()[19] == started:
+                        stat = process_stat(pid)
+                        if stat and stat[19] == started:
                             os.kill(pid, signal.SIGKILL)
                     except ProcessLookupError:
-                        pass
-                    except FileNotFoundError:
                         pass
 
     def test_slow_disk_applies_to_only_canonical_workspace_and_preserves_data(self):

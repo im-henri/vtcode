@@ -50,6 +50,16 @@ impl Editor {
     /// Painted cell offset of a source column within a visual row. Reuse the
     /// render cache when available, and otherwise visit only the needed prefix.
     pub(crate) fn cell_at_source_column(&self, line: usize, start: usize, col: usize) -> usize {
+        self.clipped_cell_at_source_column(line, start, col, usize::MAX)
+    }
+
+    pub(crate) fn clipped_cell_at_source_column(
+        &self,
+        line: usize,
+        start: usize,
+        col: usize,
+        limit: usize,
+    ) -> usize {
         if let Some(glyphs) = self.render_line_cache.borrow().pointer_glyphs(
             line,
             (self.content_version, self.wrap_revision, self.tab_size),
@@ -58,7 +68,7 @@ impl Editor {
             let end = col.min(glyphs.line_chars);
             let start = start.min(end);
             if end <= glyphs.chars.len() {
-                return glyphs.cell_column(end) - glyphs.cell_column(start);
+                return (glyphs.cell_column(end) - glyphs.cell_column(start)).min(limit);
             }
         }
         let Some(text) = self.rope.get_line(line) else {
@@ -77,6 +87,9 @@ impl Editor {
         for chunk in text.slice(start..end).chunks() {
             if chunk.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
                 cells += chunk.len();
+                if cells >= limit {
+                    return limit;
+                }
                 column += chunk.len();
                 if let Some(after) = &mut after_tab {
                     *after += chunk.len();
@@ -97,6 +110,9 @@ impl Editor {
                     }
                     ch.width().unwrap_or(0)
                 };
+                if cells >= limit {
+                    return limit;
+                }
                 column += 1;
             }
         }

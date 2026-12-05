@@ -5,6 +5,19 @@ use crate::app::App;
 #[path = "file_search_tests.rs"]
 mod tests;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MatchDirection {
+    Next,
+    Previous,
+    AfterEmptyReplacement,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ReplaceResume {
+    pub position: (usize, usize),
+    pub direction: MatchDirection,
+}
+
 #[derive(Default)]
 pub struct State {
     pub(crate) viewport: Option<ratatui::layout::Rect>,
@@ -35,10 +48,25 @@ pub struct State {
     pub(crate) file_search_matches_target: Option<crate::background::EditorAnalysisTarget>,
     pub(crate) file_search_key: Option<crate::app_search_algo::FileSearchKey>,
     pub(crate) file_search_refresh_pending: bool,
+    /// Caret after a replacement, while the next match is being located.
+    pub(crate) file_replace_resume: Option<ReplaceResume>,
     pub(crate) input_histories: [crate::text_input::TextInputHistory; 2],
     /// Vim 'hlsearch' matches cache: (view, content version, pattern).
     pub(crate) vim_hl_key: Option<(u64, u64, String)>,
     pub(crate) vim_hl_len: usize,
+}
+
+impl State {
+    pub(crate) fn match_count_label(&self, separator: &str) -> String {
+        let count = self.search_matches.len();
+        let current = self.search_current + 1;
+        if self.search_truncated && current == count {
+            // The final highlight may represent any later match.
+            return format!("{count}+ matches");
+        }
+        let suffix = if self.search_truncated { "+" } else { "" };
+        format!("{current}{separator}{count}{suffix}")
+    }
 }
 
 impl Drop for State {
@@ -105,16 +133,9 @@ impl App {
             return true;
         }
         let previous = state.search_matches.get(state.search_current).copied();
-        state.search_current = previous
-            .and_then(|hit| matches.binary_search(&hit).ok())
-            .unwrap_or_else(|| {
-                matches.partition_point(|&(line, col, _)| {
-                    (line, col) < (editor.cursor_line, editor.cursor_col)
-                })
-            })
-            .min(matches.len().saturating_sub(1));
         state.search_matches = matches;
         state.search_truncated = truncated;
+        state.update_current_match(editor, previous);
         state.search_error = error.as_deref().map(crate::search_regex::error_summary);
         state.file_search_matches_target = Some(target);
         true
