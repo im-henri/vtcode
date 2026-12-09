@@ -702,13 +702,14 @@ impl App {
     }
 
     pub(crate) fn capture_desk_layout(&self) -> DeskLayout {
+        let (sidebar, explorer) = self.editor_sidebar();
         DeskLayout {
             tree: self.split_tree.clone(),
             active_group: self.active_group,
             active_pane: Some(self.active_pane),
-            explorer: self.show_explorer,
+            explorer,
             explorer_width: self.explorer_width,
-            sidebar: format!("{:?}", self.sidebar_view),
+            sidebar: format!("{sidebar:?}"),
             panel: self.show_panel,
             panel_tab: self.panel_tab,
             panel_height: self.panel_height,
@@ -814,6 +815,7 @@ impl App {
         else {
             return;
         };
+        self.exit_review_mode();
         self.cancel_remote_location();
         self.push_search_history();
         self.push_global_search_history();

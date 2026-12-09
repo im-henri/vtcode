@@ -227,7 +227,7 @@ impl App {
         use crate::app::{ActivePane, SplitDirection, TabKind};
         use crate::tab_windows::MAIN_WINDOW;
 
-        if !self.source_control_tab_active() {
+        if self.reviewing_source_control() || !self.source_control_tab_active() {
             return None;
         }
         let window = self.detached_window_id().unwrap_or(MAIN_WINDOW);
@@ -305,7 +305,8 @@ impl App {
     }
 
     pub(crate) fn avoid_duplicate_source_control_sidebar(&mut self) {
-        if self.sidebar_view == crate::app::SidebarView::SourceControl
+        if !self.in_review_mode()
+            && self.sidebar_view == crate::app::SidebarView::SourceControl
             && self
                 .source_control_tab()
                 .is_some_and(|(group, _)| self.group_in_current_desk(group))
@@ -316,7 +317,9 @@ impl App {
     }
 
     pub(crate) fn toggle_source_control_view(&mut self) {
-        if self.source_control_tab().is_some() || self.detached_window_id().is_some() {
+        if self.in_review_mode() {
+            self.select_review_view(crate::app_review_mode::ReviewView::Changes);
+        } else if self.source_control_tab().is_some() || self.detached_window_id().is_some() {
             self.open_source_control_tab(false);
         } else if self.source_control_sidebar_visible() {
             self.show_explorer = false;
@@ -328,7 +331,7 @@ impl App {
         }
     }
 
-    fn show_source_control_sidebar(&mut self) {
+    pub(crate) fn show_source_control_sidebar(&mut self) {
         self.sidebar_view = crate::app::SidebarView::SourceControl;
         self.activity_bar_selected = 2;
         self.global_search_active = false;
@@ -336,14 +339,26 @@ impl App {
         self.active_pane = crate::app::ActivePane::Explorer;
         self.terminal_panel_focused = false;
         self.source_control_input_mode = false;
-        self.refresh_source_control_async();
-        self.refresh_git_log_async();
+        if self.in_review_mode() {
+            self.refresh_source_control_for_navigation();
+            if self.has_open_folder()
+                && self.review_view() == Some(crate::app_review_mode::ReviewView::History)
+                && self.git_log.is_empty()
+                && !self.bg_git_log_running
+            {
+                self.refresh_git_log_async();
+            }
+        } else {
+            self.refresh_source_control_async();
+            self.refresh_git_log_async();
+        }
     }
 
     pub(crate) fn open_source_control_tab(&mut self, detach: bool) {
         use crate::app::{ActivePane, Tab};
         use crate::tab_windows::{MAIN_WINDOW, Request};
 
+        self.exit_review_mode();
         let (group, index) = if let Some((group, index)) = self.source_control_tab() {
             let tabs = if group == self.active_group {
                 &self.tabs

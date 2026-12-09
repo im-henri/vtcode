@@ -6,7 +6,7 @@ use crate::{
     source_control_rows::{Group, Row},
 };
 
-use super::{Panels, source_control_file_list_visible_rows, source_control_split_heights};
+use super::{Panels, changes_list_area, graph_is_expanded, source_control_split_heights};
 
 pub(crate) fn click_header(app: &mut App, col: u16, row: u16) -> bool {
     let point = Position::new(col, row);
@@ -126,8 +126,10 @@ pub(crate) fn click_body(app: &mut App, col: u16, row: u16, modifiers: KeyModifi
             app.source_control_input_mode = false;
             app.sc_graph_focused = true;
             if row == panels.graph.y {
-                app.sc_graph_click_start = Some((col, row));
-            } else if !app.sc_graph_collapsed {
+                if !app.reviewing_source_control() {
+                    app.sc_graph_click_start = Some((col, row));
+                }
+            } else if graph_is_expanded(app) {
                 let index = app.git_log_scroll + usize::from(row - panels.graph.y - 1);
                 if index == app.git_log.len() && app.git_history.error.is_some() {
                     app.refresh_git_log_async();
@@ -171,7 +173,11 @@ fn click_changes(app: &mut App, area: Rect, point: Position, modifiers: KeyModif
         );
     } else if !super::handle_file_action_click(app, point.x, point.y, modifiers) {
         let rel_y = point.y - area.y;
-        if (1..=4).contains(&rel_y) && app.current_git_operation().is_none() {
+        let list = changes_list_area(app, area);
+        if !app.reviewing_source_control()
+            && (1..=4).contains(&rel_y)
+            && app.current_git_operation().is_none()
+        {
             // The text-input handler owns the interior. Clicks on the frame
             // place the caret at the nearest wrapped input row.
             app.sc_graph_focused = false;
@@ -182,11 +188,11 @@ fn click_changes(app: &mut App, area: Rect, point: Position, modifiers: KeyModif
             app.source_control_commit_cursor = app.commit_input.byte_at_column(line, column);
             app.source_control_commit_selection_anchor = None;
             app.break_commit_input_group();
-        } else if rel_y >= 6 {
+        } else if list.contains(point) {
             let hit = app
                 .source_control_layout()
                 .rows(app.source_control_scroll)
-                .nth(usize::from(rel_y - 6));
+                .nth(usize::from(point.y - list.y));
             app.sc_graph_focused = false;
             app.source_control_input_mode = false;
             let toggle = modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER);
@@ -217,7 +223,7 @@ pub(crate) fn right_click(app: &mut App, col: u16, row: u16) -> bool {
     if app.source_control_repository_state == State::Available
         && let Some(panels) = Panels::visible(app)
         && panels.changes.contains(point)
-        && let Some(list_row) = row.checked_sub(panels.changes.y.saturating_add(6))
+        && let Some(list_row) = row.checked_sub(changes_list_area(app, panels.changes).y)
         && let Some(Row::File(index)) = app
             .source_control_layout()
             .rows(app.source_control_scroll)
@@ -267,14 +273,14 @@ pub(crate) fn scroll(app: &mut App, col: u16, row: u16, down: bool) -> bool {
     } else if app.source_control_repository_state == State::Available
         && let Some(panels) = Panels::visible(app)
     {
-        if panels.graph.contains(point) && !app.sc_graph_collapsed {
+        if panels.graph.contains(point) && graph_is_expanded(app) {
             let max =
                 (app.git_log.len() + usize::from(app.git_history_has_footer())).saturating_sub(1);
             app.git_log_scroll = step(app.git_log_scroll, app.scroll_speed, max);
         } else if panels.changes.contains(point) {
             let max = app
                 .source_control_layout()
-                .max_scroll(source_control_file_list_visible_rows(panels.changes.height));
+                .max_scroll(usize::from(changes_list_area(app, panels.changes).height));
             app.source_control_scroll = step(app.source_control_scroll, app.scroll_speed, max);
         }
     }

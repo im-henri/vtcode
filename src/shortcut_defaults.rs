@@ -157,6 +157,11 @@ pub(super) const BUILTINS: &[(&str, &str, &str)] = &[
     ),
     ("reopen_closed", "File: Reopen Closed Tab", "Ctrl+Shift+T"),
     ("toggle_zen", "View: Toggle Zen Mode", "F11"),
+    (
+        "toggle_review_mode",
+        "View: Toggle Review Mode",
+        "Ctrl+Shift+R",
+    ),
     ("toggle_bookmark", "Bookmarks: Toggle Bookmark", "Ctrl+F2"),
     ("prev_bookmark", "Bookmarks: Previous Bookmark", "Shift+F2"),
     ("rename_symbol", "Edit: Rename Symbol", "F2"),

@@ -1191,6 +1191,8 @@ impl App {
             if self.source_control_preview.tab == Some(tab.kind) {
                 self.source_control_preview.tab = None;
             }
+            let kind = tab.kind;
+            self.keep_review_diff_open(kind);
         }
     }
 

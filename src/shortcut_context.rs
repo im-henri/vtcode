@@ -584,9 +584,8 @@ pub(crate) fn default_when(binding: &KeyBinding) -> &'static When {
         | "toggle_explorer" | "show_explorer" | "toggle_panel" | "toggle_problems" | "acp_chat"
         | "next_tab" | "prev_tab" | "next_tab_page" | "prev_tab_page" | "navigate_back"
         | "navigate_forward" | "workspace_switch" | "workspace_add" | "workspace_next"
-        | "workspace_previous" | "workspace_sets" | "workspace_set_save" | "reopen_closed" => {
-            &WORKBENCH
-        }
+        | "workspace_previous" | "workspace_sets" | "workspace_set_save" | "reopen_closed"
+        | "toggle_review_mode" => &WORKBENCH,
         "toggle_zen" => &ZEN,
         "close_tab" | "quit" | "quick_open" => &NON_TERMINAL,
         "macro_start" => &START_MACRO,

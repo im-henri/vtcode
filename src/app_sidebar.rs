@@ -118,7 +118,8 @@ impl App {
     pub(crate) fn sidebar_is_visible(&self) -> bool {
         self.detached_window_id().is_none()
             && self.show_explorer
-            && (!self.sidebar_auto_hide.enabled
+            && (self.in_review_mode()
+                || !self.sidebar_auto_hide.enabled
                 || (!self.zen_mode
                     && (self.sidebar_auto_hide.revealed
                         || (self.active_pane == ActivePane::Explorer
@@ -138,6 +139,7 @@ impl App {
             && self.sidebar_auto_hide.animation_enabled
             && self.show_explorer
             && !self.zen_mode
+            && !self.in_review_mode()
             && !self.resizing_explorer
             && self.detached_window_id().is_none()
     }
@@ -149,6 +151,9 @@ impl App {
         now: Instant,
     ) -> u16 {
         let visible = !self.zen_mode && self.sidebar_is_visible();
+        if self.in_review_mode() {
+            return if visible { full_width } else { 0 };
+        }
         if self.rendering_background_window {
             return if visible { full_width } else { 0 };
         }
@@ -193,7 +198,9 @@ impl App {
 
     pub(crate) fn reveal_sidebar(&mut self) {
         self.show_explorer = true;
-        self.sidebar_auto_hide.revealed = true;
+        if !self.in_review_mode() {
+            self.sidebar_auto_hide.revealed = true;
+        }
     }
 
     pub(crate) fn show_explorer_view(&mut self) {
@@ -304,6 +311,7 @@ impl App {
         if !self.sidebar_auto_hide.enabled
             || self.detached_window_id().is_some()
             || self.zen_mode
+            || self.in_review_mode()
             || !self.show_explorer
             || !matches!(
                 mouse.kind,

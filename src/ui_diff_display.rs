@@ -191,7 +191,7 @@ pub(crate) fn draw_side_by_side_diff(f: &mut Frame, app: &mut App, area: Rect) {
     let cursor_visible = app.cursor_visible;
     let has_overlay = !app.compare_diff_lines.is_empty();
     let word_wrap = app.editor().is_some_and(|editor| editor.word_wrap);
-    app.show_minimap &= !compact;
+    app.show_minimap &= !compact && !app.in_review_mode();
     let widths = app.editor().and_then(|editor| {
         has_overlay
             .then(|| {
@@ -1764,7 +1764,10 @@ pub(crate) fn draw_inline_diff(f: &mut Frame, app: &mut App, area: Rect) {
     let review_row = crate::commit_review::painting_row(app);
     let mut layout = inline_diff_layout(
         area,
-        app.show_minimap && !app.context_diff_active() && review_row.is_none(),
+        app.show_minimap
+            && !app.in_review_mode()
+            && !app.context_diff_active()
+            && review_row.is_none(),
         app.minimap_render_width(),
     );
     let number_width = inline_number_width(&diff_cache, app.editor().map_or(1, Editor::line_count));

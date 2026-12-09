@@ -223,6 +223,7 @@ pub(crate) fn append_builtins(bindings: &mut Vec<KeyBinding>) {
                 id,
                 "reopen_closed"
                     | "toggle_zen"
+                    | "toggle_review_mode"
                     | "settings"
                     | "show_explorer"
                     | "quit"

@@ -510,6 +510,13 @@ impl App {
 
     pub(crate) fn source_control_context_menu_items(&self) -> Vec<&'static str> {
         if let Some(target) = &self.sc_context_target {
+            if self.reviewing_source_control() {
+                return if target.directory {
+                    vec!["Reveal in Explorer", "Cancel"]
+                } else {
+                    vec!["Open Diff", "Open File", "Cancel"]
+                };
+            }
             if self.sc_context_targets.len() > 1 {
                 let mut items = if target.directory {
                     vec!["Reveal in Explorer"]

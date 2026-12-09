@@ -1500,6 +1500,11 @@ impl App {
                 id: Cow::Borrowed("reopen_closed"),
             },
             PaletteCommand {
+                name: "View: Toggle Review Mode".into(),
+                shortcut: "Ctrl+Shift+R".into(),
+                id: Cow::Borrowed("toggle_review_mode"),
+            },
+            PaletteCommand {
                 name: "View: Toggle Zen Mode".into(),
                 shortcut: "F11".into(),
                 id: Cow::Borrowed("toggle_zen"),
@@ -2032,6 +2037,7 @@ impl App {
                 ("Explorer", "", "show_explorer"),
                 ("Search", "", "global_search"),
                 ("Source Control", "", "source_control"),
+                ("Review Mode", "Ctrl+Shift+R", "toggle_review_mode"),
                 ("Agent Chat", "", "acp_chat"),
                 ("Extensions", "", "extensions"),
                 ("Remote", "", "remote"),
@@ -2133,6 +2139,7 @@ impl App {
                         Some(self.editor().is_some_and(|editor| editor.word_wrap))
                     }
                     "toggle_zen" => Some(self.zen_mode),
+                    "toggle_review_mode" => Some(self.in_review_mode()),
                     _ => None,
                 };
                 let label = match checked {

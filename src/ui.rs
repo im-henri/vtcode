@@ -462,7 +462,12 @@ fn draw_workbench(f: &mut Frame, app: &mut App, pending_diff: bool) {
     app.avoid_duplicate_source_control_sidebar();
     // Top-level layout: menu bar + middle + status bar
     let detached = app.detached_window_id().is_some();
-    let menu_bar_height: u16 = u16::from(!detached && (app.zen_mode || app.show_menu_bar));
+    let review = app.in_review_mode();
+    let show_menu_bar = app.show_menu_bar || review;
+    if review && let Some(mode) = &mut app.review_mode {
+        mode.sidebar_header = None;
+    }
+    let menu_bar_height: u16 = u16::from(!detached && (app.zen_mode || show_menu_bar));
     let show_status = !app.zen_mode && app.show_status_bar;
     let status_height = u16::from(show_status);
     let top_layout = Layout::default()
@@ -478,7 +483,7 @@ fn draw_workbench(f: &mut Frame, app: &mut App, pending_diff: bool) {
     let middle_area = top_layout[1];
     let status_area = top_layout[2];
 
-    if !detached && !app.zen_mode && app.show_menu_bar {
+    if !detached && !app.zen_mode && show_menu_bar {
         app.menu_bar_area = Some(menu_bar_area);
         draw_static_chrome(f, app, menu_bar_area, ChromeRegion::Menu);
     } else {
@@ -489,7 +494,7 @@ fn draw_workbench(f: &mut Frame, app: &mut App, pending_diff: bool) {
     }
 
     use crate::settings::ActivityBarPosition;
-    let show_activity_bar = !detached && !app.zen_mode && app.show_activity_bar;
+    let show_activity_bar = !detached && !app.zen_mode && !review && app.show_activity_bar;
     let (activity_area, content_area) =
         if show_activity_bar && app.activity_bar_position == ActivityBarPosition::Left {
             // Four-character labels, an active marker, and a separator.
@@ -521,7 +526,11 @@ fn draw_workbench(f: &mut Frame, app: &mut App, pending_diff: bool) {
     }
 
     // Main layout: body + optional panel
-    let panel_height = if !detached && !app.zen_mode && app.show_panel {
+    let panel_height = if !detached
+        && !app.zen_mode
+        && app.show_panel
+        && (!review || app.active_pane == crate::app::ActivePane::Panel)
+    {
         if app.panel_chrome.maximized {
             main_area.height.saturating_sub(2)
         } else {
@@ -545,6 +554,7 @@ fn draw_workbench(f: &mut Frame, app: &mut App, pending_diff: bool) {
         && app.chat.visible
         && app.chat.layout.dock_visible
         && !app.zen_mode
+        && (!review || app.active_pane == crate::app::ActivePane::Chat)
         && (body_area.width >= 90 || app.active_pane == crate::app::ActivePane::Chat)
     {
         let width = if body_area.width < 90 {
@@ -569,6 +579,7 @@ fn draw_workbench(f: &mut Frame, app: &mut App, pending_diff: bool) {
     app.workbench_body_area = Some(body_area);
     let terminal_sidebar_available = !detached
         && !app.zen_mode
+        && (!review || app.docked_terminal_has_focus())
         && app.terminal_sidebar_revealed
         && app.has_terminal_in_dock(TerminalDock::Right)
         && body_area.width > 1;
@@ -628,7 +639,11 @@ fn draw_workbench(f: &mut Frame, app: &mut App, pending_diff: bool) {
             sidebar_area.right() - 1
         };
         let mut sidebar_content = sidebar_area;
-        if top_activity {
+        if review && sidebar_area.height > 1 {
+            crate::ui_review_mode::draw_sidebar_header(f, app, sidebar_area);
+            sidebar_content.y += 1;
+            sidebar_content.height -= 1;
+        } else if top_activity {
             app.activity_bar_area = ui_chrome::sidebar_activity_header(app, sidebar_area);
             if app.activity_bar_area.is_some() {
                 sidebar_content.y += 1;

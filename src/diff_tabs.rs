@@ -1740,8 +1740,12 @@ impl App {
         if let Some(index) = existing {
             self.active_tab = index;
         } else if !preview
-            && let Some((group, index)) =
-                self.groups.iter().enumerate().find_map(|(group, state)| {
+            && let Some((group, index)) = self
+                .groups
+                .iter()
+                .enumerate()
+                .filter(|(group, _)| !self.in_review_mode() || self.group_in_current_desk(*group))
+                .find_map(|(group, state)| {
                     state
                         .tabs
                         .iter()

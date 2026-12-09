@@ -329,6 +329,13 @@ pub(crate) fn handle_global_search_results_key(
 }
 
 pub(crate) fn handle_explorer_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
+    if app.review_view().is_some()
+        && matches!(code, KeyCode::Tab | KeyCode::BackTab)
+        && (modifiers - KeyModifiers::SHIFT).is_empty()
+    {
+        app.cycle_review_view(code == KeyCode::BackTab || modifiers.contains(KeyModifiers::SHIFT));
+        return;
+    }
     if !app.has_open_folder()
         && matches!(
             app.sidebar_view,

@@ -254,6 +254,12 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
         .menu_bar_area
         .and_then(crate::ui_chrome::agent_chat_button_area)
         .is_some_and(|area| area.contains((prev_mouse_col, prev_mouse_row).into()));
+    let review_hover_changed = app
+        .menu_bar_area
+        .and_then(crate::ui_chrome::review_button_area)
+        .is_some_and(|area| area.contains((prev_mouse_col, prev_mouse_row).into()))
+        || crate::ui_review_mode::view_at(app, col, row)
+            != crate::ui_review_mode::view_at(app, prev_mouse_col, prev_mouse_row);
     let was_over_navigation =
         crate::ui_chrome::navigation_button_at(app, prev_mouse_col, prev_mouse_row).is_some()
             || crate::ui_chrome_tabs::diff_navigation_button_at(
@@ -744,6 +750,7 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                 || was_over_zen_exit
                 || was_over_source_control
                 || was_over_agent_chat
+                || review_hover_changed
                 || was_over_navigation
                 || empty_folder_hover_changed
                 || was_over_performance
@@ -1043,6 +1050,15 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                         app.menu_open = false;
                         app.hovered_menu = None;
                         app.execute_palette_command("acp_chat");
+                        return;
+                    }
+                    if crate::ui_chrome::review_button_area(menu_area)
+                        .is_some_and(|area| area.contains((col, row).into()))
+                    {
+                        app.menu_active = false;
+                        app.menu_open = false;
+                        app.hovered_menu = None;
+                        app.execute_palette_command("toggle_review_mode");
                         return;
                     }
                     let labels = App::menu_labels();
@@ -1685,6 +1701,12 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                 return;
             }
 
+            if let Some(view) = crate::ui_review_mode::view_at(app, col, row) {
+                app.clear_drag_states();
+                app.drag_start_pos = None;
+                app.select_review_view(view);
+                return;
+            }
             if crate::ui_source_control::click_header(app, col, row) {
                 return;
             }

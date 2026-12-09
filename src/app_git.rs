@@ -1492,8 +1492,13 @@ impl App {
         }
         let repository = self.source_control_root().to_owned();
         let deleted = change.status == 'D';
-        let opened = self
-            .with_source_control_preview(|app, slot| {
+        let review = if self.reviewing_source_control() && self.enable_preview_tabs {
+            self.open_review_diff(&file_path, deleted, change.staged, &repository)
+        } else {
+            None
+        };
+        let opened = review.or_else(|| {
+            self.with_source_control_preview(|app, slot| {
                 app.open_source_control_preview_diff(
                     &file_path,
                     deleted,
@@ -1510,7 +1515,8 @@ impl App {
                     Some(repository),
                 );
                 self.tabs.get(self.active_tab).map(|tab| tab.kind)
-            });
+            })
+        });
         if keep_open
             && let Some(kind @ crate::app::TabKind::Diff(_)) = opened
             && let Some((group, index)) = self.tab_kind_location(kind)

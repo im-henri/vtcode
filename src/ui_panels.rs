@@ -263,10 +263,16 @@ pub(crate) fn invalidate_layout(app: &mut App) {
 pub(crate) fn show_problems(app: &mut App) {
     app.show_panel = true;
     select_tab(app, 1);
+    if app.in_review_mode() {
+        app.active_pane = crate::app::ActivePane::Panel;
+    }
 }
 
 pub(crate) fn toggle_problems(app: &mut App) {
-    if app.show_panel && app.panel_tab == 1 {
+    if app.show_panel
+        && app.panel_tab == 1
+        && (!app.in_review_mode() || app.active_pane == crate::app::ActivePane::Panel)
+    {
         close_panel(app);
     } else {
         show_problems(app);

@@ -110,6 +110,7 @@ impl App {
                 self.terminal_panel_focused = false;
             }
             "toggle_explorer" | "toggle_sidebar" => self.toggle_explorer(),
+            "toggle_review_mode" => self.toggle_review_mode(),
             "toggle_sidebar_auto_hide" => {
                 self.set_sidebar_auto_hide(!self.sidebar_auto_hide.enabled);
             }
@@ -141,15 +142,22 @@ impl App {
                 }
             }
             "toggle_panel" => {
-                self.show_panel = !self.show_panel;
-                if !self.show_panel {
+                if self.in_review_mode() && self.active_pane != crate::app::ActivePane::Panel {
+                    self.show_panel = true;
+                    self.active_pane = crate::app::ActivePane::Panel;
+                } else if self.show_panel {
                     self.terminal_panel_focused = false;
                     crate::ui_panels::close_panel(self);
+                } else {
+                    self.show_panel = true;
                 }
             }
             "show_notifications" => {
                 self.show_panel = true;
                 crate::ui_panels::select_tab(self, 3);
+                if self.in_review_mode() {
+                    self.active_pane = crate::app::ActivePane::Panel;
+                }
             }
             "toggle_problems" => crate::ui_panels::toggle_problems(self),
             "toggle_line_numbers" => {
@@ -251,6 +259,7 @@ impl App {
                 ));
             }
             "toggle_zen" => {
+                self.exit_review_mode();
                 self.zen_mode = !self.zen_mode;
                 self.zen_exit_area = None;
                 if self.zen_mode {

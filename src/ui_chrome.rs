@@ -370,6 +370,10 @@ const TITLE_BAR_LOGO: &str = "◈  ";
 const TITLE_BAR_CLOSE_BTN_WIDTH: usize = 3;
 const TITLE_BAR_CHAT_LABEL: &str = " ◇ Agent Chat ";
 const TITLE_BAR_CHAT_COMPACT_LABEL: &str = " ◇ ";
+const TITLE_BAR_REVIEW_LABEL: &str = " Review ";
+const TITLE_BAR_EDITOR_LABEL: &str = " Editor ";
+const TITLE_BAR_REVIEW_COMPACT_LABEL: &str = " ◉ ";
+const TITLE_BAR_EDITOR_COMPACT_LABEL: &str = " ↩ ";
 const TITLE_BAR_NAVIGATION_WIDTH: usize = 6;
 pub(crate) const MENU_OVERFLOW_LABEL: &str = " … ";
 
@@ -379,6 +383,7 @@ fn agent_chat_button_label(area_width: u16) -> Option<&'static str> {
         UnicodeWidthStr::width(TITLE_BAR_LOGO)
             + TITLE_BAR_CLOSE_BTN_WIDTH
             + UnicodeWidthStr::width(MENU_OVERFLOW_LABEL)
+            + review_reserved_width(area_width)
             + 1,
     );
     [TITLE_BAR_CHAT_LABEL, TITLE_BAR_CHAT_COMPACT_LABEL]
@@ -390,11 +395,38 @@ fn agent_chat_reserved_width(area_width: u16) -> usize {
     agent_chat_button_label(area_width).map_or(0, |label| UnicodeWidthStr::width(label) + 1)
 }
 
+fn review_button_label(area_width: u16, active: bool) -> Option<&'static str> {
+    match (area_width, active) {
+        (56.., true) => Some(TITLE_BAR_EDITOR_LABEL),
+        (56.., false) => Some(TITLE_BAR_REVIEW_LABEL),
+        (17.., true) => Some(TITLE_BAR_EDITOR_COMPACT_LABEL),
+        (17.., false) => Some(TITLE_BAR_REVIEW_COMPACT_LABEL),
+        _ => None,
+    }
+}
+
+fn review_reserved_width(area_width: u16) -> usize {
+    review_button_label(area_width, false).map_or(0, |label| label.width() + 1)
+}
+
+pub(crate) fn review_button_area(area: Rect) -> Option<Rect> {
+    if area.height == 0 {
+        return None;
+    }
+    let reserved = review_reserved_width(area.width);
+    (reserved > 0).then(|| {
+        let right = area.right()
+            - (TITLE_BAR_CLOSE_BTN_WIDTH + agent_chat_reserved_width(area.width)) as u16;
+        Rect::new(right - reserved as u16, area.y, reserved as u16 - 1, 1)
+    })
+}
+
 fn navigation_reserved_width(area_width: u16) -> usize {
     let minimum = UnicodeWidthStr::width(TITLE_BAR_LOGO)
         + TITLE_BAR_CLOSE_BTN_WIDTH
         + UnicodeWidthStr::width(TITLE_BAR_CHAT_LABEL)
         + 1
+        + review_reserved_width(area_width)
         + UnicodeWidthStr::width(MENU_OVERFLOW_LABEL)
         + TITLE_BAR_NAVIGATION_WIDTH;
     if area_width as usize >= minimum {
@@ -422,6 +454,7 @@ pub(crate) fn visible_menu_label_count(area_width: u16) -> usize {
     let fixed = UnicodeWidthStr::width(TITLE_BAR_LOGO)
         + TITLE_BAR_CLOSE_BTN_WIDTH
         + agent_chat_reserved_width(area_width)
+        + review_reserved_width(area_width)
         + navigation_reserved_width(area_width)
         + if area_width >= 48 { 12 } else { 0 };
     let all_width = labels
@@ -453,6 +486,7 @@ pub(crate) fn menu_overflow_visible(area_width: u16) -> bool {
     let fixed = UnicodeWidthStr::width(TITLE_BAR_LOGO)
         + TITLE_BAR_CLOSE_BTN_WIDTH
         + agent_chat_reserved_width(area_width)
+        + review_reserved_width(area_width)
         + navigation_reserved_width(area_width)
         + if area_width >= 48 { 12 } else { 0 };
     visible_menu_label_count(area_width) < App::menu_labels().len()
@@ -513,8 +547,11 @@ fn title_bar_center_layout(app: &App, area: Rect) -> TitleBarCenterLayout {
             .sum::<usize>()
         + usize::from(menu_overflow_visible(area.width))
             * UnicodeWidthStr::width(MENU_OVERFLOW_LABEL);
-    let remaining = (area.width as usize)
-        .saturating_sub(used + TITLE_BAR_CLOSE_BTN_WIDTH + agent_chat_reserved_width(area.width));
+    let remaining = (area.width as usize).saturating_sub(
+        used + TITLE_BAR_CLOSE_BTN_WIDTH
+            + agent_chat_reserved_width(area.width)
+            + review_reserved_width(area.width),
+    );
     let center = Rect::new(
         area.x.saturating_add(used as u16),
         area.y,
@@ -582,6 +619,15 @@ pub(crate) fn draw_navigation_tooltip(f: &mut Frame, app: &App) {
         } else {
             (area, "Previous Change", "prev_diff_hunk")
         }
+    } else if let Some(area) = app.menu_bar_area.and_then(review_button_area)
+        && area.contains((app.mouse_col, app.mouse_row).into())
+    {
+        let label = if app.in_review_mode() {
+            "Return to Editor"
+        } else {
+            "Review Mode"
+        };
+        (area, label, "toggle_review_mode")
     } else {
         let Some((area, forward)) = navigation_button_at(app, app.mouse_col, app.mouse_row) else {
             return;
@@ -2007,6 +2053,10 @@ pub(crate) fn draw_editor_section_with_pending_diff(
                 }
             }
         }
+    } else if app.in_review_mode() && app.tabs.is_empty() && app.has_open_folder() {
+        app.editor_area = Some(layout[2]);
+        app.code_area = None;
+        crate::ui_review_mode::draw_empty_inspector(f, app, layout[2]);
     } else if app.diff_mode == crate::app::DiffMode::SideBySide
         && app.should_render_diff_for_active_editor()
     {
@@ -2218,12 +2268,29 @@ pub(crate) fn draw_menu_bar(f: &mut Frame, app: &App, area: Rect) {
         crate::helpers::spaces(center.area.right().saturating_sub(content_end) as usize),
         Style::default().bg(bg),
     ));
+    if let Some(button) = review_button_area(area) {
+        let active = app.in_review_mode();
+        let hovered = button.contains((app.mouse_col, app.mouse_row).into());
+        let mut style =
+            crate::ui_widgets::action_button_style(&app.colors, bg, active, hovered, true)
+                .add_modifier(Modifier::BOLD);
+        if hovered {
+            style = style.add_modifier(Modifier::UNDERLINED);
+        }
+        spans.push(Span::styled(
+            review_button_label(area.width, active).unwrap_or_default(),
+            style,
+        ));
+        spans.push(Span::styled(" ", Style::default().bg(bg)));
+    }
     if let Some(button) = agent_chat_button_area(area) {
         let hovered = button.contains((app.mouse_col, app.mouse_row).into());
         let mut style = crate::ui_widgets::action_button_style(
             &app.colors,
             bg,
-            app.chat.visible && app.chat.layout.dock_visible,
+            app.chat.visible
+                && app.chat.layout.dock_visible
+                && (!app.in_review_mode() || app.active_pane == crate::app::ActivePane::Chat),
             hovered,
             true,
         )

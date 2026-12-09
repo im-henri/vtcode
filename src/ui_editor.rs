@@ -1920,7 +1920,7 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
         );
     let effective_word_wrap = editor.word_wrap && rich_features_enabled;
     let configured_minimap_width = app.minimap_render_width();
-    let minimap_est: u16 = if app.show_minimap && area.width > 80 {
+    let minimap_est: u16 = if app.show_minimap && !app.in_review_mode() && area.width > 80 {
         configured_minimap_width + 1
     } else {
         0
@@ -1949,11 +1949,12 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
     let h_scrollbar_area = v_layout[1];
 
     // Split: gutter | code | minimap_separator | minimap | scrollbar
-    let minimap_width: u16 = if app.show_minimap && editor_row_area.width > 80 {
-        configured_minimap_width
-    } else {
-        0
-    };
+    let minimap_width: u16 =
+        if app.show_minimap && !app.in_review_mode() && editor_row_area.width > 80 {
+            configured_minimap_width
+        } else {
+            0
+        };
     let minimap_sep_width: u16 = u16::from(minimap_width > 0);
     let editor_layout = editor_columns(
         editor_row_area,

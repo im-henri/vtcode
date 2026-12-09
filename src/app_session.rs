@@ -159,7 +159,7 @@ impl App {
             )
         } else {
             (
-                self.show_explorer,
+                self.editor_sidebar().1,
                 self.show_minimap,
                 self.show_panel,
                 self.show_tab_bar,
@@ -569,7 +569,7 @@ impl App {
             }
         }
         if let Some(v) = s.show_explorer {
-            self.show_explorer = v;
+            self.set_editor_sidebar_visible(v);
         }
         if let Some(v) = s.sidebar_auto_hide {
             self.set_sidebar_auto_hide(v);
@@ -1748,7 +1748,7 @@ impl App {
                 .unwrap_or((true, true, false, true, true, true))
         } else {
             (
-                self.show_explorer,
+                self.editor_sidebar().1,
                 self.show_minimap,
                 self.show_panel,
                 self.show_tab_bar,
@@ -1789,7 +1789,7 @@ impl App {
                 });
         // Serialize theme name
         let theme_str = self.committed_theme_key().to_string();
-        let sidebar_str = match self.sidebar_view {
+        let sidebar_str = match self.editor_sidebar().0 {
             SidebarView::Explorer => "explorer",
             SidebarView::Search => "search",
             SidebarView::SourceControl => "source-control",
@@ -1913,6 +1913,7 @@ impl App {
 
     /// Restore session state
     pub(crate) fn restore_session(&mut self, session: &crate::session::Session) {
+        self.exit_review_mode();
         self.restore_search_histories(session);
         if let Some(remote) = &self.remote_workspace {
             remote.set_recovery(session.remote_checkpoints.clone());

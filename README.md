@@ -42,6 +42,8 @@ Quick Open, symbol search, find/replace across files with history, back/forward 
 ### Git
 Stage, commit, branch, stash, pull and push. Smart side-by-side diffs that track moved code, blame, a commit graph, nested repositories, rebase and cherry-pick.
 
+**Review mode** puts live changes, files, and commit history beside the diff. Click **Review** next to **Agent Chat** to switch in, and **Editor** to return.
+
 ### Language intelligence
 Any LSP server: completion, hover, diagnostics, go to definition, references, rename, code actions, inlay hints and call hierarchies. Format per language with LSP or an external tool.
 

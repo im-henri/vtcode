@@ -8,6 +8,16 @@ Built-in Git support: staging, commits, branches, diffs, blame, history, rebases
 
 **Commit** and **Amend Commit** run the repository’s commit hooks on the workspace host, including over SSH. Hooks can stage files, edit the message, or reject the commit. If a hook rejects it, VTCode shows the hook’s error and keeps your draft open for another attempt. VTCode honors `core.hooksPath` and runs `post-commit` after success. An amend also passes the old and new commit IDs to `post-rewrite`.
 
+## Review mode
+
+Click **Review** next to **Agent Chat**, or press `Ctrl+Shift+R`, to give changes and diffs more space. Click **Editor** to return to your editing layout.
+
+- **Changes** shows staged, unstaged, and untracked files according to your Source Control settings. Select a file to open its diff. VTCode refreshes the list and the open comparison when an external tool writes files. Double-click a diff tab to keep it open.
+- **Files** opens the normal file tree, including files with no Git changes. File tabs still support editing.
+- **History** opens the repository's commit graph. Select a commit to inspect its changed files and compare their historical revisions.
+
+Press `Tab` or `Shift+Tab` while the sidebar has focus to switch sections.
+
 ## Repositories
 
 **Repositories:** nested Git projects appear separately in Source Control, with independent changes and commit messages. Repositories above the opened folder require **Open Repository** before their changes are included. Click a repository header to select or collapse it, use **×** to close it, and **Actions → Open Repository…** to reopen a project. Repository visibility is remembered per workspace.

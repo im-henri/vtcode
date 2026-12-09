@@ -38,12 +38,17 @@ pub(crate) fn handle_key(
     code: crossterm::event::KeyCode,
     modifiers: crossterm::event::KeyModifiers,
 ) {
+    use crate::app_review_mode::ReviewView;
     use crossterm::event::{KeyCode, KeyModifiers};
+    let review = app.reviewing_source_control();
+    if review {
+        app.sc_graph_focused = app.review_view() == Some(ReviewView::History);
+    }
     if !app.has_open_folder() {
         crate::ui_empty_folder::key(app, code, modifiers);
         return;
     }
-    if crate::ui_git_operation::handle_key(app, code, modifiers) {
+    if !review && crate::ui_git_operation::handle_key(app, code, modifiers) {
         return;
     }
     if !app.source_control_enabled {
@@ -65,7 +70,7 @@ pub(crate) fn handle_key(
                 app.open_parent_repository();
             } else if !app.repositories.closed.is_empty() {
                 app.reopen_source_control_repositories();
-            } else {
+            } else if !review {
                 app.git_initialize_repository();
             }
         }
@@ -138,13 +143,13 @@ pub(crate) fn handle_key(
         {
             app.select_all_source_control_files();
         }
-        KeyCode::Delete if !app.sc_graph_focused => {
+        KeyCode::Delete if !review && !app.sc_graph_focused => {
             app.request_source_control_discard(app.selected_source_control_changes(), false);
         }
         KeyCode::Esc if !app.sc_graph_focused => {
             app.select_source_control_file(app.source_control_selected, false, false);
         }
-        KeyCode::Tab | KeyCode::BackTab => {
+        KeyCode::Tab | KeyCode::BackTab if !review => {
             let reverse = code == KeyCode::BackTab || modifiers.contains(KeyModifiers::SHIFT);
             if app.sc_graph_focused == reverse {
                 app.sc_graph_focused = !reverse;
@@ -158,7 +163,7 @@ pub(crate) fn handle_key(
                 }
             }
         }
-        KeyCode::Char('m') => {
+        KeyCode::Char('m') if !review => {
             if app.current_git_operation().is_some() {
                 app.git_operation_ui.focus = Some(0);
                 app.sc_graph_focused = false;
@@ -189,7 +194,7 @@ pub(crate) fn handle_key(
                 code == KeyCode::Right,
             );
         }
-        KeyCode::Char(' ') if !app.sc_graph_focused => {
+        KeyCode::Char(' ') if !review && !app.sc_graph_focused => {
             if modifiers.contains(KeyModifiers::CONTROL) {
                 app.select_source_control_file(app.source_control_selected, true, false);
             } else if let Some(file) = app
@@ -212,11 +217,10 @@ pub(crate) fn handle_key(
             let old_selection = app.source_control_selected;
             let panels =
                 Panels::visible(app).unwrap_or_else(|| Panels::new(app, Rect::new(0, 0, 1, 24)));
-            let (changes_height, graph_height) = (panels.changes.height, panels.graph.height);
             let visible = if app.sc_graph_focused {
-                graph_height.saturating_sub(1).max(1) as usize
+                panels.graph.height.saturating_sub(1).max(1) as usize
             } else {
-                source_control_file_list_visible_rows(changes_height).max(1)
+                usize::from(changes_list_area(app, panels.changes).height).max(1)
             };
             let layout = app.source_control_layout();
             let (selected, count) = if app.sc_graph_focused {
@@ -246,7 +250,9 @@ pub(crate) fn handle_key(
                 if selected >= app.git_log_scroll + visible {
                     app.git_log_scroll = selected + 1 - visible;
                 }
-                app.sc_graph_collapsed = false;
+                if !review {
+                    app.sc_graph_collapsed = false;
+                }
                 app.prefetch_git_history(visible);
             } else if let Some(selected) = layout.file_at(selected) {
                 let group = Group::of(&app.source_control_view_files()[selected]);
@@ -273,8 +279,23 @@ pub(crate) fn handle_key(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn source_control_file_list_visible_rows(changes_height: u16) -> usize {
     changes_height.saturating_sub(SC_CHANGES_FIXED_ROWS) as usize
+}
+
+fn changes_list_area(app: &App, area: Rect) -> Rect {
+    let top = if app.reviewing_source_control() {
+        0
+    } else {
+        SC_CHANGES_FIXED_ROWS
+    };
+    let top = top.min(area.height);
+    Rect::new(area.x, area.y + top, area.width, area.height - top)
+}
+
+fn graph_is_expanded(app: &App) -> bool {
+    app.reviewing_source_control() || !app.sc_graph_collapsed
 }
 
 /// Return the largest rendered-row offset that still fills the visible list.
@@ -400,22 +421,7 @@ fn draw_sc_actions(f: &mut Frame, app: &mut App, area: Rect) {
     if !app.source_control_enabled {
         return;
     }
-    if refresh_width > 0 {
-        let refresh = Rect::new(area.right() - refresh_width, area.y, refresh_width, 1);
-        f.render_widget(
-            Paragraph::new(if refresh_width >= 3 { " ↻ " } else { "↻" }).style(
-                app.colors.ui.toolbar_layer_style(
-                    app.colors.ui.sidebar_foreground,
-                    app.colors.bg_sidebar,
-                    refresh.contains((app.mouse_col, app.mouse_row).into()),
-                    false,
-                    false,
-                ),
-            ),
-            refresh,
-        );
-        app.source_control_refresh_area = Some(refresh);
-    }
+    draw_refresh_button(f, app, area, refresh_width);
     if closed == 0 {
         return;
     }
@@ -448,6 +454,50 @@ fn draw_sc_actions(f: &mut Frame, app: &mut App, area: Rect) {
         reopen,
     );
     app.repositories.reopen_button = Some(reopen);
+}
+
+fn draw_refresh_button(f: &mut Frame, app: &mut App, area: Rect, width: u16) {
+    if width == 0 || area.is_empty() {
+        return;
+    }
+    let refresh = Rect::new(area.right() - width, area.y, width, 1);
+    f.render_widget(
+        Paragraph::new(if width >= 3 { " ↻ " } else { "↻" }).style(
+            app.colors.ui.toolbar_layer_style(
+                app.colors.ui.sidebar_foreground,
+                app.colors.bg_sidebar,
+                refresh.contains((app.mouse_col, app.mouse_row).into()),
+                false,
+                false,
+            ),
+        ),
+        refresh,
+    );
+    app.source_control_refresh_area = Some(refresh);
+}
+
+fn draw_review_git_header(f: &mut Frame, app: &mut App, area: Rect) {
+    let refresh = if app.source_control_enabled && area.width >= 4 {
+        3
+    } else {
+        0
+    };
+    let label = if app.cached_git_branch.is_empty() {
+        " Git".into()
+    } else {
+        format!(" ⎇ {}", app.cached_git_branch)
+    };
+    let label_area = Rect::new(area.x, area.y, area.width - refresh, area.height.min(1));
+    f.render_widget(
+        Paragraph::new(label).style(
+            Style::default()
+                .fg(app.colors.ui.sidebar_text_color(app.colors.bg_sidebar))
+                .bg(app.colors.bg_sidebar)
+                .add_modifier(Modifier::BOLD),
+        ),
+        label_area,
+    );
+    draw_refresh_button(f, app, area, refresh);
 }
 
 pub(crate) fn source_control_split_heights(
@@ -483,6 +533,14 @@ pub(crate) struct Panels {
 
 impl Panels {
     fn new(app: &App, area: Rect) -> Self {
+        if app.reviewing_source_control() {
+            let history = app.review_view() == Some(crate::app_review_mode::ReviewView::History);
+            return Self {
+                changes: if history { Rect::ZERO } else { area },
+                graph: if history { area } else { Rect::ZERO },
+                side_by_side: false,
+            };
+        }
         if app.source_control_tab_area.is_some() && area.width >= 96 && !app.sc_graph_collapsed {
             let changes_width = (u32::from(area.width) * 2 / 5) as u16;
             return Self {
@@ -516,6 +574,10 @@ pub(crate) fn draw_tab(f: &mut Frame, app: &mut App, area: Rect) {
     app.minimap_area = None;
     app.scrollbar_area = None;
     app.h_scrollbar_area = None;
+    if app.reviewing_source_control() {
+        crate::ui_review_mode::draw_empty_inspector(f, app, area);
+        return;
+    }
     app.source_control_tab_area = app
         .tabs
         .get(app.active_tab)
@@ -574,7 +636,11 @@ fn draw(f: &mut Frame, app: &mut App, content_area: Rect) {
     if is_tab
         || app.source_control_repository_state != crate::app::SourceControlRepositoryState::NoFolder
     {
-        draw_sc_actions(f, app, content_area);
+        if app.reviewing_source_control() {
+            draw_review_git_header(f, app, content_area);
+        } else {
+            draw_sc_actions(f, app, content_area);
+        }
     }
     match app.source_control_repository_state {
         crate::app::SourceControlRepositoryState::NoFolder => {
@@ -627,7 +693,9 @@ fn draw(f: &mut Frame, app: &mut App, content_area: Rect) {
         return;
     }
     let panels = Panels::new(app, content_area);
-    draw_sc_changes_panel(f, app, panels.changes);
+    if !panels.changes.is_empty() {
+        draw_sc_changes_panel(f, app, panels.changes);
+    }
     if !panels.graph.is_empty() {
         draw_sc_graph_panel(f, app, panels.graph);
     }
@@ -648,6 +716,10 @@ fn draw(f: &mut Frame, app: &mut App, content_area: Rect) {
 
 fn draw_repository_headers(f: &mut Frame, app: &mut App, area: Rect) -> Rect {
     if !app.repositories.discovered && app.repositories.entries.is_empty() {
+        if app.reviewing_source_control() {
+            let top = area.height.min(1);
+            return Rect::new(area.x, area.y + top, area.width, area.height - top);
+        }
         return area;
     }
     let bg = app.colors.bg_sidebar;
@@ -1094,7 +1166,9 @@ fn draw_sc_repository_state(f: &mut Frame, app: &mut App, area: Rect, missing: b
         );
     }
 
-    let button_area = sc_initialize_button_area(area);
+    let button_area = (!app.reviewing_source_control())
+        .then(|| sc_initialize_button_area(area))
+        .flatten();
     if let Some(button) = button_area {
         if button.y > area.y.saturating_add(4) {
             f.render_widget(
@@ -1281,18 +1355,7 @@ fn sc_section_header(
     line
 }
 
-fn draw_sc_changes_panel(f: &mut Frame, app: &mut App, area: Rect) {
-    let bg = app.colors.bg_sidebar;
-    app.source_control_stage_all_area = None;
-    app.source_control_unstage_all_area = None;
-    app.source_control_discard_all_area = None;
-    app.source_control_untracked_stage_area = None;
-    app.source_control_untracked_discard_area = None;
-    app.source_control_file_actions.clear();
-    if area.height < 2 {
-        return;
-    }
-
+fn draw_sc_commit_controls(f: &mut Frame, app: &mut App, area: Rect) {
     // ── Commit message input box (3 rows with border) ──────────────────────
     let input_h = 4u16;
     let input_area = Rect::new(
@@ -1359,20 +1422,23 @@ fn draw_sc_changes_panel(f: &mut Frame, app: &mut App, area: Rect) {
             app.source_control_amend_area = Some(button);
         }
     }
+}
 
-    let list_start_y = after_input_y + 1;
-    if list_start_y >= area.y + area.height {
+fn draw_sc_changes_panel(f: &mut Frame, app: &mut App, area: Rect) {
+    let review = app.reviewing_source_control();
+    if !review && area.height >= 2 {
+        draw_sc_commit_controls(f, app, area);
+    }
+    let list_area = changes_list_area(app, area);
+    if list_area.is_empty() {
         return;
     }
-    let list_h = source_control_file_list_visible_rows(area.height) as u16;
-    if list_h == 0 {
-        return;
-    }
-    let list_area = Rect::new(area.x, list_start_y, area.width, list_h);
+    let bg = app.colors.bg_sidebar;
+    let list_start_y = list_area.y;
 
     // ── File sections ──────────────────────────────────────────────────────
     let layout = app.source_control_layout();
-    let visible = list_h as usize;
+    let visible = usize::from(list_area.height);
     let total_rows = layout.row_count();
     let max_scroll = layout.max_scroll(visible);
     app.source_control_scroll = app.source_control_scroll.min(max_scroll);
@@ -1396,7 +1462,7 @@ fn draw_sc_changes_panel(f: &mut Frame, app: &mut App, area: Rect) {
         let i = match row {
             crate::source_control_rows::Row::Section(group) => {
                 let count = status_layout.count(group);
-                if count > 0 {
+                if count > 0 && !review {
                     section_actions.push((group, len_as_u16(lines.len())));
                 }
                 lines.push(sc_section_header(
@@ -1494,12 +1560,16 @@ fn draw_sc_changes_panel(f: &mut Frame, app: &mut App, area: Rect) {
         let status_badge = std::mem::take(&mut fmt_buf);
         fmt_buf = String::with_capacity(64);
         let status_width = UnicodeWidthStr::width(status_badge.as_str());
-        let action_width = FileActionRow::width(
-            file.staged,
-            content_area
-                .width
-                .saturating_sub((fixed_prefix_width + status_width + 4) as u16),
-        );
+        let action_width = if review {
+            0
+        } else {
+            FileActionRow::width(
+                file.staged,
+                content_area
+                    .width
+                    .saturating_sub((fixed_prefix_width + status_width + 4) as u16),
+            )
+        };
         let actions = Rect::new(
             row_area
                 .right()
@@ -1833,7 +1903,7 @@ pub(crate) fn draw_file_tooltip(f: &mut Frame, app: &App) {
 
 fn graph_error_row(app: &App) -> Option<Rect> {
     if app.source_control_repository_state != crate::app::SourceControlRepositoryState::Available
-        || app.sc_graph_collapsed
+        || !graph_is_expanded(app)
         || app.repositories.discovered && !app.repositories.expanded
     {
         return None;
@@ -1863,8 +1933,18 @@ fn draw_sc_graph_panel(f: &mut Frame, app: &mut App, area: Rect) {
 
     // ── Graph header ──────────────────────────────────────────────────────
     let header_area = Rect::new(area.x, area.y, area.width, 1);
-    let collapsed = app.sc_graph_collapsed;
-    let mut header = sc_section_header(app, "Graph", collapsed, None, area.width);
+    let collapsed = !graph_is_expanded(app);
+    let mut header = if app.reviewing_source_control() {
+        Line::styled(
+            " Commit Graph",
+            Style::default()
+                .fg(app.colors.ui.fg_section)
+                .bg(app.colors.ui.bg_section)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        sc_section_header(app, "Graph", collapsed, None, area.width)
+    };
     if app.sc_graph_focused && paint_focused(app) {
         for span in &mut header.spans {
             span.style = span.style.add_modifier(Modifier::UNDERLINED);
