@@ -130,6 +130,40 @@ fn highlighting_words_across_tabs_is_opt_in_scoped_and_persisted() {
 }
 
 #[test]
+fn compact_tab_names_are_opt_in_and_respect_settings_scopes() {
+    let (_dir, mut app) = fixture();
+    let id = "compact_tab_names";
+    assert!(!app.compact_tab_names);
+    assert_eq!(App::settings_section_for_id(id), Some("Editor Management"));
+    assert!(app.settings_items().iter().any(|(label, value, key)| {
+        label == "Compact Tab Names" && value == "Off" && key == id
+    }));
+    app.settings_scope = SettingsScope::Global;
+    app.toggle_setting(id);
+    assert!(app.compact_tab_names);
+    let global = saved(&app, SettingsScope::Global);
+    assert_eq!(global.compact_tab_names, Some(true));
+
+    app.settings_scope = SettingsScope::Workspace;
+    app.toggle_setting(id);
+    assert!(!app.compact_tab_names);
+    assert_eq!(
+        saved(&app, SettingsScope::Workspace).compact_tab_names,
+        Some(false)
+    );
+    assert!(app.reset_setting_in_selected_scope(id));
+    assert!(app.compact_tab_names);
+
+    let mut restarted = App::test_new();
+    restarted.settings_global = global;
+    restarted.apply_effective_settings();
+    assert!(restarted.compact_tab_names);
+    restarted.settings_global = Settings::default();
+    restarted.apply_session_settings();
+    assert!(!restarted.compact_tab_names);
+}
+
+#[test]
 fn minimap_width_updates_the_effective_settings_layer_and_survives_reload() {
     for workspace_override in [false, true] {
         let (_dir, mut app) = fixture();

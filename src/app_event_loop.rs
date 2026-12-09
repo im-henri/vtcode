@@ -111,7 +111,7 @@ const FOREGROUND_IDLE_QUIET_PERIOD: Duration = Duration::from_secs(5);
 const WORD_OCCURRENCE_QUIET_PERIOD: Duration = Duration::from_millis(150);
 const CHORD_TIMEOUT: Duration = Duration::from_secs(2);
 const SCREENCAST_LIFETIME: Duration = Duration::from_secs(3);
-const TAB_TOOLTIP_DELAY: Duration = Duration::from_millis(500);
+pub(crate) const TAB_TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 const SAVING_FLASH_LIFETIME: Duration = Duration::from_millis(1_500);
 
 fn open_disk_sources(

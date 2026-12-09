@@ -249,6 +249,7 @@ impl App {
             | "breadcrumbs"
             | "status_bar"
             | "tab_bar"
+            | "compact_tab_names"
             | "preview_tabs"
             | "mouse_back_forward"
             | "menu_bar"
@@ -341,6 +342,7 @@ impl App {
             "breadcrumbs" => "showBreadcrumbs",
             "status_bar" => "showStatusBar",
             "tab_bar" => "showTabBar",
+            "compact_tab_names" => "compactTabNames",
             "preview_tabs" => "enablePreviewTabs",
             "mouse_back_forward" => "workbench.editor.mouseBackForwardToNavigate",
             "menu_bar" => "showMenuBar",
@@ -778,6 +780,9 @@ impl App {
             "breadcrumbs" => "Show breadcrumbs navigation above the editor.",
             "status_bar" => "Show or hide the status bar at the bottom.",
             "tab_bar" => "Show or hide the tab bar at the top of the editor.",
+            "compact_tab_names" => {
+                "Shorten tab labels and keep similar names distinct. Hover over a tab to see its full name. Off by default."
+            }
             "preview_tabs" => {
                 "Browse files in Explorer and workspace search using a reusable italic preview tab. Click an Explorer file again, double-click its tab, or edit it to keep it open."
             }
@@ -1285,6 +1290,11 @@ impl App {
                 "Show Tab Bar".into(),
                 on_off(self.show_tab_bar),
                 "tab_bar".into(),
+            ),
+            (
+                "Compact Tab Names".into(),
+                on_off(self.compact_tab_names),
+                "compact_tab_names".into(),
             ),
             (
                 "Preview Tabs".into(),

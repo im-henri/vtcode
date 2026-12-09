@@ -18,23 +18,7 @@ fn docked_terminal_at(app: &App, col: u16, row: u16) -> Option<usize> {
 /// Wheel input belongs to the strip under the pointer, including unfocused
 /// panes. Manual movement must survive the active-tab reveal on the next frame.
 fn scroll_tabs_at(app: &mut App, col: u16, row: u16, down: bool, switch: bool) -> bool {
-    let point = (col, row).into();
-    let mut target = app
-        .tab_bar_area
-        .filter(|area| area.contains(point))
-        .map(|area| (app.active_group, area));
-    if target.is_none() && app.split_active() {
-        target = app.groups.iter().enumerate().find_map(|(index, group)| {
-            if index == app.active_group || group.desk != app.desks.active {
-                return None;
-            }
-            group
-                .tab_bar_area
-                .filter(|area| area.contains(point))
-                .map(|area| (index, area))
-        });
-    }
-    let Some((index, area)) = target else {
+    let Some((index, area)) = crate::ui_chrome_tabs::tab_bar_at(app, (col, row).into()) else {
         return false;
     };
     if !switch {

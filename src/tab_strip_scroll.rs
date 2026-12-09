@@ -1,7 +1,5 @@
 //! Horizontal cell scrolling shared by active-tab reveal and manual panning.
-use super::{
-    App, CloseButton, Rect, TabBarHits, TabNameDuplicates, tab_label_name, tab_label_width,
-};
+use super::{App, CloseButton, Rect, TabBarHits, TabLabels, tab_label_width};
 use crate::app::Tab;
 use unicode_width::UnicodeWidthStr;
 
@@ -12,7 +10,10 @@ pub(crate) struct StripScroll {
     pub(crate) manual: bool,
 }
 
-fn group_state(app: &App, group: usize) -> Option<(&[Tab], usize, usize, Option<StripScroll>)> {
+pub(super) fn group_state(
+    app: &App,
+    group: usize,
+) -> Option<(&[Tab], usize, usize, Option<StripScroll>)> {
     if group == app.active_group && app.groups.get(group).is_none_or(|g| g.tabs.is_empty()) {
         Some((
             &app.tabs,
@@ -61,7 +62,7 @@ struct Strip {
 }
 
 impl Strip {
-    fn new(app: &App, area: Rect, group: usize, names: Option<&TabNameDuplicates>) -> Self {
+    fn new(app: &App, area: Rect, group: usize, names: Option<&TabLabels>) -> Self {
         let mut strip = Self {
             items: Vec::new(),
             width: 0,
@@ -71,11 +72,11 @@ impl Strip {
             return strip;
         };
         let owned_names;
-        let names = if names.is_some() {
+        let names = if let Some(names) = names {
             names
         } else {
-            owned_names = TabNameDuplicates::for_scroll(app, tabs, active);
-            owned_names.as_ref()
+            owned_names = TabLabels::new(app, area, group, true);
+            &owned_names
         };
         let mut counts = rustc_hash::FxHashMap::<u64, usize>::default();
         if !app.desks.membership.is_empty() {
@@ -102,7 +103,7 @@ impl Strip {
             if named.is_some_and(|g| g.collapsed) && index != active && !tab.pinned {
                 continue;
             }
-            let name = tab_label_name(app, area, group, index, tab, names);
+            let name = names.label(app, area, group, index, tab);
             let width = tab_label_width(app, tab, &name);
             strip.push(Kind::Tab(index), width, CloseButton::for_tab(tab, width));
         }
@@ -278,12 +279,25 @@ pub(crate) fn scroll_by(app: &mut App, area: Rect, group: usize, columns: isize)
     }
 }
 
+pub(crate) fn max_tab_offset(app: &App, area: Rect, group: usize) -> usize {
+    let strip = Strip::new(app, area, group, None);
+    let columns = strip.max_scroll(area);
+    strip
+        .items
+        .iter()
+        .find_map(|item| match item.kind {
+            Kind::Tab(index) if item.start + item.width > columns => Some(index),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
 pub(super) fn hits(
     app: &App,
     area: Rect,
     group: usize,
     scroll: StripScroll,
-    names: Option<&TabNameDuplicates>,
+    names: Option<&TabLabels>,
 ) -> TabBarHits {
     let strip = Strip::new(app, area, group, names);
     let available = strip.available(area);

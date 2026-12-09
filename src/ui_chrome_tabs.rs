@@ -15,11 +15,18 @@ mod tab_path_labels;
 pub(crate) use tab_path_labels::NameCache;
 use tab_path_labels::TabNameDuplicates;
 
+#[path = "compact_tab_names.rs"]
+mod compact_tab_names;
+
+#[cfg(test)]
+#[path = "compact_tab_names_tests.rs"]
+mod compact_tab_names_tests;
+
 #[path = "tab_strip_scroll.rs"]
 mod strip_scroll;
 pub(crate) use strip_scroll::{
-    StripScroll, position as strip_scroll_position, reveal as reveal_strip_tab,
-    scroll_by as scroll_strip_by,
+    StripScroll, max_tab_offset as max_strip_tab_offset, position as strip_scroll_position,
+    reveal as reveal_strip_tab, scroll_by as scroll_strip_by,
 };
 
 #[path = "tab_reorder_animation.rs"]
@@ -94,7 +101,7 @@ impl TabBarHits {
         app: &App,
         area: Rect,
         group: usize,
-        names: Option<&TabNameDuplicates>,
+        names: Option<&TabLabels>,
     ) -> Self {
         if let Some(scroll) = strip_scroll_position(app, group) {
             return strip_scroll::hits(app, area, group, scroll, names);
@@ -148,11 +155,11 @@ impl TabBarHits {
             }
         }
         let owned_names;
-        let duplicates = if let Some(names) = names {
-            Some(names)
+        let names = if let Some(names) = names {
+            names
         } else {
-            owned_names = TabNameDuplicates::for_tabs(app, tabs, active, scroll, area.width);
-            owned_names.as_ref()
+            owned_names = TabLabels::new(app, area, group, false);
+            &owned_names
         };
         for (index, tab) in tabs.iter().enumerate().skip(scroll) {
             if used >= usize::from(area.width) {
@@ -179,7 +186,7 @@ impl TabBarHits {
             if named.is_some_and(|g| g.collapsed) && index != active && !tab.pinned {
                 continue;
             }
-            let name = tab_label_name(app, area, group, index, tab, duplicates);
+            let name = names.label(app, area, group, index, tab);
             let width = tab_label_width(app, tab, &name);
             if used + width > usize::from(area.width) && !hits.tabs.is_empty() {
                 hits.right = cells(used, TAB_SCROLL_INDICATOR_WIDTH);
@@ -240,6 +247,211 @@ impl TabBarHits {
     pub(crate) fn contains(rect: Rect, column: u16) -> bool {
         !rect.is_empty() && column >= rect.x && column < rect.right()
     }
+}
+
+enum TabLabels {
+    Normal(Option<TabNameDuplicates>),
+    Compact(Vec<String>),
+}
+
+impl TabLabels {
+    fn new(app: &App, area: Rect, group: usize, whole_strip: bool) -> Self {
+        if area.is_empty() {
+            return Self::Normal(None);
+        }
+        let Some((tabs, active, scroll, _)) = strip_scroll::group_state(app, group) else {
+            return Self::Normal(None);
+        };
+        if app.compact_tab_names {
+            let duplicates = TabNameDuplicates::for_scroll(app, tabs, active);
+            let titles: Vec<_> = tabs
+                .iter()
+                .enumerate()
+                .map(|(index, tab)| {
+                    let text =
+                        tab_display_name_with_duplicates(app, index, tab, duplicates.as_ref());
+                    let filename = tab.kind == crate::app::TabKind::File
+                        && tab.editor.file_path.is_some()
+                        && text == tab.editor.file_display_name();
+                    compact_tab_names::Title {
+                        id: tab.editor.navigation_id,
+                        text: compact_tab_names::single_line(text),
+                        filename,
+                    }
+                })
+                .collect();
+            Self::Compact(compact_tab_names::shorten(&titles))
+        } else if whole_strip {
+            Self::Normal(TabNameDuplicates::for_scroll(app, tabs, active))
+        } else {
+            Self::Normal(TabNameDuplicates::for_tabs(
+                app, tabs, active, scroll, area.width,
+            ))
+        }
+    }
+
+    fn label<'a>(
+        &'a self,
+        app: &'a App,
+        area: Rect,
+        group: usize,
+        index: usize,
+        tab: &'a crate::app::Tab,
+    ) -> std::borrow::Cow<'a, str> {
+        match self {
+            Self::Normal(duplicates) => {
+                tab_label_name(app, area, group, index, tab, duplicates.as_ref())
+            }
+            Self::Compact(labels) => std::borrow::Cow::Borrowed(&labels[index]),
+        }
+    }
+}
+
+pub(crate) fn tab_bar_at(app: &App, point: ratatui::layout::Position) -> Option<(usize, Rect)> {
+    app.tab_bar_area
+        .filter(|area| area.contains(point))
+        .map(|area| (app.active_group, area))
+        .or_else(|| {
+            if !app.split_active() {
+                return None;
+            }
+            app.groups.iter().enumerate().find_map(|(index, group)| {
+                (index != app.active_group && group.desk == app.desks.active)
+                    .then_some(group.tab_bar_area)
+                    .flatten()
+                    .filter(|area| area.contains(point))
+                    .map(|area| (index, area))
+            })
+        })
+}
+
+fn tooltip_file_path(tab: &crate::app::Tab) -> Option<&std::path::Path> {
+    // The inspector's editor path belongs to the selected historical diff.
+    (tab.kind != crate::app::TabKind::CommitDetails)
+        .then_some(tab.editor.file_path.as_deref())
+        .flatten()
+}
+
+pub(crate) fn track_tab_tooltip(app: &mut App, active_hit: Option<usize>) {
+    let active_target = active_hit
+        .and_then(|index| app.tabs.get(index).map(|tab| (index, tab)))
+        .filter(|(_, tab)| app.compact_tab_names || tooltip_file_path(tab).is_some())
+        .map(|(index, _)| (None, index));
+    let target = active_target.or_else(|| {
+        if !app.compact_tab_names {
+            return None;
+        }
+        let (group, area) = tab_bar_at(app, (app.mouse_col, app.mouse_row).into())?;
+        if group == app.active_group {
+            return None;
+        }
+        TabBarHits::for_group(app, area, group)
+            .tab_at(app.mouse_col)
+            .map(|(index, _, _)| (Some(group), index))
+    });
+    let previous = app
+        .tab_tooltip_tab
+        .map(|index| (app.tab_tooltip_group, index));
+    if target != previous {
+        app.clear_tab_tooltip();
+        if let Some((group, index)) = target {
+            app.tab_tooltip_group = group;
+            app.tab_tooltip_tab = Some(index);
+            app.tab_tooltip_hover_start = Some(std::time::Instant::now());
+        }
+    }
+}
+
+pub(crate) fn draw_tooltip(f: &mut Frame, app: &mut App) {
+    let Some(index) = app.tab_tooltip_tab else {
+        return;
+    };
+    let ready = app
+        .tab_tooltip_hover_start
+        .is_some_and(|start| start.elapsed() >= crate::app_event_loop::TAB_TOOLTIP_DELAY);
+    if app.compact_tab_names {
+        if app.tab_context_active
+            || app.menu_active
+            || app.context_menu_active
+            || crate::ui_modal::active(app).is_some()
+            || crate::ui_quick_picker::active(app).is_some()
+        {
+            app.clear_tab_tooltip();
+        } else if ready {
+            draw_compact_tooltip(f, app, index);
+        }
+        return;
+    }
+    let Some(path) = app.tabs.get(index).and_then(tooltip_file_path) else {
+        app.clear_tab_tooltip();
+        return;
+    };
+    if ready && !app.tab_context_active && !app.menu_active {
+        app.tab_tooltip_shown = true;
+        if let Some(area) = app.tab_bar_area {
+            let hits = TabBarHits::new(app, area);
+            let x = hits
+                .tabs
+                .iter()
+                .find(|(i, _, _)| *i == index)
+                .map_or(area.x, |(_, rect, _)| rect.x);
+            crate::ui_widgets::Tooltip::hover(
+                vec![Line::raw(app.display_path_label(path))],
+                &app.colors,
+            )
+            .max_width(80)
+            .render(f, x, area.bottom());
+        }
+    }
+}
+
+fn draw_compact_tooltip(f: &mut Frame, app: &mut App, index: usize) {
+    let group = app.tab_tooltip_group.unwrap_or(app.active_group);
+    let Some((_, area)) = tab_bar_at(app, (app.mouse_col, app.mouse_row).into())
+        .filter(|(hovered_group, _)| *hovered_group == group)
+    else {
+        app.clear_tab_tooltip();
+        return;
+    };
+    let hits = TabBarHits::for_group(app, area, group);
+    let Some((_, rect, _)) = hits.tab_at(app.mouse_col).filter(|(i, _, _)| *i == index) else {
+        app.clear_tab_tooltip();
+        return;
+    };
+    let Some(tab) =
+        strip_scroll::group_state(app, group).and_then(|(tabs, _, _, _)| tabs.get(index))
+    else {
+        app.clear_tab_tooltip();
+        return;
+    };
+    let title =
+        compact_tab_names::single_line(tab_display_name_with_duplicates(app, index, tab, None));
+    let path = tooltip_file_path(tab).map(|path| app.display_path_label(path));
+    let max_width = f.area().width.min(80);
+    let text_width = max_width.saturating_sub(4).max(1);
+    let mut lines: Vec<_> = crate::editor_blame::wrapped_message_ranges(&title, text_width)
+        .into_iter()
+        .map(|range| Line::styled(&title[range], Style::default().add_modifier(Modifier::BOLD)))
+        .collect();
+    if let Some(path) = &path {
+        lines.extend(
+            crate::editor_blame::wrapped_message_ranges(path, text_width)
+                .into_iter()
+                .map(|range| Line::raw(&path[range])),
+        );
+    }
+    let height = f
+        .area()
+        .bottom()
+        .saturating_sub(area.bottom())
+        .max(area.y.saturating_sub(f.area().y));
+    crate::ui_widgets::Tooltip::hover(lines, &app.colors)
+        .max_width(max_width)
+        .max_height(height)
+        .prefer_below()
+        .avoid(Some(area))
+        .render(f, rect.x, area.y);
+    app.tab_tooltip_shown = true;
 }
 
 pub(crate) fn tab_label_width(app: &App, tab: &crate::app::Tab, display_name: &str) -> usize {
@@ -630,23 +842,12 @@ pub(crate) fn draw_tab_bar_for_group(
             }
         }
     }
-    let (tabs, active, scroll) =
-        if group == app.active_group && app.groups.get(group).is_none_or(|g| g.tabs.is_empty()) {
-            (&app.tabs, app.active_tab, app.tab_scroll_offset)
-        } else {
-            (
-                &app.groups[group].tabs,
-                app.groups[group].active_tab,
-                app.groups[group].tab_scroll_offset,
-            )
-        };
-    let strip_scroll = strip_scroll_position(app, group);
-    let duplicates = if strip_scroll.is_some() {
-        TabNameDuplicates::for_scroll(app, tabs, active)
-    } else {
-        TabNameDuplicates::for_tabs(app, tabs, active, scroll, area.width)
+    let Some((tabs, active, _, _)) = strip_scroll::group_state(app, group) else {
+        return;
     };
-    let hits = TabBarHits::for_group_with_names(app, area, group, duplicates.as_ref());
+    let strip_scroll = strip_scroll_position(app, group);
+    let names = TabLabels::new(app, area, group, strip_scroll.is_some());
+    let hits = TabBarHits::for_group_with_names(app, area, group, Some(&names));
     let bg = app.colors.bg_tabbar;
     f.render_widget(Paragraph::new("").style(Style::default().bg(bg)), area);
     crate::ui_desks::draw_controls(f, app, area, group);
@@ -811,7 +1012,7 @@ pub(crate) fn draw_tab_bar_for_group(
         if disk_unavailable {
             spans.push(Span::styled("~", style));
         }
-        let display_name = tab_label_name(app, area, group, i, tab, duplicates.as_ref());
+        let display_name = names.label(app, area, group, i, tab);
         let text_color = tab.text_color.map(|color| ColoredTabText {
             color,
             start: icon_start + icon.width() + usize::from(disk_unavailable),
@@ -985,7 +1186,8 @@ pub(crate) struct TabAnimationCache {
 }
 
 fn draw_tab_bar_at(f: &mut Frame, app: &App, area: Rect, now: std::time::Instant) {
-    if app.tabs.iter().any(|tab| app.tab_group(tab).is_some())
+    if app.compact_tab_names
+        || app.tabs.iter().any(|tab| app.tab_group(tab).is_some())
         || !app.desks.selected_tabs.is_empty()
         || strip_scroll_position(app, app.active_group).is_some()
     {

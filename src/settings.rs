@@ -199,6 +199,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub status_bar_items: std::collections::BTreeMap<String, bool>,
     pub show_tab_bar: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compact_tab_names: Option<bool>,
     pub enable_preview_tabs: Option<bool>,
     #[serde(
         rename = "workbench.editor.mouseBackForwardToNavigate",
@@ -602,6 +604,7 @@ impl Settings {
                 items
             },
             show_tab_bar: other.show_tab_bar.or(self.show_tab_bar),
+            compact_tab_names: other.compact_tab_names.or(self.compact_tab_names),
             enable_preview_tabs: other.enable_preview_tabs.or(self.enable_preview_tabs),
             mouse_back_forward_to_navigate: other
                 .mouse_back_forward_to_navigate

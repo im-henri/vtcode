@@ -256,6 +256,7 @@ impl App {
 
     pub(crate) fn clear_tab_tooltip(&mut self) {
         self.tab_tooltip_tab = None;
+        self.tab_tooltip_group = None;
         self.tab_tooltip_hover_start = None;
         self.tab_tooltip_shown = false;
     }

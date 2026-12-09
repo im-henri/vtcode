@@ -71,7 +71,9 @@ impl App {
             }),
             2 => Some(match id {
                 "theme" | "line_numbers" | "relative_lines" | "indent_guides" => "Appearance",
-                "preview_tabs" | "mouse_back_forward" | "tab_bar" => "Editor Management",
+                "preview_tabs" | "mouse_back_forward" | "tab_bar" | "compact_tab_names" => {
+                    "Editor Management"
+                }
                 _ => "Layout",
             }),
             3 => Some(match id {

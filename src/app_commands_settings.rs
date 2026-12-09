@@ -407,6 +407,9 @@ impl App {
             "tab_bar" => {
                 self.show_tab_bar = !self.show_tab_bar;
             }
+            "compact_tab_names" => {
+                self.set_compact_tab_names(!self.compact_tab_names);
+            }
             "preview_tabs" => {
                 self.set_preview_tabs_enabled(!self.enable_preview_tabs);
             }

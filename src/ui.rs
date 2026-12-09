@@ -909,39 +909,7 @@ fn draw_overlays(f: &mut Frame, app: &mut App) {
     // Extension overlays (floating panels from extensions)
     ui_dialogs::draw_extension_overlays(f, app);
 
-    // Tab path tooltip (shows full path after hovering ~500ms)
-    if app.tab_tooltip_tab.is_some_and(|index| {
-        app.tabs.get(index).is_none_or(|tab| {
-            tab.kind == crate::app::TabKind::CommitDetails || tab.editor.file_path.is_none()
-        })
-    }) {
-        app.clear_tab_tooltip();
-    }
-    if !app.tab_context_active && !app.menu_active {
-        if let Some(tab_idx) = app.tab_tooltip_tab {
-            if let Some(start) = app.tab_tooltip_hover_start {
-                if start.elapsed().as_millis() >= 500 && tab_idx < app.tabs.len() {
-                    app.tab_tooltip_shown = true;
-                    if let Some(ref path) = app.tabs[tab_idx].editor.file_path {
-                        let path_str = app.display_path_label(path);
-                        if let Some(tab_area) = app.tab_bar_area {
-                            let hits = crate::ui_chrome_tabs::TabBarHits::new(app, tab_area);
-                            let tx = hits
-                                .tabs
-                                .iter()
-                                .find(|(index, _, _)| *index == tab_idx)
-                                .map_or(tab_area.x, |(_, rect, _)| rect.x);
-                            let anchor_y = tab_area.y + tab_area.height;
-                            let line = ratatui::text::Line::raw(path_str);
-                            crate::ui_widgets::Tooltip::hover(vec![line], &app.colors)
-                                .max_width(80)
-                                .render(f, tx, anchor_y);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    crate::ui_chrome_tabs::draw_tooltip(f, app);
 
     // Explorer hover tooltip (file size + modified date). Filesystem metadata
     // and line counting are worker-backed; rendering only consults snapshots.

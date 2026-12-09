@@ -225,6 +225,7 @@ impl App {
             show_status_bar: Some(show_status_bar),
             status_bar_items: self.status_bar_pins.clone(),
             show_tab_bar: Some(show_tab_bar),
+            compact_tab_names: Some(self.compact_tab_names),
             enable_preview_tabs: Some(self.enable_preview_tabs),
             mouse_back_forward_to_navigate: Some(self.mouse_back_forward_to_navigate),
             show_menu_bar: Some(self.show_menu_bar),
@@ -638,6 +639,9 @@ impl App {
         self.status_bar_pins = s.status_bar_items.clone();
         if let Some(v) = s.show_tab_bar {
             self.show_tab_bar = v;
+        }
+        if let Some(v) = s.compact_tab_names {
+            self.set_compact_tab_names(v);
         }
         if let Some(v) = s.enable_preview_tabs {
             self.set_preview_tabs_enabled(v);
@@ -1668,7 +1672,8 @@ impl App {
     /// Apply explicit preferences over a restored layout without replacing its
     /// saved view state with the defaults for a newly opened workspace.
     pub(crate) fn apply_session_settings(&mut self) {
-        let settings = self.settings_global.merge(&self.settings_workspace);
+        let mut settings = self.settings_global.merge(&self.settings_workspace);
+        settings.compact_tab_names = Some(settings.compact_tab_names.unwrap_or_default());
         self.apply_settings(&settings);
         // Restoring a directory's layout is not a preference edit. Keep the
         // runtime baseline in sync so quitting cannot promote those saved

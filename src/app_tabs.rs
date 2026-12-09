@@ -2259,6 +2259,29 @@ impl App {
         }
     }
 
+    pub(crate) fn set_compact_tab_names(&mut self, enabled: bool) {
+        if self.compact_tab_names == enabled {
+            return;
+        }
+        self.compact_tab_names = enabled;
+        self.clear_tab_tooltip();
+        self.tab_animation_cache.get_mut().take();
+        self.tab_strip_scroll = None;
+        self.tab_scroll_manual_anchor = None;
+        self.ensure_active_tab_visible();
+        for index in 0..self.groups.len() {
+            let group = &mut self.groups[index];
+            group.inactive_chrome_cache = None;
+            group.tab_strip_scroll = None;
+            if index != self.active_group
+                && group.desk == self.desks.active
+                && let Some(area) = group.tab_bar_area
+            {
+                crate::ui_chrome_tabs::reveal_strip_tab(self, area, index);
+            }
+        }
+    }
+
     /// Reveal the active tab with the smallest horizontal cell movement.
     pub(crate) fn ensure_active_tab_visible(&mut self) {
         if self.tabs.is_empty() {
@@ -2299,6 +2322,11 @@ impl App {
     /// Compute the maximum meaningful tab scroll offset for the current tab bar.
     /// Returns the highest offset where the last tab is still visible.
     pub(crate) fn max_tab_scroll_offset(&self) -> usize {
+        if self.compact_tab_names
+            && let Some(area) = self.tab_bar_area
+        {
+            return crate::ui_chrome_tabs::max_strip_tab_offset(self, area, self.active_group);
+        }
         let area_width = self.tab_bar_area.map_or(0, |a| {
             usize::from(
                 a.width

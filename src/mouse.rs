@@ -660,6 +660,7 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
             let old_gutter = app.hovered_gutter_line;
             let old_editor = app.hovered_editor_pos;
             let had_chrome_hover = app.hovered_tab.is_some()
+                || app.tab_tooltip_tab.is_some()
                 || app.hovered_tab_close_btn
                 || app.hovered_tab_scroll_left
                 || app.hovered_tab_scroll_right
@@ -769,22 +770,13 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
 
         // UI chrome hover tracking (always active, not just for popups)
         // Tab bar hover
+        let mut tab_hit = None;
         if let Some(tab_area) = app.tab_bar_area {
             if row >= tab_area.y && row < tab_area.y + tab_area.height {
                 let hits = TabBarHits::new(app, tab_area);
                 let hovered = hits.tab_at(col);
                 app.hovered_tab = hovered.map(|(index, _, _)| index);
-                // Commit details uses its editor path for the selected diff,
-                // not the tab itself; it must not expose that path as a tooltip.
-                let tooltip_tab = app.hovered_tab.filter(|&index| {
-                    app.tabs[index].kind != crate::app::TabKind::CommitDetails
-                        && app.tabs[index].editor.file_path.is_some()
-                });
-                if tooltip_tab != app.tab_tooltip_tab {
-                    app.tab_tooltip_tab = tooltip_tab;
-                    app.tab_tooltip_hover_start = tooltip_tab.map(|_| std::time::Instant::now());
-                    app.tab_tooltip_shown = false;
-                }
+                tab_hit = app.hovered_tab;
                 // Detect if hovering over the close button area of a tab
                 app.hovered_tab_close_btn =
                     hovered.is_some_and(|(_, _, close)| TabBarHits::contains(close, col));
@@ -799,9 +791,9 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                 app.hovered_new_tab_button = false;
                 app.hovered_tab_scroll_left = false;
                 app.hovered_tab_scroll_right = false;
-                app.clear_tab_tooltip();
             }
         }
+        crate::ui_chrome_tabs::track_tab_tooltip(app, tab_hit);
         // Activity bar hover
         app.hovered_activity = activity_item_at(app, col, row);
         // Menu bar hover
