@@ -3452,6 +3452,7 @@ impl App {
                     theme_key,
                     language,
                     entries,
+                    resume,
                 } => {
                     if registry_generation == self.highlighter.registry_generation() {
                         let has_entries = !entries.is_empty();
@@ -3465,11 +3466,33 @@ impl App {
                                 spans,
                             );
                         }
-                        // This request covered the complete diff viewport.
-                        // Retain its key until the viewport, document, or theme changes.
                         has_visual_changes |= has_entries;
                         self.tab_window_redraw_pending |=
                             has_entries && self.has_detached_windows();
+                        if let Some(resume) = resume.filter(|token| !token.is_cancelled()) {
+                            let mut refresh = false;
+                            if self
+                                .visible_highlight_cancel_token
+                                .as_ref()
+                                .is_some_and(|token| token.same_task(&resume))
+                            {
+                                self.visible_highlight_key = None;
+                                refresh = true;
+                            }
+                            for group in &mut self.groups {
+                                if group
+                                    .visible_highlight_cancel_token
+                                    .as_ref()
+                                    .is_some_and(|token| token.same_task(&resume))
+                                {
+                                    group.visible_highlight_key = None;
+                                    refresh = true;
+                                }
+                            }
+                            if refresh {
+                                self.refresh_visible_highlights_async();
+                            }
+                        }
                     }
                 }
                 crate::background::BackgroundResult::SessionUntitledLoaded { restores } => {

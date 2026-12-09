@@ -71,6 +71,9 @@ fn span_bytes(spans: &HighlightSpans) -> usize {
 mod fragments;
 use fragments::FragmentCache;
 pub(crate) use fragments::FragmentHighlighter;
+#[path = "highlight_diff.rs"]
+mod diff;
+pub(crate) use diff::{DiffHighlightContext, DiffHighlightSources};
 #[path = "highlight_line_index.rs"]
 mod line_index;
 use line_index::LineIndex;
@@ -2054,8 +2057,8 @@ impl Highlighter {
         Some(entry.rendered())
     }
 
-    /// Lookup for diff rows whose bounded content and first-line detection hash
-    /// was prepared with the diff cache. Rendering does no syntax detection.
+    /// Lookup for diff rows keyed by their source context. Rendering does no
+    /// syntax detection.
     pub(crate) fn highlighted_fragment_by_hash_if_cached(
         &self,
         hash: u64,
@@ -2069,8 +2072,7 @@ impl Highlighter {
             .get(file_path, theme_key, language, line_idx, hash)
     }
 
-    /// Highlight one isolated fragment with TextMate. This is intentionally
-    /// restricted to diff rows, which do not form one parseable document.
+    /// Highlight an isolated fragment from TextMate's initial state.
     #[cfg(test)]
     pub(crate) fn highlight_line_static_pub(
         line: &str,

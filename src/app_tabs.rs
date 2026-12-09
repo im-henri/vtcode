@@ -887,9 +887,8 @@ impl App {
                 self.diff_render_cache.rows.len()
             };
             let generation = self
-                .diff_refresh_generation
-                .wrapping_add(self.git_compare_generation)
-                .wrapping_add(1)
+                .diff_render_cache
+                .layout_id
                 .wrapping_mul(2)
                 .wrapping_add(u64::from(inline_diff));
             (start.min(count), count, generation)
@@ -946,7 +945,7 @@ impl App {
         }
         if let Some(diff_cache) = diff_cache {
             self.visible_highlight_key = Some(key);
-            let mut pending = Vec::new();
+            let mut pending = [Vec::new(), Vec::new()];
             let mut seen = rustc_hash::FxHashSet::default();
             for display_row in start..end {
                 let aligned_row = if inline_diff {
@@ -982,14 +981,22 @@ impl App {
                             )
                             .is_none()
                     {
-                        pending.push((aligned_row, side, line, hash));
+                        pending[side].push((line, hash));
                     }
                 }
             }
-            if pending.is_empty() {
+            if pending.iter().all(Vec::is_empty) {
                 return;
             }
-            let registry_generation = self.highlighter.registry_generation();
+            for lines in &mut pending {
+                lines.sort_unstable_by_key(|&(line, _)| line);
+            }
+            let context = crate::highlight::DiffHighlightContext {
+                file_path,
+                theme_key,
+                language,
+                registry_generation: self.highlighter.registry_generation(),
+            };
             let (syntax_set, theme_set) = self.highlighter.shared_sets();
             let sender = self.background.sender.clone();
             let activity = self
@@ -998,42 +1005,24 @@ impl App {
                 .start("Highlighting", activity_path.as_deref());
             let token = self.background.submit_interactive(move |cancel| {
                 let _activity = activity.cancellable(cancel.clone()).running();
-                use crate::highlight::{FragmentHighlighter, Highlighter};
-                let highlighters = [std::cell::OnceCell::new(), std::cell::OnceCell::new()];
-                let mut line = String::new();
-                let mut entries = Vec::with_capacity(pending.len());
-                for (aligned_row, side, idx, hash) in pending {
-                    if cancel.is_cancelled() {
-                        return;
-                    }
-                    let row = &diff_cache.rows[aligned_row];
-                    let text = if side == 0 {
-                        &row.left_text
-                    } else {
-                        &row.right_text
-                    };
-                    line.clear();
-                    line.push_str(text);
-                    Highlighter::normalize_line_for_highlighting(&mut line);
-                    let highlighter = highlighters[side].get_or_init(|| {
-                        FragmentHighlighter::new(
-                            &diff_cache.syntax_first_lines[side],
-                            Some(&file_path),
-                            language.as_deref(),
-                            &theme_key,
-                            &syntax_set,
-                            &theme_set,
-                        )
+                let (entries, needs_more) = diff_cache.syntax_sources.highlight(
+                    &context,
+                    &diff_cache.syntax_first_lines,
+                    &pending,
+                    &syntax_set,
+                    &theme_set,
+                    &cancel,
+                );
+                if !cancel.is_cancelled() {
+                    let _ = sender.send(crate::background::BackgroundResult::HighlightFragments {
+                        registry_generation: context.registry_generation,
+                        file_path: context.file_path,
+                        theme_key: context.theme_key,
+                        language: context.language,
+                        entries,
+                        resume: needs_more.then_some(cancel),
                     });
-                    entries.push((idx, hash, highlighter.highlight_line(&line)));
                 }
-                let _ = sender.send(crate::background::BackgroundResult::HighlightFragments {
-                    registry_generation,
-                    file_path,
-                    theme_key,
-                    language,
-                    entries,
-                });
             });
             self.visible_highlight_cancel_token = Some(token);
             return;

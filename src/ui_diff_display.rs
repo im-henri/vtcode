@@ -1263,7 +1263,7 @@ pub(crate) fn draw_diff_original(f: &mut Frame, app: &mut App, area: Rect) {
         f,
         content_area,
         lines_out,
-        Style::default().remove_modifier(Modifier::DIM),
+        Style::default().remove_modifier(Modifier::all()),
     );
 
     if show_h_scrollbar {
@@ -1554,7 +1554,7 @@ pub(crate) fn draw_diff_target_overlay(f: &mut Frame, app: &mut App) {
         gutter_lines,
         Style::default()
             .bg(app.colors.bg_dark)
-            .remove_modifier(Modifier::DIM),
+            .remove_modifier(Modifier::all()),
     );
     paint_diff_rows(
         f,
@@ -1562,7 +1562,7 @@ pub(crate) fn draw_diff_target_overlay(f: &mut Frame, app: &mut App) {
         code_lines,
         Style::default()
             .bg(app.colors.bg_editor)
-            .remove_modifier(Modifier::DIM),
+            .remove_modifier(Modifier::all()),
     );
 
     // The gutter, scope rail and code are separate regions. Hidden-context
@@ -2585,19 +2585,20 @@ mod tests {
     }
 
     #[test]
-    fn side_by_side_diff_clears_underlying_dim_modifiers() {
+    fn side_by_side_diff_replaces_underlying_text_styles() {
         let mut app = app_with_diff("one\nold\nthree\n", "one\nnew\nthree\n");
         app.diff_mode = DiffMode::SideBySide;
         app.gutter_area = Some(Rect::new(40, 0, 5, 3));
         app.code_area = Some(Rect::new(45, 0, 35, 3));
         let full_area = Rect::new(0, 0, 80, 3);
+        let inherited_styles = Modifier::DIM | Modifier::ITALIC | Modifier::REVERSED;
         let mut terminal =
             Terminal::new(TestBackend::new(full_area.width, full_area.height)).expect("terminal");
 
         terminal
             .draw(|f| {
                 f.buffer_mut()
-                    .set_style(full_area, Style::default().add_modifier(Modifier::DIM));
+                    .set_style(full_area, Style::default().add_modifier(inherited_styles));
                 draw_diff_original(f, &mut app, Rect::new(0, 0, 40, 3));
                 draw_diff_target_overlay(f, &mut app);
             })
@@ -2607,9 +2608,96 @@ mod tests {
         for y in full_area.top()..full_area.bottom() {
             for x in full_area.left()..full_area.right() {
                 let cell = buffer.cell((x, y)).expect("diff cell");
-                assert!(!cell.modifier.contains(Modifier::DIM));
+                assert!(!cell.modifier.intersects(inherited_styles));
             }
         }
+    }
+
+    #[test]
+    fn side_by_side_highlights_identical_rows_using_each_revisions_hidden_context() {
+        let context = "    // unchanged context\n".repeat(9_000);
+        let shared = "    let shared = 1;";
+        let original = format!("fn demo() {{\n    /* original\n{context}{shared}\n    */\n}}\n");
+        let target = format!("fn demo() {{\n    // target\n{context}{shared}\n    // end\n}}\n");
+        let mut app = app_with_diff(&original, &target);
+        app.editor_mut().unwrap().file_path = Some("example.rs".into());
+        app.diff_mode = DiffMode::SideBySide;
+        app.syntax_theme = "dark-plus".into();
+        app.show_minimap = false;
+        app.sticky_scroll = false;
+        app.cursor_visible = false;
+        let source_line = 9_002;
+        app.diff_render_cache = std::sync::Arc::new(app.diff_render_cache.with_context(1));
+        let aligned = app
+            .diff_render_cache
+            .rows
+            .iter()
+            .position(|row| row.right_line == Some(source_line))
+            .unwrap();
+        let row = &app.diff_render_cache.rows[aligned];
+        assert_eq!(row.left_text, shared);
+        assert_eq!(row.right_text, shared);
+        assert_ne!(row.left_highlight_hash(), row.right_highlight_hash());
+        assert!(
+            app.diff_render_cache
+                .rows
+                .iter()
+                .any(|row| row.hidden_lines > 8_000)
+        );
+        app.editor_mut().unwrap().scroll_offset = source_line;
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 8)).unwrap();
+        terminal
+            .draw(|frame| draw_side_by_side_diff(frame, &mut app, frame.area()))
+            .unwrap();
+        app.refresh_visible_highlights_async();
+        app.wait_for_background(std::time::Duration::from_secs(10), |app| {
+            [
+                app.diff_render_cache.rows[aligned].left_highlight_hash(),
+                app.diff_render_cache.rows[aligned].right_highlight_hash(),
+            ]
+            .into_iter()
+            .all(|hash| {
+                app.highlighter
+                    .highlighted_fragment_by_hash_if_cached(
+                        hash,
+                        source_line,
+                        Some(std::path::Path::new("example.rs")),
+                        None,
+                        &app.syntax_theme,
+                    )
+                    .is_some()
+            })
+        });
+        terminal
+            .draw(|frame| draw_side_by_side_diff(frame, &mut app, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let left = app.diff_left_code_area.unwrap();
+        let right = app.code_area.unwrap();
+        let row = (left.y..left.bottom())
+            .find(|&y| {
+                (0..shared.len() as u16)
+                    .map(|column| buffer[(left.x + column, y)].symbol())
+                    .collect::<String>()
+                    == shared
+            })
+            .expect("shared row is visible");
+        let number = shared.find('1').unwrap() as u16;
+        let right_text = right.x + app.diff_render_cache.change_marker_width() as u16;
+        assert_eq!(buffer[(right_text + number, row)].symbol(), "1");
+        assert_eq!(
+            buffer[(left.x + 4, row)].fg,
+            buffer[(left.x + number, row)].fg
+        );
+        assert_ne!(
+            buffer[(right_text + 4, row)].fg,
+            buffer[(right_text + number, row)].fg
+        );
+        assert_ne!(
+            buffer[(left.x + 4, row)].fg,
+            buffer[(right_text + 4, row)].fg
+        );
     }
 
     #[test]
@@ -3072,7 +3160,8 @@ mod tests {
         app.diff_mode = DiffMode::SideBySide;
         app.gutter_area = Some(Rect::new(0, 0, 5, 2));
         app.code_area = Some(Rect::new(5, 0, 35, 2));
-        std::sync::Arc::make_mut(&mut app.diff_render_cache).rows[0].right_line = Some(99_999);
+        let cache = std::sync::Arc::make_mut(&mut app.diff_render_cache);
+        std::sync::Arc::make_mut(&mut cache.rows)[0].right_line = Some(99_999);
         let mut terminal = Terminal::new(TestBackend::new(40, 2)).expect("terminal");
 
         terminal

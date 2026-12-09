@@ -1178,7 +1178,7 @@ fn commit_inspector_context_buttons_expand_both_ends_and_every_common_line() {
         );
         assert_eq!(app.diff_render_cache.rows.len(), full.rows.len());
         assert_eq!(app.diff_render_cache.hunks, full.hunks);
-        for (row, original) in app.diff_render_cache.rows.iter().zip(&full.rows) {
+        for (row, original) in app.diff_render_cache.rows.iter().zip(full.rows.iter()) {
             assert_eq!(
                 (row.left_line, row.right_line),
                 (original.left_line, original.right_line)

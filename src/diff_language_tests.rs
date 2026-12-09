@@ -627,6 +627,7 @@ fn diff_revisions_detect_their_own_headers_and_ignore_late_colors_from_another_s
             theme_key: app.syntax_theme.clone(),
             language: None,
             entries: vec![(1, old_hash, old_spans)],
+            resume: None,
         })
         .unwrap();
     app.poll_background_results();

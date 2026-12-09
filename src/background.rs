@@ -736,13 +736,14 @@ pub enum BackgroundResult {
     FileDiskState(WorkspacePathChange),
     /// Stateful, incremental TextMate document slice from a background worker.
     HighlightBatch(crate::highlight::HighlightBatch),
-    /// Diff rows are isolated fragments rather than a coherent document.
+    /// Visible diff rows parsed in the context of their source revisions.
     HighlightFragments {
         registry_generation: u64,
         file_path: PathBuf,
         theme_key: String,
         language: Option<String>,
         entries: Vec<FragmentHighlightEntry>,
+        resume: Option<CancellationToken>,
     },
     /// Recovery content for an untitled editor, matched by its restore ID.
     SessionUntitledLoaded {

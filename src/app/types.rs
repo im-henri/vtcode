@@ -605,10 +605,12 @@ pub(crate) enum DiffBaseRevision {
 /// rendered frame.
 #[derive(Clone, Debug)]
 pub(crate) struct DiffRenderCache {
+    pub(crate) layout_id: u64,
     pub algorithm: DiffAlgorithm,
     pub missing_final_newline: Option<diff_algorithm::MissingFinalNewline>,
     /// Bounded original/target headers survive scrolling and compact views.
     pub syntax_first_lines: [String; 2],
+    pub(crate) syntax_sources: std::sync::Arc<crate::highlight::DiffHighlightSources>,
     pub context_lines: Option<usize>,
     expanded_context: Vec<Range<usize>>,
     // Projected aligned row and the corresponding range in the complete diff.
@@ -616,7 +618,7 @@ pub(crate) struct DiffRenderCache {
     pub visible_target_lines: Vec<usize>,
     aligned_row_targets: Vec<usize>,
     inline_row_targets: Vec<usize>,
-    pub rows: Vec<AlignedDiffRow>,
+    pub rows: std::sync::Arc<Vec<AlignedDiffRow>>,
     pub inline_rows: Vec<CachedInlineDiffRow>,
     pub hunks: Vec<CachedDiffHunk>,
     move_blocks: Vec<DiffMoveBlock>,
@@ -635,17 +637,22 @@ pub(crate) struct DiffRenderCache {
 
 impl Default for DiffRenderCache {
     fn default() -> Self {
+        let rows = std::sync::Arc::new(Vec::new());
         Self {
+            layout_id: Self::next_layout_id(),
             algorithm: DiffAlgorithm::default(),
             missing_final_newline: None,
             syntax_first_lines: Default::default(),
+            syntax_sources: std::sync::Arc::new(crate::highlight::DiffHighlightSources::new(
+                rows.clone(),
+            )),
             context_lines: None,
             expanded_context: Vec::new(),
             context_gaps: Vec::new(),
             visible_target_lines: Vec::new(),
             aligned_row_targets: Vec::new(),
             inline_row_targets: Vec::new(),
-            rows: Vec::new(),
+            rows,
             inline_rows: Vec::new(),
             hunks: Vec::new(),
             move_blocks: Vec::new(),
@@ -665,6 +672,12 @@ impl Default for DiffRenderCache {
 }
 
 impl DiffRenderCache {
+    fn next_layout_id() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
     #[cfg(test)]
     pub(crate) fn new(diff_lines: &[(char, String)]) -> Self {
         Self::with_algorithm(diff_lines, DiffAlgorithm::default())
@@ -684,7 +697,7 @@ impl DiffRenderCache {
             crate::highlight::Highlighter::normalize_line_for_highlighting(&mut line);
             line
         });
-        let syntax_hashes = syntax_first_lines
+        let mut syntax_hashes = syntax_first_lines
             .each_ref()
             .map(|line| crate::highlight::Highlighter::line_hash(line));
         let moves = (algorithm == DiffAlgorithm::Smart)
@@ -770,17 +783,26 @@ impl DiffRenderCache {
 
         let mut aligned_target_rows = vec![0; max_right_line];
         for (row_idx, row) in rows.iter_mut().enumerate() {
-            // Identical rows in revisions with different shebangs/modelines
-            // must not share colors, including late worker replies.
+            // TextMate depends on the entire preceding source, even when the
+            // current row is identical in both revisions.
             use std::hash::Hasher;
-            for (hash, syntax_hash) in [&mut row.left_highlight_hash, &mut row.right_highlight_hash]
-                .into_iter()
-                .zip(syntax_hashes)
+            let lengths = [row.left_char_len(), row.right_char_len()];
+            for ((line, hash), (syntax_hash, length)) in [
+                (row.left_line, &mut row.left_highlight_hash),
+                (row.right_line, &mut row.right_highlight_hash),
+            ]
+            .into_iter()
+            .zip(syntax_hashes.iter_mut().zip(lengths))
             {
+                if line.is_none() {
+                    continue;
+                }
                 let mut hasher = rustc_hash::FxHasher::default();
-                hasher.write_u64(syntax_hash);
+                hasher.write_u64(*syntax_hash);
                 hasher.write_u64(*hash);
+                hasher.write_u8(u8::from(length > crate::highlight::MAX_SYNTAX_LINE_CHARS));
                 *hash = hasher.finish();
+                *syntax_hash = *hash;
             }
             if let Some(line) = row.right_line {
                 aligned_target_rows[line] = row_idx;
@@ -821,10 +843,15 @@ impl DiffRenderCache {
             })
             .collect();
         Self::index_move_endpoints(&rows, &inline_rows, &overview_rows[1], &mut move_blocks);
+        let rows = std::sync::Arc::new(rows);
         Self {
+            layout_id: Self::next_layout_id(),
             algorithm,
             missing_final_newline: None,
             syntax_first_lines,
+            syntax_sources: std::sync::Arc::new(crate::highlight::DiffHighlightSources::new(
+                rows.clone(),
+            )),
             context_lines: None,
             expanded_context: Vec::new(),
             context_gaps: Vec::new(),
@@ -1231,9 +1258,11 @@ impl DiffRenderCache {
         let mut move_blocks = self.move_blocks.clone();
         Self::index_move_endpoints(&rows, &inline_rows, &overview_rows[1], &mut move_blocks);
         Self {
+            layout_id: Self::next_layout_id(),
             algorithm: self.algorithm,
             missing_final_newline: self.missing_final_newline,
             syntax_first_lines: self.syntax_first_lines.clone(),
+            syntax_sources: self.syntax_sources.clone(),
             context_lines: Some(context),
             expanded_context: expanded.to_vec(),
             context_gaps,
@@ -1243,7 +1272,7 @@ impl DiffRenderCache {
             inline_target_text_rows,
             aligned_row_targets,
             inline_row_targets,
-            rows,
+            rows: std::sync::Arc::new(rows),
             inline_rows,
             hunks: self.hunks.clone(),
             move_blocks,

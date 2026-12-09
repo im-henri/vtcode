@@ -230,7 +230,7 @@ fn fixture(base: &str, target: &str, syntax: bool, collapsed: bool, dense: usize
         .insert(path.clone(), diagnostics);
     app.lsp_manager.diagnostics_version = 1;
     if syntax {
-        for row in &app.diff_render_cache.rows {
+        for row in app.diff_render_cache.rows.iter() {
             for (text, line, hash) in [
                 (&row.left_text, row.left_line, row.left_highlight_hash()),
                 (&row.right_text, row.right_line, row.right_highlight_hash()),
