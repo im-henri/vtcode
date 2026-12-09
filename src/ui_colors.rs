@@ -142,8 +142,7 @@ impl DiffWordPaint {
         }
     }
 
-    pub(crate) fn apply(self, style: Style) -> Style {
-        let mut style = style.bg(self.background);
+    pub(crate) fn apply(self, mut style: Style) -> Style {
         if let Some(foreground) = self.readable_foreground
             && style
                 .fg
@@ -152,6 +151,15 @@ impl DiffWordPaint {
         {
             style = style.fg(foreground);
         }
+        self.decorate(style)
+    }
+
+    pub(crate) fn apply_syntax(self, style: Style, foreground: crate::textmate::Color) -> Style {
+        self.decorate(style.fg(syntax_color(foreground, self.background)))
+    }
+
+    fn decorate(self, style: Style) -> Style {
+        let mut style = style.bg(self.background);
         if let Some(underline) = self.underline {
             style = style
                 .add_modifier(Modifier::UNDERLINED)

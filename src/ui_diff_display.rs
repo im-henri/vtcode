@@ -686,15 +686,11 @@ fn render_diff_highlighted_spans(
             .fg(fg)
             .bg(bg)
             .add_modifier(crate::ui_colors::syntax_font_modifiers(style.font_style));
-        let highlighted_style =
-            word_paint
-                .filter(|_| char_highlights.is_some())
-                .map_or(token_style, |paint| {
-                    paint.apply(token_style.fg(crate::ui_colors::syntax_color(
-                        style.foreground,
-                        paint.background,
-                    )))
-                });
+        let highlighted_style = word_paint
+            .filter(|_| char_highlights.is_some())
+            .map_or(token_style, |paint| {
+                paint.apply_syntax(token_style, style.foreground)
+            });
         for ch in segment.chars() {
             if absolute_col >= horizontal_scroll {
                 let is_highlighted = char_highlights
@@ -758,15 +754,11 @@ fn render_diff_highlighted_spans_reference(
             .fg(fg)
             .bg(bg)
             .add_modifier(crate::ui_colors::syntax_font_modifiers(style.font_style));
-        let highlighted_style =
-            word_paint
-                .filter(|_| char_highlights.is_some())
-                .map_or(token_style, |paint| {
-                    paint.apply(token_style.fg(crate::ui_colors::syntax_color(
-                        style.foreground,
-                        paint.background,
-                    )))
-                });
+        let highlighted_style = word_paint
+            .filter(|_| char_highlights.is_some())
+            .map_or(token_style, |paint| {
+                paint.apply_syntax(token_style, style.foreground)
+            });
         for ch in segment.trim_end_matches('\n').chars() {
             if absolute_col >= horizontal_scroll {
                 let is_highlighted = char_highlights
@@ -3327,6 +3319,70 @@ mod tests {
                         .is_some()
                 })
         });
+    }
+
+    #[test]
+    fn operator_syntax_colors_survive_word_highlighting_in_both_diff_layouts() {
+        let base = "fn update() {\n    let show_chrome = !app.zen_mode;\n}\n";
+        let target = "fn update() {\n    let show_chrome = !app.zen_mode && !review;\n}\n";
+        let mut app = app_with_diff(base, target);
+        app.colors = crate::app_theme_loader::builtin_theme("monokai")
+            .unwrap()
+            .to_theme_colors();
+        app.syntax_theme = "monokai".into();
+        app.editor_mut().unwrap().file_path = Some("example.rs".into());
+        app.show_minimap = false;
+        app.sticky_scroll = false;
+        app.cursor_visible = false;
+        app.diff_mode = DiffMode::Inline;
+        let mut terminal = Terminal::new(TestBackend::new(140, 9)).unwrap();
+        draw_inline(&mut app, &mut terminal);
+        wait_for_visible_inline_highlights(&mut app);
+
+        let aligned = app
+            .diff_render_cache
+            .rows
+            .iter()
+            .position(|row| row.right_line == Some(1))
+            .unwrap();
+        let inline = app
+            .diff_render_cache
+            .inline_rows
+            .iter()
+            .position(|row| row.aligned_row == aligned && row.kind == '+')
+            .unwrap();
+        let text = target.lines().nth(1).unwrap();
+        let existing = text.find('!').unwrap() as u16;
+        let added = text.find("&& !").unwrap() as u16;
+        let red = Color::Rgb(249, 38, 114);
+        let word_background = DiffWordPaint::themed(&app.colors, true).background;
+        let marker_width = app.diff_render_cache.change_marker_width() as u16;
+        for (mode, layout) in [
+            (DiffMode::SideBySide, "Side by side"),
+            (DiffMode::Inline, "Inline"),
+        ] {
+            app.diff_mode = mode;
+            let (row, prefix) = if mode == DiffMode::SideBySide {
+                terminal
+                    .draw(|frame| draw_side_by_side_diff(frame, &mut app, frame.area()))
+                    .unwrap();
+                (aligned, marker_width)
+            } else {
+                draw_inline(&mut app, &mut terminal);
+                (inline, 0)
+            };
+            let code = app.code_area.unwrap();
+            let buffer = terminal.backend().buffer();
+            let y = code.y + row as u16;
+            let x = code.x + prefix;
+            assert_eq!(buffer[(x + existing, y)].fg, red);
+            for (offset, symbol) in [(added, "&"), (added + 1, "&"), (added + 3, "!")] {
+                let cell = &buffer[(x + offset, y)];
+                assert_eq!(cell.symbol(), symbol);
+                assert_eq!(cell.bg, word_background);
+                assert_eq!(cell.fg, red, "{layout} added {symbol} at {offset}");
+            }
+        }
     }
 
     #[test]
