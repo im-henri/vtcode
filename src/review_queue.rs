@@ -51,6 +51,23 @@ impl Queue {
         let (index, staged) = self.selection?;
         Some((self.files.get(index)?, staged))
     }
+
+    fn set_reviewed(&mut self, index: usize, staged: bool, reviewed: bool) {
+        let entry = &mut self.files[index];
+        let was_done = entry.done();
+        entry.reviewed[usize::from(staged)] = reviewed;
+        match (was_done, entry.done()) {
+            (false, true) => {
+                self.reviewed += 1;
+                self.pending -= 1;
+            }
+            (true, false) => {
+                self.reviewed -= 1;
+                self.pending += 1;
+            }
+            _ => {}
+        }
+    }
 }
 
 impl App {
@@ -307,6 +324,13 @@ impl App {
         self.inspect_review_version(next, staged);
     }
 
+    pub(crate) fn selected_review_is_marked(&self) -> bool {
+        self.review_mode
+            .as_ref()
+            .and_then(|mode| mode.queue.selected())
+            .is_some_and(|(entry, staged)| entry.reviewed[usize::from(staged)])
+    }
+
     pub(crate) fn can_mark_reviewed(&self) -> bool {
         let Some(change) = self.selected_review_change() else {
             return false;
@@ -314,6 +338,7 @@ impl App {
         self.review_mode
             .as_ref()
             .is_some_and(|mode| !mode.queue.dirty)
+            && !self.selected_review_is_marked()
             && (change.is_unmerged()
                 || self.active_diff_tab_id().is_some_and(|id| {
                     self.is_review_diff_preview(TabKind::Diff(id))
@@ -329,16 +354,10 @@ impl App {
         let mode = self.review_mode.as_mut().unwrap();
         let (index, staged) = mode.queue.selection.unwrap();
         let root = mode.queue.repository.as_ref().unwrap().clone();
-        let entry = &mut mode.queue.files[index];
-        let was_done = entry.done();
-        entry.reviewed[usize::from(staged)] = true;
+        mode.queue.set_reviewed(index, staged, true);
         self.review_progress.0.entry(root).or_default()[usize::from(staged)]
             .insert(change.path.clone(), change);
-        if !was_done && entry.done() {
-            mode.queue.reviewed += 1;
-            mode.queue.pending -= 1;
-        }
-        let next = entry
+        let next = mode.queue.files[index]
             .first_pending()
             .map(|staged| (index, staged))
             .or_else(|| {
@@ -354,6 +373,29 @@ impl App {
             mode.queue.selected_version = None;
             self.close_review_diff();
         }
+    }
+
+    pub(crate) fn unmark_reviewed(&mut self) {
+        let Some(queue) = self.review_mode.as_mut().map(|mode| &mut mode.queue) else {
+            return;
+        };
+        let Some((index, staged)) = queue.selection else {
+            return;
+        };
+        let entry = &queue.files[index];
+        let version = usize::from(staged);
+        if queue.dirty || !entry.reviewed[version] {
+            return;
+        }
+        if let Some(repository) = &queue.repository
+            && let Some(marks) = self.review_progress.0.get_mut(repository)
+        {
+            marks[version].remove(&entry.path);
+            if marks.iter().all(|versions| versions.is_empty()) {
+                self.review_progress.0.remove(repository);
+            }
+        }
+        queue.set_reviewed(index, staged, false);
     }
 
     pub(crate) fn edit_review_file(&mut self) {

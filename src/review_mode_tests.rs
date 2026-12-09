@@ -1,6 +1,8 @@
 use super::*;
 use crate::app::{ActivePane, SidebarView, SourceControlRepositoryState, TabKind};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use std::{path::Path, time::Duration};
 
@@ -363,16 +365,31 @@ fn review_mode_queues_each_file_once_and_reopens_a_worktree_comparison_after_a_w
     click_action(&mut app, Action::FullFile);
     assert_eq!(app.diff_render_cache.context_lines, Some(3));
 
-    crate::input_keyboard::handle_keyboard_event(
-        &mut app,
-        KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
-    );
+    let review_shortcut = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
+    crate::input_keyboard::handle_keyboard_event(&mut app, review_shortcut);
     app.wait_for_background(TIMEOUT, App::can_mark_reviewed);
     draw(&mut terminal, &mut app);
     let queue = &app.review_mode.as_ref().unwrap().queue;
     assert_eq!(queue.selection, Some((0, true)));
     assert_eq!(queue.pending, 2);
     assert_eq!(queue.files[0].reviewed, [true, false]);
+
+    click_action(&mut app, Action::Version(false));
+    let repeat = KeyEvent {
+        kind: KeyEventKind::Repeat,
+        ..review_shortcut
+    };
+    crate::input_keyboard::handle_keyboard_event(&mut app, repeat);
+    assert!(app.selected_review_is_marked());
+    crate::input_keyboard::handle_keyboard_event(&mut app, review_shortcut);
+    let queue = &app.review_mode.as_ref().unwrap().queue;
+    assert_eq!(queue.selection, Some((0, false)));
+    assert_eq!(queue.files[0].reviewed, [false, false]);
+    assert_eq!((queue.pending, queue.reviewed), (2, 0));
+    app.wait_for_background(TIMEOUT, App::can_mark_reviewed);
+    crate::input_keyboard::handle_keyboard_event(&mut app, review_shortcut);
+    app.wait_for_background(TIMEOUT, App::can_mark_reviewed);
+    draw(&mut terminal, &mut app);
 
     click_action(&mut app, Action::Mark);
     app.wait_for_background(TIMEOUT, App::can_mark_reviewed);
@@ -393,6 +410,27 @@ fn review_mode_queues_each_file_once_and_reopens_a_worktree_comparison_after_a_w
         .map(|cell| cell.symbol())
         .collect::<String>();
     assert!(screen.contains("Review complete"));
+
+    let list = app.review_mode.as_ref().unwrap().queue_area.unwrap();
+    click(&mut app, list.x + 3, list.y);
+    draw(&mut terminal, &mut app);
+    click_action(&mut app, Action::Version(true));
+    draw(&mut terminal, &mut app);
+    click_action(&mut app, Action::Unmark);
+    let queue = &app.review_mode.as_ref().unwrap().queue;
+    assert_eq!(queue.selection, Some((0, true)));
+    assert_eq!(queue.files[0].reviewed, [true, false]);
+    assert_eq!((queue.pending, queue.reviewed), (1, 1));
+
+    app.invalidate_review_queue();
+    draw(&mut terminal, &mut app);
+    let queue = &app.review_mode.as_ref().unwrap().queue;
+    assert_eq!(queue.files[0].reviewed, [true, false]);
+    assert!(queue.files[1].done());
+    app.wait_for_background(TIMEOUT, App::can_mark_reviewed);
+    draw(&mut terminal, &mut app);
+    click_action(&mut app, Action::Mark);
+
     click_mode(&mut app);
     draw(&mut terminal, &mut app);
     assert_eq!(app.editor().unwrap().navigation_id, editor_view);

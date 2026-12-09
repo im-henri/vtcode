@@ -301,6 +301,7 @@ pub(crate) fn queue_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     Mark,
+    Unmark,
     Previous,
     Next,
     FullFile,
@@ -311,9 +312,14 @@ pub(crate) enum Action {
 }
 
 impl Action {
+    fn changes_review_status(self) -> bool {
+        matches!(self, Self::Mark | Self::Unmark)
+    }
+
     fn run(self, app: &mut App) {
         match self {
             Self::Mark => app.mark_reviewed_and_next(),
+            Self::Unmark => app.unmark_reviewed(),
             Self::Previous => app.step_review_file(-1),
             Self::Next => app.step_review_file(1),
             Self::FullFile => {
@@ -355,7 +361,7 @@ pub(crate) fn click_inspector_action(app: &mut App, col: u16, row: u16) -> bool 
     };
     app.clear_drag_states();
     app.drag_start_pos = None;
-    if action != Action::Mark {
+    if !action.changes_review_status() {
         app.sync_review_queue();
     }
     action.run(app);
@@ -370,13 +376,19 @@ pub(crate) fn inspector_key(app: &mut App, key: KeyEvent) -> bool {
         return false;
     }
     let action = match (key.code, key.modifiers) {
-        (KeyCode::Enter, KeyModifiers::CONTROL) => Action::Mark,
+        (KeyCode::Enter, KeyModifiers::CONTROL) => {
+            if app.selected_review_is_marked() {
+                Action::Unmark
+            } else {
+                Action::Mark
+            }
+        }
         (KeyCode::PageUp, KeyModifiers::ALT) => Action::Previous,
         (KeyCode::PageDown, KeyModifiers::ALT) => Action::Next,
         _ => return false,
     };
-    if key.kind != KeyEventKind::Repeat || action != Action::Mark {
-        if action != Action::Mark {
+    if key.kind != KeyEventKind::Repeat || !action.changes_review_status() {
+        if !action.changes_review_status() {
             app.sync_review_queue();
         }
         action.run(app);
@@ -464,13 +476,23 @@ pub(crate) fn draw_inspector(f: &mut Frame, app: &mut App, area: Rect) {
         } else {
             "Full File"
         };
-        let buttons = [
+        let review_status = if entry.reviewed[usize::from(staged)] {
+            (
+                Action::Unmark,
+                if row.width >= 8 { " Unmark " } else { " ↶ " },
+                !mode.queue.dirty,
+                false,
+            )
+        } else {
             (
                 Action::Mark,
                 if medium { " ✓ Mark & Next " } else { " ✓ " },
                 can_mark,
                 can_mark,
-            ),
+            )
+        };
+        let buttons = [
+            review_status,
             (
                 Action::Previous,
                 if full { " ‹ File " } else { " ‹ " },
