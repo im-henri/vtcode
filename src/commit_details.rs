@@ -2,7 +2,7 @@
 //! a newer selection or cross a workspace boundary.
 use std::{
     ops::Range,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use crate::app::{ActivePane, App, GitCommitReference, Tab, TabKind};
@@ -795,6 +795,39 @@ impl App {
         self.load_commit_file_diff(index, file, None);
     }
 
+    pub(crate) fn open_current_commit_file(&mut self) {
+        let Some(index) = self.commit_details.selected_file() else {
+            return;
+        };
+        let file = &self.commit_details.data.files[index];
+        let root = self.commit_details_root();
+        let path = if let Some(remote) = &self.remote_workspace {
+            match remote
+                .remote_path(root)
+                .and_then(|root| root.join_relative(file.path.as_bytes()))
+            {
+                Ok(path) => remote.view_key(&path),
+                Err(error) => {
+                    self.notify_warn(error.to_string());
+                    return;
+                }
+            }
+        } else {
+            let relative = Path::new(&file.path);
+            if file.path.is_empty()
+                || !relative
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_)))
+            {
+                self.notify_warn("Invalid repository file path");
+                return;
+            }
+            self.workspace_file_path(&root.join(relative))
+        };
+        self.commit_details.cancel_open_diff();
+        self.open_commit_file_location(path);
+    }
+
     pub(crate) fn open_source_control_commit_details_file_diff(&mut self, index: usize) {
         if !self.source_control_enabled
             || self.commit_details.loading
@@ -813,6 +846,7 @@ impl App {
         {
             return;
         }
+        self.cancel_remote_location();
         self.commit_details.cancel_open_diff();
         let request = CancellationToken::new();
         self.commit_details.opening_diff = Some(OpenDiff {

@@ -1780,12 +1780,13 @@ fn remote_commit_details_and_hunks_are_exact_async_and_undoable() {
         .unwrap()
         .set_bool("core.autocrlf", false)
         .unwrap();
-    let native = dir.path().join("file[1].rs");
+    let filename = "file[1]%.rs";
+    let native = dir.path().join(filename);
     let original = "a\nbase\nc\nd\ne\nbase2\ng\n";
     let changed = "a\nchanged\nc\nd\ne\nchanged2\ng\n";
     std::fs::write(&native, original).unwrap();
     let mut index = repo.index().unwrap();
-    index.add_path(Path::new("file[1].rs")).unwrap();
+    index.add_path(Path::new(filename)).unwrap();
     index.write().unwrap();
     let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
     let signature = git2::Signature::now("Remote test", "remote@example.test").unwrap();
@@ -1810,13 +1811,13 @@ fn remote_commit_details_and_hunks_are_exact_async_and_undoable() {
             Default::default(),
         )
         .unwrap();
-    let key = workspace.target_key("file[1].rs").unwrap();
+    let key = workspace.target_key(filename).unwrap();
     assert_eq!(diff.path, key);
     assert_eq!(diff.target.to_string(), original);
     assert_eq!(diff.prepared.base_content.as_ref(), "");
     let mut app = app_for_workspace(&workspace);
     app.source_control_enabled = true;
-    app.open_commit_details(workspace.view_root.clone(), details);
+    app.open_commit_details(workspace.view_root.clone(), details.clone());
     app.wait_for_background(Duration::from_secs(10), |app| !app.commit_details.loading);
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal
@@ -1840,15 +1841,24 @@ fn remote_commit_details_and_hunks_are_exact_async_and_undoable() {
     assert_eq!(app.editor().unwrap().rope.to_string(), original);
     assert!(app.editor().unwrap().read_only);
     assert!(app.should_render_diff_for_active_editor());
-    app.open_file(&key);
+    app.open_commit_details(workspace.view_root.clone(), details);
+    app.open_current_commit_file();
     app.wait_for_background(Duration::from_secs(10), |app| {
-        app.editor().is_some_and(|e| !e.bg_loading)
+        app.tabs[app.active_tab].kind == crate::app::TabKind::File
+            && app.editor().is_some_and(|e| !e.bg_loading)
+            && app
+                .explorer
+                .entries
+                .get(app.explorer.selected)
+                .is_some_and(|entry| entry.path == key)
     });
+    assert_eq!(app.editor().unwrap().rope.to_string(), changed);
+    assert_eq!(app.sidebar_view, crate::app::SidebarView::Explorer);
     let index_text = || {
         let fresh = git2::Repository::open(dir.path()).unwrap();
         let index = fresh.index().unwrap();
         let blob = fresh
-            .find_blob(index.get_path(Path::new("file[1].rs"), 0).unwrap().id)
+            .find_blob(index.get_path(Path::new(filename), 0).unwrap().id)
             .unwrap();
         String::from_utf8(blob.content().to_vec()).unwrap()
     };
@@ -1875,11 +1885,7 @@ fn remote_commit_details_and_hunks_are_exact_async_and_undoable() {
     std::fs::write(&native, changed.replace("changed\n", "replacement\n")).unwrap();
     app.execute_hunk_popup_action(0);
     app.wait_for_background(Duration::from_secs(10), |app| !app.bg_git_action_running);
-    let index = git2::Repository::open(dir.path()).unwrap().index().unwrap();
-    let blob = repo
-        .find_blob(index.get_path(Path::new("file[1].rs"), 0).unwrap().id)
-        .unwrap();
-    assert_eq!(blob.content(), original.as_bytes());
+    assert_eq!(index_text(), original);
     std::fs::write(&native, changed).unwrap();
     app.open_hunk_popup(0, 0, key.clone(), 1, 'U');
     app.wait_for_background(Duration::from_secs(10), |app| app.hunk_peek.is_some());

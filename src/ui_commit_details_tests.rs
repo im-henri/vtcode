@@ -1643,7 +1643,7 @@ fn commit_inspector_responsive_layout_stays_inside_terminal() {
                 terminal.draw(|frame| draw(frame, &mut app)).unwrap();
                 let view = app.commit_details.layout.as_ref().unwrap();
                 if width > 0 && height > 0 {
-                    assert_eq!(view.buttons.len(), 5);
+                    assert_eq!(view.buttons.len(), ACTIONS.len());
                 }
                 for rect in [
                     view.area,
@@ -2121,12 +2121,14 @@ fn commit_inspector_toolbar_skips_unavailable_controls_and_recovers_focus_after_
     assert_eq!(app.commit_details.focus, Focus::Action(7));
     app.commit_details.focus = Focus::Action(4);
     handle_key(&mut app, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.commit_details.focus, Focus::Action(OPEN_CURRENT_FILE));
+    handle_key(&mut app, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     assert_eq!(app.commit_details.focus, Focus::Action(9));
     handle_key(
         &mut app,
         KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
     );
-    assert_eq!(app.commit_details.focus, Focus::Action(4));
+    assert_eq!(app.commit_details.focus, Focus::Action(OPEN_CURRENT_FILE));
     app.commit_details.focus = Focus::Action(7);
     let mut narrow = Terminal::new(TestBackend::new(40, 34)).unwrap();
     narrow.draw(|frame| draw(frame, &mut app)).unwrap();

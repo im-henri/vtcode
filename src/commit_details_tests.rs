@@ -489,6 +489,117 @@ fn commit_inspector_card_action_opens_the_pinned_historical_diff() {
 }
 
 #[test]
+fn commit_inspector_opens_the_current_file_and_reveals_its_renamed_path() {
+    use crate::app::SidebarView;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::{Terminal, backend::TestBackend};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    let folder = root.join("src");
+    std::fs::create_dir_all(&folder).unwrap();
+    let repo = Repository::init(&root).unwrap();
+    let previous = folder.join("old.txt");
+    let current = folder.join("new.txt");
+    std::fs::write(&previous, "committed content\n").unwrap();
+    commit(&repo, "Add file");
+    std::fs::rename(&previous, &current).unwrap();
+    std::fs::write(root.join("another.txt"), "another change\n").unwrap();
+    let hash = commit(&repo, "Rename file and add another");
+    std::fs::remove_file(&current).unwrap();
+    std::fs::write(dir.path().join("keep.txt"), "Explorer filter match\n").unwrap();
+
+    let mut app = App::test_new();
+    app.explorer = crate::explorer::FileExplorer::new(dir.path().to_owned());
+    app.show_explorer = true;
+    app.sidebar_view = SidebarView::SourceControl;
+    app.explorer.find.open = true;
+    app.explorer.find.query = "keep.txt".into();
+    app.explorer.find.filter = true;
+    app.update_explorer_find();
+    app.open_commit_details(
+        root,
+        CommitData {
+            hash: hash.to_string(),
+            ..Default::default()
+        },
+    );
+    app.wait_for_background(Duration::from_secs(5), |app| {
+        !app.commit_details.loading && !app.explorer.find.loading
+    });
+    app.commit_details.query = "old.txt".into();
+    app.commit_details.query_cursor = app.commit_details.query.len();
+
+    let mut terminal = Terminal::new(TestBackend::new(175, 34)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::draw(frame, &mut app))
+        .unwrap();
+    let button = app
+        .commit_details
+        .layout
+        .as_ref()
+        .unwrap()
+        .buttons
+        .last()
+        .unwrap();
+    let label: String = (button.x..button.right())
+        .map(|x| terminal.backend().buffer()[(x, button.y)].symbol())
+        .collect();
+    assert_eq!(label.trim(), "Open current file");
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: button.x + 1,
+        row: button.y,
+        modifiers: KeyModifiers::NONE,
+    };
+
+    crate::mouse::handle_mouse(&mut app, click);
+    app.wait_for_background(Duration::from_secs(5), |app| {
+        app.status_message.starts_with("Cannot open")
+    });
+    assert!(app.status_message.contains("new.txt"));
+    assert!(app.is_commit_details_tab());
+    assert_eq!(app.sidebar_view, SidebarView::SourceControl);
+    assert!(!current.exists());
+
+    std::fs::write(&current, "working tree content\n").unwrap();
+    let file = app.commit_details.selected_file().unwrap();
+    let preview = load_diff(
+        app.commit_details_root(),
+        &hash.to_string(),
+        &app.commit_details.data.files[file],
+        u64::MAX,
+    )
+    .unwrap();
+    crate::mouse::handle_mouse(&mut app, click);
+    app.commit_details.diff_file = Some(file);
+    app.install_commit_diff(preview);
+    app.wait_for_background(Duration::from_secs(5), |app| {
+        app.tabs[app.active_tab].kind == TabKind::File
+            && app.editor().is_some_and(|editor| !editor.bg_loading)
+            && app
+                .explorer
+                .entries
+                .get(app.explorer.selected)
+                .is_some_and(|entry| entry.path == current)
+    });
+    let editor = app.editor().unwrap();
+    assert_eq!(editor.file_path.as_ref(), Some(&current));
+    assert_eq!(editor.rope.to_string(), "working tree content\n");
+    assert!(!editor.read_only);
+    assert_eq!(app.active_pane, ActivePane::Editor);
+    assert_eq!(app.sidebar_view, SidebarView::Explorer);
+    assert!(!app.explorer.find.filtering());
+    assert_eq!(app.explorer.find.query, "keep.txt");
+    assert!(
+        app.tabs
+            .iter()
+            .any(|tab| tab.kind == TabKind::CommitDetails)
+    );
+}
+
+#[test]
 fn commit_inspector_reuses_its_tab_preserves_sizes_and_accepts_results_while_hidden() {
     let dir = tempfile::tempdir().unwrap();
     let repo = Repository::init(dir.path()).unwrap();

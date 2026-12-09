@@ -13,6 +13,7 @@ pub(crate) enum Source {
     Markdown,
     EditorLink { file_only: bool },
     FileCommand,
+    CommitDetails,
     PathDialog,
     Terminal,
     Vim(VimLocation),
@@ -28,7 +29,7 @@ impl Source {
     pub(crate) fn requires_file(self) -> bool {
         matches!(
             self,
-            Self::FileCommand | Self::EditorLink { file_only: true }
+            Self::FileCommand | Self::CommitDetails | Self::EditorLink { file_only: true }
         )
     }
 }
@@ -41,6 +42,7 @@ pub(crate) struct Origin {
     group: usize,
     pane: ActivePane,
     editor: Option<u64>,
+    commit_generation: Option<u64>,
     caret: Option<Caret>,
     explorer: Option<PathBuf>,
     chat: Option<(
@@ -65,6 +67,8 @@ impl Origin {
                 .tabs
                 .get(app.active_tab)
                 .map(|tab| tab.editor.navigation_id),
+            commit_generation: (source == Source::CommitDetails)
+                .then_some(app.commit_details.generation),
             caret: Self::caret(app),
             explorer: (app.active_pane == ActivePane::Explorer)
                 .then(|| {
@@ -117,24 +121,33 @@ impl Origin {
         ]
     }
     pub(crate) fn matches(&self, app: &App) -> bool {
-        self.desk == app.desks.active
-            && self.group == app.active_group
-            && self.pane == app.active_pane
-            && self.editor
+        // The inspector replaces its editor when a file preview loads.
+        let same_editor = if let Some(generation) = self.commit_generation {
+            generation == app.commit_details.generation && crate::ui_commit_details::focused(app)
+        } else {
+            self.editor
                 == app
                     .tabs
                     .get(app.active_tab)
                     .map(|tab| tab.editor.navigation_id)
-            // A path prompt owns the input while background loads or formatting
-            // can still update the editor and Explorer behind it.
-            && (self.path_dialog || self.caret == Self::caret(app))
-            && self.terminal.is_none_or(|id| app.focused_terminal_index()
-                .is_some_and(|index| app.terminals[index].find.id == id))
+                // A path prompt owns the input while background loads or formatting
+                // can still update the editor and Explorer behind it.
+                && (self.path_dialog || self.caret == Self::caret(app))
+        };
+        self.desk == app.desks.active
+            && self.group == app.active_group
+            && self.pane == app.active_pane
+            && same_editor
+            && self.terminal.is_none_or(|id| {
+                app.focused_terminal_index()
+                    .is_some_and(|index| app.terminals[index].find.id == id)
+            })
             && Self::overlays(app)
                 .iter()
                 .zip(self.overlays)
                 .all(|(now, before)| !*now || before)
-            && (self.path_dialog || self.pane != ActivePane::Explorer
+            && (self.path_dialog
+                || self.pane != ActivePane::Explorer
                 || self.explorer.as_ref()
                     == app
                         .explorer
@@ -288,6 +301,10 @@ impl App {
         self.open_location_at(path, None, 0, Source::PathDialog, VecDeque::new());
     }
 
+    pub(crate) fn open_commit_file_location(&mut self, path: PathBuf) {
+        self.open_location_at(path, None, 0, Source::CommitDetails, VecDeque::new());
+    }
+
     fn open_location_at(
         &mut self,
         path: PathBuf,
@@ -367,7 +384,7 @@ impl App {
                 self.push_nav_history();
             }
             self.open_file(&path);
-            self.place_location_cursor(&path, line, column, source);
+            self.finish_location_open(&path, line, column, source);
             self.hide_chat_after_remote_location(source);
             return;
         }
@@ -521,7 +538,10 @@ impl App {
         }
         let result = match result {
             Ok(Location::Directory(_))
-                if matches!(request.source, Source::EditorLink { file_only: true }) =>
+                if matches!(
+                    request.source,
+                    Source::CommitDetails | Source::EditorLink { file_only: true }
+                ) =>
             {
                 Err(std::io::Error::new(
                     std::io::ErrorKind::IsADirectory,
@@ -563,7 +583,7 @@ impl App {
                 }
                 self.push_nav_history();
                 self.open_file_with_preloaded(&request.path, loaded);
-                self.place_location_cursor(
+                self.finish_location_open(
                     &request.path,
                     request.line,
                     request.column,
@@ -596,11 +616,14 @@ impl App {
                         &request.path,
                         error.to_string(),
                     );
-                } else if matches!(request.source, Source::EditorLink { .. }) {
-                    self.notify_warn(format!(
-                        "Cannot open {}: {error}",
-                        self.display_path(&request.path)
-                    ));
+                } else if matches!(
+                    request.source,
+                    Source::CommitDetails | Source::EditorLink { .. }
+                ) {
+                    self.remote_location_error(
+                        request.source,
+                        format!("Cannot open {}: {error}", self.display_path(&request.path)),
+                    );
                 } else {
                     self.remote_location_error(request.source, error.to_string());
                 }
@@ -657,7 +680,7 @@ impl App {
         }
     }
 
-    fn place_location_cursor(
+    fn finish_location_open(
         &mut self,
         path: &Path,
         line: Option<u32>,
@@ -667,6 +690,19 @@ impl App {
         let center = matches!(source, Source::Terminal | Source::EditorLink { .. });
         if center {
             self.terminal_panel_focused = false;
+        }
+        if source == Source::CommitDetails && self.explorer_contains_file_path(path) {
+            self.show_explorer_view();
+            let filtered_out =
+                self.explorer.find.filtering() && self.explorer.find_path(path).is_none();
+            if filtered_out {
+                self.explorer.find.filter = false;
+                self.explorer.prepare_find();
+                self.explorer.find.select_first = false;
+            }
+            if self.explorer.reveal_file_centered_deferred(path) || filtered_out {
+                self.refresh_explorer_tree_async();
+            }
         }
         if let Some(line) = line
             && let Some(editor) = self.editor_mut()
@@ -697,6 +733,10 @@ impl App {
     fn remote_location_error(&mut self, source: Source, error: String) {
         match source {
             Source::Chat => self.chat.error = Some(error),
+            Source::CommitDetails => {
+                self.status_message = error.clone();
+                self.notify_warn(error);
+            }
             Source::Markdown | Source::FileCommand | Source::EditorLink { .. } => {
                 self.notify_warn(error)
             }

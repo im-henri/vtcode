@@ -27,14 +27,15 @@ mod tests;
 #[path = "ui_commit_review.rs"]
 mod review;
 
-const ACTIONS: [&str; 5] = [
-    "‹ Newer",
-    "Older ›",
-    "Copy SHA",
-    "Copy message",
-    "Open diff",
+const OPEN_CURRENT_FILE: usize = 17;
+const ACTIONS: [(usize, &str, &str); 6] = [
+    (0, "‹ Newer", "‹"),
+    (1, "Older ›", "›"),
+    (2, "Copy SHA", "SHA"),
+    (3, "Copy message", "Message"),
+    (4, "Open diff", "Diff"),
+    (OPEN_CURRENT_FILE, "Open current file", "Open file"),
 ];
-const COMPACT_ACTIONS: [&str; ACTIONS.len()] = ["‹", "›", "SHA", "Message", "Diff"];
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InspectorLayout {
@@ -83,11 +84,7 @@ pub(crate) fn layout_in_area(area: Rect, expanded: bool, panes: PaneSizes) -> In
         return result;
     }
     result.title = Rect::new(content.x, content.y, content.width.min(19), 1);
-    let labels = if result.compact {
-        COMPACT_ACTIONS
-    } else {
-        ACTIONS
-    };
+    let labels = ACTIONS.map(|(_, label, compact)| if result.compact { compact } else { label });
     let total: u16 = labels
         .iter()
         .map(|label| label.width() as u16 + 3)
@@ -195,17 +192,21 @@ fn current_layout(app: &App) -> InspectorLayout {
 }
 
 fn actions(view: &InspectorLayout) -> impl Iterator<Item = (usize, Rect)> + '_ {
-    view.buttons.iter().copied().enumerate().chain([
-        (9, view.diff_toggle),
-        (6, view.hunk_previous),
-        (7, view.hunk_next),
-        (11, view.diff_changes),
-        (12, view.context_less),
-        (14, view.context_count),
-        (13, view.context_more),
-        (15, view.expand_all),
-        (16, view.collapse_all),
-    ])
+    ACTIONS
+        .iter()
+        .map(|&(action, _, _)| action)
+        .zip(view.buttons.iter().copied())
+        .chain([
+            (9, view.diff_toggle),
+            (6, view.hunk_previous),
+            (7, view.hunk_next),
+            (11, view.diff_changes),
+            (12, view.context_less),
+            (14, view.context_count),
+            (13, view.context_more),
+            (15, view.expand_all),
+            (16, view.collapse_all),
+        ])
 }
 
 fn obscured(app: &App) -> bool {
@@ -412,6 +413,12 @@ fn enabled(app: &App, action: usize) -> bool {
         12 => native_diff_ready(app) && app.commit_details.diff_context.lines > 0,
         13 => native_diff_ready(app) && app.commit_details.diff_context.lines < 999,
         15 | 16 => !app.commit_details.loading && !app.commit_details.data.files.is_empty(),
+        OPEN_CURRENT_FILE => {
+            app.source_control_enabled
+                && !app.commit_details.loading
+                && app.commit_details.error.is_none()
+                && app.commit_details.selected_file().is_some()
+        }
         _ => false,
     }
 }
@@ -547,6 +554,7 @@ fn activate(app: &mut App, action: usize) {
             app.commit_details.review.reveal = true;
             app.commit_details.focus = Focus::Files;
         }
+        OPEN_CURRENT_FILE => app.open_current_commit_file(),
         _ => {}
     }
 }
@@ -1465,16 +1473,11 @@ pub(crate) fn draw_in_area(f: &mut Frame, app: &mut App, area: Rect) {
         let style = base.fg(app.colors.ui.readable_foreground(color, bg, 4.5));
         row(f, area, "─".repeat(area.width as usize), style);
     }
-    let labels = if view.compact {
-        COMPACT_ACTIONS
-    } else {
-        ACTIONS
-    };
-    for (i, area) in view.buttons.iter().enumerate() {
+    for (&(action, label, compact), &area) in ACTIONS.iter().zip(&view.buttons) {
         let feedback = details
             .copy_feedback
             .as_ref()
-            .filter(|feedback| feedback.action == i);
+            .filter(|feedback| feedback.action == action);
         let label = if let Some(feedback) = feedback {
             match (feedback.copied, view.compact) {
                 (true, true) => "✓",
@@ -1482,15 +1485,17 @@ pub(crate) fn draw_in_area(f: &mut Frame, app: &mut App, area: Rect) {
                 (false, true) => "!",
                 (false, false) => "Failed",
             }
+        } else if view.compact {
+            compact
         } else {
-            labels[i]
+            label
         };
-        let focused = details.focus == Focus::Action(i);
+        let focused = details.focus == Focus::Action(action);
         let mut style = app.colors.ui.button_style(
             bg,
-            i == 4,
+            action == 4,
             focused || area.contains((app.mouse_col, app.mouse_row).into()),
-            enabled(app, i),
+            enabled(app, action),
         );
         if let Some(feedback) = feedback {
             let background = style.bg.unwrap_or(bg);
@@ -1505,7 +1510,7 @@ pub(crate) fn draw_in_area(f: &mut Frame, app: &mut App, area: Rect) {
         }
         row(
             f,
-            *area,
+            area,
             format!(" {label} "),
             if focused {
                 style.add_modifier(Modifier::UNDERLINED)
