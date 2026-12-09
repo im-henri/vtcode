@@ -41,6 +41,7 @@ pub(crate) struct Card {
     pub header: Rect,
     pub body: Rect,
     pub open: Rect,
+    pub open_current_file: Rect,
     pub first_row: usize,
     pub geometry: Geometry,
     pub scrollbars: [Option<HorizontalScrollbar>; 2],

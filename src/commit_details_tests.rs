@@ -491,7 +491,9 @@ fn commit_inspector_card_action_opens_the_pinned_historical_diff() {
 #[test]
 fn commit_inspector_opens_the_current_file_and_reveals_its_renamed_path() {
     use crate::app::SidebarView;
-    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
     use ratatui::{Terminal, backend::TestBackend};
     use std::time::Duration;
 
@@ -528,21 +530,29 @@ fn commit_inspector_opens_the_current_file_and_reveals_its_renamed_path() {
     app.wait_for_background(Duration::from_secs(5), |app| {
         !app.commit_details.loading && !app.explorer.find.loading
     });
-    app.commit_details.query = "old.txt".into();
-    app.commit_details.query_cursor = app.commit_details.query.len();
-
     let mut terminal = Terminal::new(TestBackend::new(175, 34)).unwrap();
     terminal
         .draw(|frame| crate::ui::draw(frame, &mut app))
         .unwrap();
-    let button = app
+    let card = app
         .commit_details
-        .layout
-        .as_ref()
-        .unwrap()
-        .buttons
-        .last()
+        .review
+        .visible
+        .iter()
+        .find(|card| app.commit_details.data.files[card.file].path == "src/new.txt")
         .unwrap();
+    assert_ne!(app.commit_details.selected_file(), Some(card.file));
+    let button = card.open_current_file;
+    assert_eq!(button.y, card.header.y);
+    assert!(
+        app.commit_details
+            .layout
+            .as_ref()
+            .unwrap()
+            .buttons
+            .iter()
+            .all(|area| !area.intersects(button))
+    );
     let label: String = (button.x..button.right())
         .map(|x| terminal.backend().buffer()[(x, button.y)].symbol())
         .collect();
@@ -564,6 +574,12 @@ fn commit_inspector_opens_the_current_file_and_reveals_its_renamed_path() {
     assert!(!current.exists());
 
     std::fs::write(&current, "working tree content\n").unwrap();
+    app.commit_details.query = "old.txt".into();
+    app.commit_details.query_cursor = app.commit_details.query.len();
+    app.commit_details.focus = crate::commit_details::Focus::Files;
+    terminal
+        .draw(|frame| crate::ui::draw(frame, &mut app))
+        .unwrap();
     let file = app.commit_details.selected_file().unwrap();
     let preview = load_diff(
         app.commit_details_root(),
@@ -572,7 +588,18 @@ fn commit_inspector_opens_the_current_file_and_reveals_its_renamed_path() {
         u64::MAX,
     )
     .unwrap();
-    crate::mouse::handle_mouse(&mut app, click);
+    crate::input_keyboard::handle_keyboard_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+    );
+    assert_eq!(
+        app.commit_details.focus,
+        crate::commit_details::Focus::OpenCurrentFile
+    );
+    crate::input_keyboard::handle_keyboard_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    );
     app.commit_details.diff_file = Some(file);
     app.install_commit_diff(preview);
     app.wait_for_background(Duration::from_secs(5), |app| {

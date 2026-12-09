@@ -1926,7 +1926,7 @@ fn remote_commit_details_and_hunks_are_exact_async_and_undoable() {
     assert!(app.editor().unwrap().read_only);
     assert!(app.should_render_diff_for_active_editor());
     app.open_commit_details(workspace.view_root.clone(), details);
-    app.open_current_commit_file();
+    app.open_current_commit_file(card.file);
     app.wait_for_background(Duration::from_secs(10), |app| {
         app.tabs[app.active_tab].kind == crate::app::TabKind::File
             && app.editor().is_some_and(|e| !e.bg_loading)

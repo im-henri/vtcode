@@ -87,6 +87,24 @@ pub(super) fn draw_controls(f: &mut Frame, app: &App, view: &InspectorLayout) {
     );
 }
 
+fn open_current_file_label(header_width: u16) -> &'static str {
+    match header_width {
+        44.. => " Open current file ",
+        27.. => " Open file ",
+        18.. => " File ",
+        _ => "",
+    }
+}
+
+pub(super) fn can_focus_current_file(app: &App, files: Rect) -> bool {
+    !files.is_empty()
+        && !open_current_file_label(files.width.saturating_sub(1)).is_empty()
+        && app
+            .commit_details
+            .selected_file()
+            .is_some_and(|file| app.can_open_current_commit_file(file))
+}
+
 /// Anchor the viewport by file and local row when asynchronous data replaces
 /// estimated heights above it. Loading a previous card must not move the code
 /// the user is reading.
@@ -150,8 +168,15 @@ fn cards(app: &mut App, area: Rect, filtered: &[usize]) -> Vec<Card> {
             area.width.saturating_sub(3),
             bottom.saturating_sub(body_y).saturating_sub(1),
         );
+        let current_width = open_current_file_label(header.width).width() as u16;
+        let open_current_file = Rect::new(
+            header.right() - current_width,
+            y,
+            current_width,
+            header.height,
+        );
         let open = if header.width >= 12 {
-            Rect::new(header.right() - 3, y, 3, header.height)
+            Rect::new(open_current_file.x - 3, y, 3, header.height)
         } else {
             Rect::default()
         };
@@ -161,6 +186,7 @@ fn cards(app: &mut App, area: Rect, filtered: &[usize]) -> Vec<Card> {
             header,
             body,
             open,
+            open_current_file,
             // The sticky header has its own screen row. Use the full offset
             // in the body so its last row fits above a horizontal scrollbar.
             first_row: first.saturating_sub(start),
@@ -177,7 +203,10 @@ fn header(f: &mut Frame, app: &App, card: &Card, selected: bool) {
         app.colors.ui.widget_foreground,
         bg,
         selected,
-        app.commit_details.focus == Focus::Files,
+        matches!(
+            app.commit_details.focus,
+            Focus::Files | Focus::OpenCurrentFile
+        ),
         card.header.contains((app.mouse_col, app.mouse_row).into()),
     );
     let row_bg = style.bg.unwrap_or(bg);
@@ -188,15 +217,15 @@ fn header(f: &mut Frame, app: &App, card: &Card, selected: bool) {
     } else {
         format!("+{} −{}", file.added, file.deleted)
     };
-    let stats_width = if card.header.width >= 25 {
-        stats.width() as u16 + 2
+    let actions_width = card.open.width + card.open_current_file.width;
+    let text_space = card.header.width.saturating_sub(5 + actions_width);
+    let stats_width = stats.width() as u16 + 2;
+    let stats_width = if text_space >= stats_width + 8 {
+        stats_width
     } else {
         0
     };
-    let text_width = card
-        .header
-        .width
-        .saturating_sub(5 + card.open.width + stats_width);
+    let text_width = text_space - stats_width;
     let expanded = !app.commit_details.review.collapsed.contains(&card.file);
     let path = if let Some(old) = &file.old_path {
         format!("{old} → {}", file.path)
@@ -218,7 +247,7 @@ fn header(f: &mut Frame, app: &App, card: &Card, selected: bool) {
     f.render_widget(Paragraph::new(Line::from(spans)).style(style), card.header);
     if stats_width > 0 {
         let area = Rect::new(
-            card.header.right() - card.open.width - stats_width,
+            card.header.right() - actions_width - stats_width,
             card.header.y,
             stats_width,
             card.header.height,
@@ -261,6 +290,25 @@ fn header(f: &mut Frame, app: &App, card: &Card, selected: bool) {
             card.open.contains((app.mouse_col, app.mouse_row).into()),
             !file.binary,
         ),
+    );
+    let focused = selected && app.commit_details.focus == Focus::OpenCurrentFile;
+    let mut button_style = app.colors.ui.button_style(
+        row_bg,
+        false,
+        focused
+            || card
+                .open_current_file
+                .contains((app.mouse_col, app.mouse_row).into()),
+        app.can_open_current_commit_file(card.file),
+    );
+    if focused {
+        button_style = button_style.add_modifier(Modifier::UNDERLINED);
+    }
+    row(
+        f,
+        card.open_current_file,
+        open_current_file_label(card.header.width),
+        button_style,
     );
 }
 
@@ -741,7 +789,12 @@ pub(super) fn click_card(app: &mut App, col: u16, row: u16) -> bool {
         return true;
     }
     app.commit_details.selected = position;
-    if card.open.contains(point) {
+    if card.open_current_file.contains(point) {
+        if app.can_open_current_commit_file(card.file) {
+            app.commit_details.focus = Focus::OpenCurrentFile;
+            app.open_current_commit_file(card.file);
+        }
+    } else if card.open.contains(point) {
         if app
             .commit_details
             .review

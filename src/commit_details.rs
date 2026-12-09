@@ -50,6 +50,7 @@ pub(crate) struct CommitData {
 pub(crate) enum Focus {
     #[default]
     Files,
+    OpenCurrentFile,
     Message,
     Filter,
     Diff,
@@ -795,10 +796,17 @@ impl App {
         self.load_commit_file_diff(index, file, None);
     }
 
-    pub(crate) fn open_current_commit_file(&mut self) {
-        let Some(index) = self.commit_details.selected_file() else {
+    pub(crate) fn can_open_current_commit_file(&self, index: usize) -> bool {
+        self.source_control_enabled
+            && !self.commit_details.loading
+            && self.commit_details.error.is_none()
+            && index < self.commit_details.data.files.len()
+    }
+
+    pub(crate) fn open_current_commit_file(&mut self, index: usize) {
+        if !self.can_open_current_commit_file(index) {
             return;
-        };
+        }
         let file = &self.commit_details.data.files[index];
         let root = self.commit_details_root();
         let path = if let Some(remote) = &self.remote_workspace {

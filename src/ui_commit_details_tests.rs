@@ -737,6 +737,11 @@ fn commit_review_stale_header_cannot_open_a_different_filtered_file() {
     app.commit_details
         .edit_filter(KeyCode::Null, KeyModifiers::NONE, Some("review_0.rs"));
     click(&mut app, old.open.x + 1, old.open.y);
+    click(
+        &mut app,
+        old.open_current_file.x + 1,
+        old.open_current_file.y,
+    );
     assert_eq!(app.tabs.len(), 1);
     assert_eq!(app.commit_details.selected_file(), Some(0));
     assert_eq!(app.commit_details.diff_file, Some(0));
@@ -1673,6 +1678,15 @@ fn commit_inspector_responsive_layout_stays_inside_terminal() {
                         );
                     }
                 }
+                for card in &app.commit_details.review.visible {
+                    if !card.open_current_file.is_empty() {
+                        assert_eq!(
+                            card.open_current_file.intersection(card.header),
+                            card.open_current_file
+                        );
+                        assert!(card.open.intersection(card.open_current_file).is_empty());
+                    }
+                }
             }
         }
     }
@@ -1697,7 +1711,8 @@ fn commit_inspector_preview_and_themes() {
             );
             let buffer = terminal.backend().buffer();
             let selected_foreground = buffer[(view.files.x + 3, view.files.y)].fg;
-            for x in view.files.x..view.files.right() - 4 {
+            let first_row = &app.commit_details.review.visible[0];
+            for x in view.files.x..first_row.open.x {
                 let cell = &buffer[(x, view.files.y)];
                 if !cell.symbol().trim().is_empty() {
                     assert_eq!(
@@ -2121,14 +2136,12 @@ fn commit_inspector_toolbar_skips_unavailable_controls_and_recovers_focus_after_
     assert_eq!(app.commit_details.focus, Focus::Action(7));
     app.commit_details.focus = Focus::Action(4);
     handle_key(&mut app, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(app.commit_details.focus, Focus::Action(OPEN_CURRENT_FILE));
-    handle_key(&mut app, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     assert_eq!(app.commit_details.focus, Focus::Action(9));
     handle_key(
         &mut app,
         KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
     );
-    assert_eq!(app.commit_details.focus, Focus::Action(OPEN_CURRENT_FILE));
+    assert_eq!(app.commit_details.focus, Focus::Action(4));
     app.commit_details.focus = Focus::Action(7);
     let mut narrow = Terminal::new(TestBackend::new(40, 34)).unwrap();
     narrow.draw(|frame| draw(frame, &mut app)).unwrap();

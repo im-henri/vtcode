@@ -27,14 +27,12 @@ mod tests;
 #[path = "ui_commit_review.rs"]
 mod review;
 
-const OPEN_CURRENT_FILE: usize = 17;
-const ACTIONS: [(usize, &str, &str); 6] = [
+const ACTIONS: [(usize, &str, &str); 5] = [
     (0, "‹ Newer", "‹"),
     (1, "Older ›", "›"),
     (2, "Copy SHA", "SHA"),
     (3, "Copy message", "Message"),
     (4, "Open diff", "Diff"),
-    (OPEN_CURRENT_FILE, "Open current file", "Open file"),
 ];
 
 #[derive(Clone, Debug, Default)]
@@ -413,12 +411,6 @@ fn enabled(app: &App, action: usize) -> bool {
         12 => native_diff_ready(app) && app.commit_details.diff_context.lines > 0,
         13 => native_diff_ready(app) && app.commit_details.diff_context.lines < 999,
         15 | 16 => !app.commit_details.loading && !app.commit_details.data.files.is_empty(),
-        OPEN_CURRENT_FILE => {
-            app.source_control_enabled
-                && !app.commit_details.loading
-                && app.commit_details.error.is_none()
-                && app.commit_details.selected_file().is_some()
-        }
         _ => false,
     }
 }
@@ -554,7 +546,6 @@ fn activate(app: &mut App, action: usize) {
             app.commit_details.review.reveal = true;
             app.commit_details.focus = Focus::Files;
         }
-        OPEN_CURRENT_FILE => app.open_current_commit_file(),
         _ => {}
     }
 }
@@ -717,6 +708,9 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
             if view.files.height > 0 {
                 stops.push(Focus::Files);
             }
+            if review::can_focus_current_file(app, view.files) {
+                stops.push(Focus::OpenCurrentFile);
+            }
             if view.filter.height > 0 {
                 stops.push(Focus::Filter);
             }
@@ -742,6 +736,11 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Enter | KeyCode::Char(' ') if focus == Focus::Files => {
             if let Some(file) = app.commit_details.selected_file() {
                 review::toggle(app, file);
+            }
+        }
+        KeyCode::Enter | KeyCode::Char(' ') if focus == Focus::OpenCurrentFile => {
+            if let Some(file) = app.commit_details.selected_file() {
+                app.open_current_commit_file(file);
             }
         }
         KeyCode::Left | KeyCode::Right if focus == Focus::Files => {
@@ -862,6 +861,7 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
     }
     if selected_before != app.commit_details.selected
         || app.commit_details.focus == Focus::Files && focus != Focus::Files
+        || app.commit_details.focus == Focus::OpenCurrentFile && focus != Focus::OpenCurrentFile
         || focus == Focus::Files
             && matches!(
                 key.code,
@@ -1420,6 +1420,7 @@ pub(crate) fn draw_in_area(f: &mut Frame, app: &mut App, area: Rect) {
     app.commit_details.layout = Some(view.clone());
     let focus_visible = match app.commit_details.focus {
         Focus::Files => view.files.height > 0,
+        Focus::OpenCurrentFile => review::can_focus_current_file(app, view.files),
         Focus::Diff => view.files.height > 0,
         Focus::Message => view.overview.height > 0,
         Focus::Filter => view.filter.height > 0,
