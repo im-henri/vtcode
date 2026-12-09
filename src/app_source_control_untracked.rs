@@ -232,6 +232,7 @@ impl App {
     }
 
     fn rebuild_source_control_rows(&mut self, focused: Option<ChangeKey>) {
+        self.invalidate_review_queue();
         let folders = &self.untracked_folders.folders;
         self.untracked_folders.rows = folders
             .values()

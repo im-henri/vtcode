@@ -1,6 +1,7 @@
-use crate::app::{ActivePane, App, SidebarView, TabKind};
+use crate::app::{ActivePane, App, DiffMode, DiffRenderCache, SidebarView, TabKind};
 use ratatui::layout::Rect;
 use std::path::Path;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReviewView {
@@ -22,6 +23,19 @@ pub(crate) struct ReviewMode {
     history: bool,
     diff_preview: Option<TabKind>,
     pub(crate) sidebar_header: Option<Rect>,
+    pub(crate) queue: crate::review_queue::Queue,
+    pub(crate) patch: Patch,
+    pub(crate) queue_area: Option<Rect>,
+    pub(crate) actions: Vec<(Rect, crate::ui_review_mode::Action)>,
+    section_anchor: Option<u64>,
+    editor_previews: rustc_hash::FxHashSet<u64>,
+    browser_previews: Vec<u64>,
+}
+
+#[derive(Default)]
+pub(crate) struct Patch {
+    pub(crate) full_file: bool,
+    full: Option<Arc<DiffRenderCache>>,
 }
 
 impl App {
@@ -83,7 +97,23 @@ impl App {
             history: false,
             diff_preview: None,
             sidebar_header: None,
+            queue: Default::default(),
+            patch: Default::default(),
+            queue_area: None,
+            actions: Vec::new(),
+            section_anchor: None,
+            editor_previews: self
+                .tabs
+                .iter()
+                .chain(self.groups.iter().flat_map(|group| &group.tabs))
+                .filter(|tab| tab.preview)
+                .map(|tab| tab.editor.navigation_id)
+                .collect(),
+            browser_previews: Vec::new(),
         });
+        for group in &mut self.groups {
+            group.clear_hit_areas();
+        }
         self.clear_drag_states();
         self.dismiss_vtcomplete();
         self.select_review_view(ReviewView::Changes);
@@ -108,6 +138,18 @@ impl App {
         {
             self.force_close_tab_view(id);
         }
+        for id in mode.browser_previews {
+            if let Some((group, index)) = self.tab_location(id) {
+                let tab = if group == self.active_group {
+                    &self.tabs[index]
+                } else {
+                    &self.groups[group].tabs[index]
+                };
+                if tab.preview && !tab.has_unsaved_changes() {
+                    self.force_close_tab_view(id);
+                }
+            }
+        }
         if let Some((group, index)) = mode.editor_view.and_then(|id| self.tab_location(id))
             && self.group_in_current_desk(group)
         {
@@ -120,11 +162,21 @@ impl App {
     }
 
     pub(crate) fn select_review_view(&mut self, view: ReviewView) {
+        let changed = self.review_view() != Some(view);
         let Some(mode) = self.review_mode.as_mut() else {
             return;
         };
         let history = view == ReviewView::History;
         mode.history = history;
+        if changed {
+            mode.section_anchor = self
+                .tabs
+                .get(self.active_tab)
+                .map(|tab| tab.editor.navigation_id);
+        }
+        if view == ReviewView::Changes {
+            mode.queue.dirty = true;
+        }
         self.sc_graph_focused = history;
         self.source_control_input_mode = false;
         self.sc_context_active = false;
@@ -136,6 +188,35 @@ impl App {
             self.show_explorer_view();
         } else {
             self.show_source_control_sidebar();
+        }
+    }
+
+    pub(crate) fn review_browse_waiting(&self) -> bool {
+        matches!(
+            self.review_view(),
+            Some(ReviewView::Files | ReviewView::History)
+        ) && self.review_mode.as_ref().is_some_and(|mode| {
+            self.tabs
+                .get(self.active_tab)
+                .map(|tab| tab.editor.navigation_id)
+                == mode.section_anchor
+                && self.active_pane == ActivePane::Explorer
+        })
+    }
+
+    pub(crate) fn protect_editor_preview(&self, id: u64) -> bool {
+        self.in_review_mode()
+            && self
+                .review_mode
+                .as_ref()
+                .is_some_and(|mode| mode.editor_previews.contains(&id))
+    }
+
+    pub(crate) fn record_review_browser_preview(&mut self, id: u64) {
+        if self.in_review_mode()
+            && let Some(mode) = &mut self.review_mode
+        {
+            mode.browser_previews.push(id);
         }
     }
 
@@ -176,6 +257,16 @@ impl App {
             .then_some((kind, tab.editor.navigation_id))
     }
 
+    pub(crate) fn close_review_diff(&mut self) {
+        let slot = self
+            .review_mode
+            .as_mut()
+            .and_then(|mode| mode.diff_preview.take());
+        if let Some((_, id)) = slot.and_then(|kind| self.replaceable_review_diff(kind)) {
+            self.force_close_tab_view(id);
+        }
+    }
+
     pub(crate) fn open_review_diff(
         &mut self,
         path: &Path,
@@ -185,7 +276,7 @@ impl App {
     ) -> Option<TabKind> {
         let slot = self.review_mode.as_ref()?.diff_preview;
         let previous = slot.and_then(|kind| self.replaceable_review_diff(kind));
-        let replace = self.open_source_control_preview_diff(
+        let replace = self.open_review_preview_diff(
             path,
             deleted,
             staged,
@@ -204,5 +295,28 @@ impl App {
             }
         }
         Some(kind)
+    }
+
+    pub(crate) fn prepare_review_patch(&mut self) {
+        if !self.in_change_review() || !self.should_render_diff_for_active_editor() {
+            return;
+        }
+        let mode = self.review_mode.as_mut().unwrap();
+        self.diff_mode = DiffMode::Inline;
+        if self.diff_render_cache.context_lines.is_none() {
+            mode.patch.full = Some(self.diff_render_cache.clone());
+        }
+        let Some(full) = &mode.patch.full else {
+            return;
+        };
+        let compact = self.diff_render_cache.context_lines.is_some();
+        if mode.patch.full_file == compact {
+            self.diff_render_cache = if mode.patch.full_file {
+                full.clone()
+            } else {
+                Arc::new(full.with_expanded_context(3, None, &[]))
+            };
+            self.diff_inline_scroll = Default::default();
+        }
     }
 }

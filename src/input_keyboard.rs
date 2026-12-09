@@ -154,6 +154,9 @@ pub(crate) fn handle_keyboard_event_inner(app: &mut App, key: crossterm::event::
     if let Some(quit) = input_dialogs::handle_menu_key(app, key) {
         return quit;
     }
+    if crate::ui_review_mode::inspector_key(app, key) {
+        return false;
+    }
 
     // Source control commit message input (sidebar mode)
     if let Some(quit) = input_keyboard_dialogs::handle_commit_input_key(app, key) {
@@ -1180,7 +1183,11 @@ fn dispatch_shortcut_command(app: &mut App, cmd_id: &str) {
             app.toggle_terminal_sidebar();
         }
         "close_tab" => {
-            app.close_tab(app.active_tab);
+            if app.in_change_review() {
+                app.exit_review_mode();
+            } else {
+                app.close_tab(app.active_tab);
+            }
         }
         "palette" => {
             app.open_palette();
@@ -1223,7 +1230,11 @@ fn dispatch_shortcut_command(app: &mut App, cmd_id: &str) {
             crate::ui_panels::toggle_problems(app);
         }
         command if let Some(previous) = tab_shortcut_direction(command) => {
-            crate::vim::app_host::switch_tab(app, previous, 1);
+            if app.in_change_review() {
+                app.step_review_file(if previous { -1 } else { 1 });
+            } else {
+                crate::vim::app_host::switch_tab(app, previous, 1);
+            }
         }
         "clipboard_history" => {
             // Ctrl+Shift+V: cycle paste from clipboard history

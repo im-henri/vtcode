@@ -239,6 +239,7 @@ mod process_usage;
 mod relaunch;
 mod remote;
 mod remote_targets;
+mod review_queue;
 mod rope_changes;
 mod rope_line_blocks;
 mod scope_bubble_config;

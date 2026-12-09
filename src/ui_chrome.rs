@@ -1837,8 +1837,9 @@ pub(crate) fn draw_editor_section_with_pending_diff(
         .as_ref()
         .and_then(|tree| tree.leaves().first().copied())
         .unwrap_or(app.active_group);
-    let show_chrome = !app.zen_mode;
-    let is_split = app.split_active();
+    let review = app.in_review_mode();
+    let show_chrome = !app.zen_mode && !review;
+    let is_split = !review && app.split_active();
     let current_tab_kind = app.tabs.get(app.active_tab).map(|tab| tab.kind);
     if !is_split || app.split_tree.is_none() {
         app.split_dividers.clear();
@@ -1854,6 +1855,26 @@ pub(crate) fn draw_editor_section_with_pending_diff(
     app.diff_nav_prev_area = None;
     app.diff_nav_next_area = None;
     app.diff_layout_toggle_area = None;
+
+    if app.in_change_review() {
+        app.tab_bar_area = None;
+        app.settings_editor_active = false;
+        crate::ui_review_mode::draw_inspector(f, app, area);
+        return;
+    }
+    if app.review_browse_waiting() {
+        app.tab_bar_area = None;
+        app.settings_editor_active = false;
+        app.code_area = None;
+        app.gutter_area = None;
+        app.minimap_area = None;
+        app.scrollbar_area = None;
+        app.h_scrollbar_area = None;
+        app.editor_area = Some(area);
+        app.viewport = Some(area);
+        crate::ui_review_mode::draw_empty_inspector(f, app, area);
+        return;
+    }
 
     // In split mode, each pane draws its own tab bar — skip top-level chrome
     let show_tabs =

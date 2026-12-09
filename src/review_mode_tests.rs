@@ -40,6 +40,16 @@ fn click_view(app: &mut App, view: ReviewView) {
     click(app, button.x + button.width / 2, button.y);
 }
 
+fn click_action(app: &mut App, action: Action) {
+    let mode = app.review_mode.as_ref().unwrap();
+    let (area, _) = mode
+        .actions
+        .iter()
+        .find(|(_, candidate)| *candidate == action)
+        .expect("review action is enabled");
+    click(app, area.x + area.width / 2, area.y);
+}
+
 fn line(buffer: &Buffer, area: Rect, row: u16) -> String {
     (area.x..area.right())
         .map(|x| buffer[(x, row)].symbol())
@@ -291,6 +301,127 @@ fn review_mode_opens_live_diffs_and_historical_commits_from_the_sidebar() {
     assert!(
         app.tab_kind_location(TabKind::Diff(working_tree_diff))
             .is_none()
+    );
+}
+
+#[test]
+fn review_mode_queues_each_file_once_and_reopens_a_worktree_comparison_after_a_write() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap();
+    let repo = git2::Repository::init(&root).unwrap();
+    let alpha = root.join("alpha.txt");
+    let beta = root.join("beta.txt");
+    let original = (0..60)
+        .map(|i| format!("original line {i}\n"))
+        .collect::<String>();
+    std::fs::write(&alpha, &original).unwrap();
+    std::fs::write(&beta, "previous beta\n").unwrap();
+    let mut index = repo.index().unwrap();
+    for name in ["alpha.txt", "beta.txt"] {
+        index.add_path(Path::new(name)).unwrap();
+    }
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let signature = git2::Signature::now("Review Test", "review@example.com").unwrap();
+    repo.commit(Some("HEAD"), &signature, &signature, "Baseline", &tree, &[])
+        .unwrap();
+
+    let staged = original.replace("original line 20\n", "staged edit\n");
+    std::fs::write(&alpha, &staged).unwrap();
+    index.add_path(Path::new("alpha.txt")).unwrap();
+    index.write().unwrap();
+    std::fs::write(&alpha, staged.replace("original line 40\n", "agent edit\n")).unwrap();
+    std::fs::write(&beta, "updated beta\n").unwrap();
+    let mut app = App::new_deferred(root.clone());
+    app.workspace_watcher_active = true;
+    app.open_file(&beta);
+    app.wait_for_background(TIMEOUT, |app| app.editor().is_some_and(|ed| !ed.bg_loading));
+    app.new_file();
+    app.create_split_group_dir(app.active_tab, crate::app::SplitDirection::Horizontal);
+    let editor_view = app.editor().unwrap().navigation_id;
+    assert!(app.split_active());
+    let mut terminal = Terminal::new(TestBackend::new(136, 28)).unwrap();
+    draw(&mut terminal, &mut app);
+    assert!(!app.split_dividers.is_empty());
+    click_mode(&mut app);
+    app.wait_for_background(TIMEOUT, |app| {
+        app.source_control_files.len() == 3 && !app.bg_git_status_running
+    });
+    draw(&mut terminal, &mut app);
+    app.wait_for_background(TIMEOUT, App::can_mark_reviewed);
+    draw(&mut terminal, &mut app);
+    let queue = &app.review_mode.as_ref().unwrap().queue;
+    assert_eq!(queue.pending, 2);
+    assert_eq!(queue.files.len(), 2);
+    assert_eq!(queue.selection, Some((0, false)));
+    assert!(queue.files[0].versions.iter().all(Option::is_some));
+    assert!(app.tab_bar_area.is_none() && app.split_dividers.is_empty());
+    assert_eq!(app.diff_render_cache.context_lines, Some(3));
+    click_action(&mut app, Action::FullFile);
+    assert_eq!(app.diff_render_cache.context_lines, None);
+    draw(&mut terminal, &mut app);
+    click_action(&mut app, Action::FullFile);
+    assert_eq!(app.diff_render_cache.context_lines, Some(3));
+
+    crate::input_keyboard::handle_keyboard_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+    );
+    app.wait_for_background(TIMEOUT, App::can_mark_reviewed);
+    draw(&mut terminal, &mut app);
+    let queue = &app.review_mode.as_ref().unwrap().queue;
+    assert_eq!(queue.selection, Some((0, true)));
+    assert_eq!(queue.pending, 2);
+    assert_eq!(queue.files[0].reviewed, [true, false]);
+
+    click_action(&mut app, Action::Mark);
+    app.wait_for_background(TIMEOUT, App::can_mark_reviewed);
+    draw(&mut terminal, &mut app);
+    let queue = &app.review_mode.as_ref().unwrap().queue;
+    assert_eq!(queue.selection, Some((1, false)));
+    assert_eq!(queue.reviewed, 1);
+    click_action(&mut app, Action::Mark);
+    draw(&mut terminal, &mut app);
+    let queue = &app.review_mode.as_ref().unwrap().queue;
+    assert_eq!(queue.selection, None);
+    assert_eq!(queue.reviewed, 2);
+    let screen = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(screen.contains("Review complete"));
+    click_mode(&mut app);
+    draw(&mut terminal, &mut app);
+    assert_eq!(app.editor().unwrap().navigation_id, editor_view);
+    assert!(!app.split_dividers.is_empty());
+
+    std::fs::write(
+        &alpha,
+        staged.replace("original line 40\n", "revised agent edit\n"),
+    )
+    .unwrap();
+    workspace_changes(&mut app, &root, &[&alpha]);
+    app.wait_for_background(TIMEOUT, |app| !app.bg_git_status_running);
+    draw(&mut terminal, &mut app);
+    click_mode(&mut app);
+    draw(&mut terminal, &mut app);
+    app.wait_for_background(TIMEOUT, App::can_mark_reviewed);
+    draw(&mut terminal, &mut app);
+    let queue = &app.review_mode.as_ref().unwrap().queue;
+    assert_eq!(queue.selection, Some((0, false)));
+    assert_eq!(queue.pending, 1);
+    assert_eq!(queue.reviewed, 1);
+    assert_eq!(queue.files[0].reviewed, [false, true]);
+    assert!(queue.files[1].done());
+    assert!(
+        app.editor()
+            .unwrap()
+            .rope
+            .to_string()
+            .contains("revised agent edit")
     );
 }
 

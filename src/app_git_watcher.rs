@@ -103,6 +103,7 @@ impl App {
         if !self.source_control_enabled {
             return;
         }
+        self.invalidate_reviewed_paths(&paths, metadata);
         // Open-file diffs react immediately; status lists can wait for a quiet
         // interval. Saves, Git actions and explicit refreshes bypass this queue.
         if metadata {

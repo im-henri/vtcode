@@ -465,7 +465,13 @@ impl App {
             }
             "open_file" | "open_file_path" => self.begin_open_file_browser(),
             "new_file" => self.new_file(),
-            "close_tab" | "close_tab_menu" => self.close_tab(self.active_tab),
+            "close_tab" | "close_tab_menu" => {
+                if self.in_change_review() {
+                    self.exit_review_mode();
+                } else {
+                    self.close_tab(self.active_tab);
+                }
+            }
             "close_saved" => self.close_saved_tabs(),
             "close_others" => {
                 let active = self.active_tab;

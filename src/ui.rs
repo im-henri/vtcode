@@ -466,6 +466,11 @@ fn draw_workbench(f: &mut Frame, app: &mut App, pending_diff: bool) {
     let show_menu_bar = app.show_menu_bar || review;
     if review && let Some(mode) = &mut app.review_mode {
         mode.sidebar_header = None;
+        mode.queue_area = None;
+        mode.actions.clear();
+    }
+    if review && !app.rendering_background_window {
+        app.sync_review_queue();
     }
     let menu_bar_height: u16 = u16::from(!detached && (app.zen_mode || show_menu_bar));
     let show_status = !app.zen_mode && app.show_status_bar;

@@ -494,6 +494,7 @@ pub(crate) struct App {
     pub zen_mode: bool,
     pub zen_pre_state: Option<(bool, bool, bool, bool, bool, bool)>, // (explorer, minimap, panel, tab_bar, status_bar, activity_bar)
     pub(crate) review_mode: Option<crate::app_review_mode::ReviewMode>,
+    pub(crate) review_progress: crate::review_queue::Progress,
     pub(crate) navigation: crate::app_navigation::NavigationHistory,
     // Tab activation history
     pub tab_mru_order: Vec<usize>, // Tab indices in most-recently-used order
@@ -1609,6 +1610,7 @@ impl App {
             zen_mode: false,
             zen_pre_state: None,
             review_mode: None,
+            review_progress: Default::default(),
             navigation: crate::app_navigation::NavigationHistory::default(),
             tab_mru_order: Vec::new(),
             settings_active: false,

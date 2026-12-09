@@ -137,6 +137,9 @@ pub(crate) fn handle_key(
         }
         return;
     }
+    if review && app.in_change_review() && crate::ui_review_mode::queue_key(app, code, modifiers) {
+        return;
+    }
     match code {
         KeyCode::Char('a' | 'A')
             if modifiers.contains(KeyModifiers::CONTROL) && !app.sc_graph_focused =>
@@ -693,7 +696,9 @@ fn draw(f: &mut Frame, app: &mut App, content_area: Rect) {
         return;
     }
     let panels = Panels::new(app, content_area);
-    if !panels.changes.is_empty() {
+    if app.in_change_review() {
+        crate::ui_review_mode::draw_queue(f, app, panels.changes);
+    } else if !panels.changes.is_empty() {
         draw_sc_changes_panel(f, app, panels.changes);
     }
     if !panels.graph.is_empty() {

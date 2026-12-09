@@ -81,6 +81,7 @@ struct SourceControlIdentity {
 enum SourceControlOpen {
     Editor,
     Preview(Option<TabKind>),
+    Review(Option<TabKind>),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -346,6 +347,17 @@ fn finish_refresh(
 impl DiffTabs {
     pub(crate) fn is_source_control_diff(&self, id: u64) -> bool {
         self.source_control.contains_key(&id)
+    }
+
+    pub(crate) fn source_control_diff_is_current(&self, id: u64) -> bool {
+        self.source_control.get(&id).is_some_and(|origin| {
+            origin.revisions.is_some()
+                && !origin.loading_preview
+                && !origin.dirty.git
+                && !origin.dirty.worktree
+                && !origin.inflight.git
+                && !origin.inflight.worktree
+        })
     }
 
     pub(crate) fn row_scroll_mut(
@@ -1689,6 +1701,23 @@ impl App {
         )
     }
 
+    pub(crate) fn open_review_preview_diff(
+        &mut self,
+        path: &Path,
+        deleted: bool,
+        staged: bool,
+        repository: &Path,
+        slot: Option<TabKind>,
+    ) -> bool {
+        self.open_source_control_diff_with_placement(
+            path,
+            deleted,
+            staged,
+            Some(repository.to_owned()),
+            SourceControlOpen::Review(slot),
+        )
+    }
+
     fn open_source_control_diff_with_placement(
         &mut self,
         path: &Path,
@@ -1697,10 +1726,13 @@ impl App {
         repository: Option<PathBuf>,
         placement: SourceControlOpen,
     ) -> bool {
-        self.auto_save_on_focus_change();
-        self.push_nav_history();
+        let review = matches!(placement, SourceControlOpen::Review(_));
+        if !review {
+            self.auto_save_on_focus_change();
+            self.push_nav_history();
+        }
         let path = Self::open_target_path(path);
-        let preview = matches!(placement, SourceControlOpen::Preview(_));
+        let preview = !matches!(placement, SourceControlOpen::Editor);
         let matches = |tab: &Tab| {
             matches!(tab.kind, TabKind::Diff(_))
                 && self.diff_tabs.staged_for_tab(tab) == Some(staged)
@@ -1720,12 +1752,14 @@ impl App {
         };
         let (existing, replace_preview) = match placement {
             SourceControlOpen::Editor => (self.tabs.iter().position(matches), false),
-            SourceControlOpen::Preview(slot) => {
+            SourceControlOpen::Preview(slot) | SourceControlOpen::Review(slot) => {
                 let current = self.tabs.iter().position(|tab| {
                     slot == Some(tab.kind) && !tab.editor.load_failed && matches(tab)
                 });
                 if let Some(index) = current {
                     (Some(index), true)
+                } else if review {
+                    (None, true)
                 } else {
                     let kept = self.tabs.iter().position(|tab| {
                         slot != Some(tab.kind)
@@ -1757,14 +1791,18 @@ impl App {
             self.active_tab = index;
         } else {
             let limit = self.large_file_threshold_mb.saturating_mul(1024 * 1024);
-            let cached = self.diff_tabs.recent.take(
-                &path,
-                repository.as_deref(),
-                staged,
-                deleted,
-                limit,
-                std::time::Instant::now(),
-            );
+            let cached = (!review)
+                .then(|| {
+                    self.diff_tabs.recent.take(
+                        &path,
+                        repository.as_deref(),
+                        staged,
+                        deleted,
+                        limit,
+                        std::time::Instant::now(),
+                    )
+                })
+                .flatten();
             let mut editor = if let Some(cached) = &cached {
                 cached.editor(self.new_editor(), limit)
             } else if deleted || staged || preview {

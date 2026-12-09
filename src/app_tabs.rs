@@ -1157,6 +1157,7 @@ impl App {
         self.active_tab = self.insert_tab_after_active(tab);
         self.touch_tab_mru(self.active_tab);
         if preview {
+            self.record_review_browser_preview(self.tabs[self.active_tab].editor.navigation_id);
             self.replace_other_preview_tab();
         }
     }
@@ -1165,6 +1166,7 @@ impl App {
         let replace = self.tabs.iter().enumerate().position(|(index, tab)| {
             index != self.active_tab
                 && tab.preview
+                && !self.protect_editor_preview(tab.editor.navigation_id)
                 && matches!(tab.kind, TabKind::File | TabKind::Diff(_))
         });
         if let Some(index) = replace {

@@ -868,7 +868,9 @@ impl App {
     ) {
         // These paths are authoritative for diff invalidation even when the
         // status collector needs its unwatched-workspace full-scan fallback.
-        self.refresh_source_control_for_paths(Some(paths.into_iter().collect()));
+        let paths = paths.into_iter().collect();
+        self.invalidate_reviewed_paths(&paths, false);
+        self.refresh_source_control_for_paths(Some(paths));
     }
 
     pub(crate) fn refresh_source_control_for_paths(
@@ -1476,6 +1478,10 @@ impl App {
     }
 
     pub(crate) fn open_source_control_change(&mut self, idx: usize, keep_open: bool) {
+        if self.in_change_review() {
+            self.inspect_review_change(idx);
+            return;
+        }
         let change = match self.source_control_view_files().get(idx) {
             Some(c) => c.clone(),
             None => return,
@@ -1492,13 +1498,8 @@ impl App {
         }
         let repository = self.source_control_root().to_owned();
         let deleted = change.status == 'D';
-        let review = if self.reviewing_source_control() && self.enable_preview_tabs {
-            self.open_review_diff(&file_path, deleted, change.staged, &repository)
-        } else {
-            None
-        };
-        let opened = review.or_else(|| {
-            self.with_source_control_preview(|app, slot| {
+        let opened = self
+            .with_source_control_preview(|app, slot| {
                 app.open_source_control_preview_diff(
                     &file_path,
                     deleted,
@@ -1515,8 +1516,7 @@ impl App {
                     Some(repository),
                 );
                 self.tabs.get(self.active_tab).map(|tab| tab.kind)
-            })
-        });
+            });
         if keep_open
             && let Some(kind @ crate::app::TabKind::Diff(_)) = opened
             && let Some((group, index)) = self.tab_kind_location(kind)

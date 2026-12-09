@@ -121,7 +121,13 @@ pub(crate) fn click_body(app: &mut App, col: u16, row: u16, modifiers: KeyModifi
             return true;
         }
         if hits(panels.changes) {
-            click_changes(app, panels.changes, point, modifiers);
+            if app.in_change_review() {
+                if let Some(index) = crate::ui_review_mode::queue_row(app, col, row) {
+                    app.select_review_file(index);
+                }
+            } else {
+                click_changes(app, panels.changes, point, modifiers);
+            }
         } else if hits(panels.graph) {
             app.source_control_input_mode = false;
             app.sc_graph_focused = true;
@@ -220,6 +226,9 @@ pub(crate) fn right_click(app: &mut App, col: u16, row: u16) -> bool {
     {
         return false;
     }
+    if app.in_change_review() {
+        return true;
+    }
     if app.source_control_repository_state == State::Available
         && let Some(panels) = Panels::visible(app)
         && panels.changes.contains(point)
@@ -278,6 +287,10 @@ pub(crate) fn scroll(app: &mut App, col: u16, row: u16, down: bool) -> bool {
                 (app.git_log.len() + usize::from(app.git_history_has_footer())).saturating_sub(1);
             app.git_log_scroll = step(app.git_log_scroll, app.scroll_speed, max);
         } else if panels.changes.contains(point) {
+            if app.in_change_review() {
+                crate::ui_review_mode::scroll_queue(app, down);
+                return true;
+            }
             let max = app
                 .source_control_layout()
                 .max_scroll(usize::from(changes_list_area(app, panels.changes).height));
