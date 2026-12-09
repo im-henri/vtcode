@@ -558,7 +558,9 @@ fn commit_inspector_opens_the_current_file_and_reveals_its_renamed_path() {
         .unwrap();
     assert_ne!(app.commit_details.selected_file(), Some(card.file));
     let button = card.open_current_file;
+    let diff_button = card.open;
     assert_eq!(button.y, card.header.y);
+    assert_eq!(button.width, 3);
     assert!(
         app.commit_details
             .layout
@@ -571,13 +573,43 @@ fn commit_inspector_opens_the_current_file_and_reveals_its_renamed_path() {
     let label: String = (button.x..button.right())
         .map(|x| terminal.backend().buffer()[(x, button.y)].symbol())
         .collect();
-    assert_eq!(label.trim(), "Open current file");
+    assert_eq!(label, " ▤ ");
+    let tooltip_visible = |terminal: &Terminal<TestBackend>| {
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+            .contains("Open Current File")
+    };
+    assert!(!tooltip_visible(&terminal));
     let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: button.x + 1,
         row: button.y,
         modifiers: KeyModifiers::NONE,
     };
+
+    for (column, hovered) in [(button.x + 1, true), (diff_button.x + 1, false)] {
+        crate::mouse::handle_mouse(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Moved,
+                column,
+                ..click
+            },
+        );
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        assert_eq!(tooltip_visible(&terminal), hovered);
+        assert_eq!(
+            terminal.backend().buffer()[(button.x + 1, button.y)].symbol(),
+            "▤"
+        );
+    }
 
     crate::mouse::handle_mouse(&mut app, click);
     crate::mouse::handle_mouse(

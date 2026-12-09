@@ -166,7 +166,7 @@ fn handle_mouse_workbench(app: &mut App, mouse: event::MouseEvent) {
     handle_mouse_inner(app, mouse);
     if mouse.kind == MouseEventKind::Moved {
         app.mouse_hover_changed |= crate::ui_minimap_resize::hover_changed(app, previous)
-            || crate::ui_commit_details::scrollbar_hover_changed(app, previous)
+            || crate::ui_commit_details::hover_changed(app, previous)
             || crate::ui_search_panel::scrollbar_hover_changed(app, previous)
             || crate::ui_desks::visible_controls(app).is_some_and(|controls| {
                 controls.sidebar_button_at(previous)

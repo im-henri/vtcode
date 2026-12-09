@@ -2344,11 +2344,7 @@ fn commit_inspector_copies_file_labels_and_toolbar_text_without_activating_them(
         (view.title.x, view.title.y, "Commit a4c8d21"),
         (view.expand_all.x + 1, view.expand_all.y, "Expand all"),
         (card.header.x + 5, card.header.y, path),
-        (
-            card.open_current_file.x + 1,
-            card.open_current_file.y,
-            "Open current file",
-        ),
+        (card.open_current_file.x + 1, card.open_current_file.y, "▤"),
     ] {
         let end = x + label.width() as u16;
         for (kind, column) in [

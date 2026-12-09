@@ -817,6 +817,7 @@ fn draw_overlays(f: &mut Frame, app: &mut App) {
     crate::ui_extensions::draw_tooltip(f, app);
     crate::ui_explorer_find::draw_tooltip(f, app);
     ui_chrome::draw_navigation_tooltip(f, app);
+    crate::ui_commit_details::draw_tooltip(f, app);
     crate::ui_source_control::draw_action_tooltip(f, app);
     crate::ui_source_control::draw_file_tooltip(f, app);
     crate::ui_panels::draw_tooltip(f, app);

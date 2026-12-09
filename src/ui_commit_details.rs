@@ -5,7 +5,7 @@ use std::ops::Range;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Paragraph},
@@ -1075,17 +1075,37 @@ pub(crate) fn captured_scrollbar_mouse(app: &mut App, mouse: MouseEvent) -> bool
     true
 }
 
-pub(crate) fn scrollbar_hover_changed(app: &App, previous: ratatui::layout::Position) -> bool {
+pub(crate) fn draw_tooltip(f: &mut Frame, app: &App) {
+    if !app.commit_details.visible || obscured(app) {
+        return;
+    }
+    let point = (app.mouse_col, app.mouse_row).into();
+    if let Some(area) = app
+        .commit_details
+        .review
+        .visible
+        .iter()
+        .map(|card| card.open_current_file)
+        .find(|area| area.contains(point))
+    {
+        crate::ui_widgets::Tooltip::hover(vec![Line::raw("Open Current File")], &app.colors)
+            .prefer_below()
+            .render(f, area.x, area.y);
+    }
+}
+
+pub(crate) fn hover_changed(app: &App, previous: Position) -> bool {
     let point = (app.mouse_col, app.mouse_row).into();
     app.commit_details.visible
         && !obscured(app)
-        && app
-            .commit_details
-            .review
-            .visible
-            .iter()
-            .flat_map(|card| card.scrollbars.iter().flatten())
-            .any(|bar| bar.area.contains(previous) != bar.area.contains(point))
+        && app.commit_details.review.visible.iter().any(|card| {
+            card.open_current_file.contains(previous) != card.open_current_file.contains(point)
+                || card
+                    .scrollbars
+                    .iter()
+                    .flatten()
+                    .any(|bar| bar.area.contains(previous) != bar.area.contains(point))
+        })
 }
 
 pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {

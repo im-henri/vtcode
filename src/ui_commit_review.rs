@@ -10,6 +10,9 @@ use crate::{
 };
 use ratatui::{layout::Position, widgets::Clear};
 
+const FILE_ACTION_WIDTH: u16 = 3;
+const MIN_CURRENT_FILE_HEADER_WIDTH: u16 = 18;
+
 pub(super) fn draw_controls(f: &mut Frame, app: &App, view: &InspectorLayout) {
     let details = &app.commit_details;
     let context = details.diff_context;
@@ -88,18 +91,9 @@ pub(super) fn draw_controls(f: &mut Frame, app: &App, view: &InspectorLayout) {
     );
 }
 
-fn open_current_file_label(header_width: u16) -> &'static str {
-    match header_width {
-        44.. => " Open current file ",
-        27.. => " Open file ",
-        18.. => " File ",
-        _ => "",
-    }
-}
-
 pub(super) fn can_focus_current_file(app: &App, files: Rect) -> bool {
     !files.is_empty()
-        && !open_current_file_label(files.width.saturating_sub(1)).is_empty()
+        && files.width.saturating_sub(1) >= MIN_CURRENT_FILE_HEADER_WIDTH
         && app
             .commit_details
             .selected_file()
@@ -169,7 +163,11 @@ fn cards(app: &mut App, area: Rect, filtered: &[usize]) -> Vec<Card> {
             area.width.saturating_sub(3),
             bottom.saturating_sub(body_y).saturating_sub(1),
         );
-        let current_width = open_current_file_label(header.width).width() as u16;
+        let current_width = if header.width >= MIN_CURRENT_FILE_HEADER_WIDTH {
+            FILE_ACTION_WIDTH
+        } else {
+            0
+        };
         let open_current_file = Rect::new(
             header.right() - current_width,
             y,
@@ -177,7 +175,12 @@ fn cards(app: &mut App, area: Rect, filtered: &[usize]) -> Vec<Card> {
             header.height,
         );
         let open = if header.width >= 12 {
-            Rect::new(open_current_file.x - 3, y, 3, header.height)
+            Rect::new(
+                open_current_file.x - FILE_ACTION_WIDTH,
+                y,
+                FILE_ACTION_WIDTH,
+                header.height,
+            )
         } else {
             Rect::default()
         };
@@ -305,12 +308,7 @@ fn header(f: &mut Frame, app: &App, card: &Card, selected: bool) {
     if focused {
         button_style = button_style.add_modifier(Modifier::UNDERLINED);
     }
-    row(
-        f,
-        card.open_current_file,
-        open_current_file_label(card.header.width),
-        button_style,
-    );
+    row(f, card.open_current_file, " ▤ ", button_style);
 }
 
 fn draw_context_buttons(f: &mut Frame, app: &App, card: &Card, buttons: &mut Vec<ContextButton>) {
