@@ -275,8 +275,13 @@ fn stalled_explorer_collapse_and_rapid_expansion_keep_siblings_and_input_consist
     f.wait();
     assert!(f.names().iter().any(|name| name == "deep.txt"));
     f.stall();
+    f.toggle("a/nested");
+    f.toggle("a/nested");
+    let nested = f.workspace.target_key("a/nested").unwrap();
+    assert!(f.app.explorer_expanding.contains(&nested));
     f.toggle("a");
     assert_eq!(f.names(), ["a", "b", "c", "last.txt"]);
+    assert!(!f.app.explorer_expanding.contains(&nested));
     f.toggle("b");
     f.toggle("c");
     f.toggle("b");
@@ -295,6 +300,21 @@ fn stalled_explorer_collapse_and_rapid_expansion_keep_siblings_and_input_consist
     f.hold.store(false, Ordering::Release);
     f.wait();
     assert_eq!(f.names(), ["a", "b", "c", "third.txt", "last.txt"]);
+    f.toggle("a");
+    f.wait();
+    assert_eq!(
+        f.names(),
+        [
+            "a",
+            "nested",
+            "first.txt",
+            "b",
+            "c",
+            "third.txt",
+            "last.txt"
+        ]
+    );
+    assert!(!f.app.explorer.entries[f.app.explorer.find_path(&nested).unwrap()].expanded);
     assert!(f.app.remote_explorer_error.is_none());
 }
 

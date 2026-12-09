@@ -5557,7 +5557,8 @@ impl App {
                 .filter(|entry| entry.is_dir)
         {
             if entry.expanded {
-                self.explorer_expanding.remove(&entry.path);
+                self.explorer_expanding
+                    .retain(|path| !path.starts_with(&entry.path));
             } else {
                 self.explorer_expanding.insert(entry.path.clone());
             }
@@ -5570,8 +5571,15 @@ impl App {
     }
 
     pub(crate) fn collapse_explorer_entry_async(&mut self) {
-        if let Some(entry) = self.explorer.entries.get(self.explorer.selected) {
-            self.explorer_expanding.remove(&entry.path);
+        if !self.explorer.find.filtering()
+            && let Some(entry) = self
+                .explorer
+                .entries
+                .get(self.explorer.selected)
+                .filter(|entry| entry.is_dir && entry.expanded)
+        {
+            self.explorer_expanding
+                .retain(|path| !path.starts_with(&entry.path));
         }
         if self.explorer.collapse_current_deferred() {
             self.refresh_explorer_expansion();

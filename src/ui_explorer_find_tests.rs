@@ -1004,7 +1004,7 @@ fn filtered_folder_toggles_reuse_results_without_scheduling_scans() {
     // Keyboard expansion must be immediate too, without waiting for a worker.
     key(&mut app, KeyCode::Right, KeyModifiers::NONE);
     assert!(
-        app.explorer
+        !app.explorer
             .entries
             .iter()
             .any(|entry| entry.name == "app_input.rs")
@@ -1015,7 +1015,15 @@ fn filtered_folder_toggles_reuse_results_without_scheduling_scans() {
         .iter()
         .position(|entry| entry.name == "deep")
         .unwrap();
+    assert!(!app.explorer.entries[deep].expanded);
     app.set_explorer_single_selection(deep);
+    key(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    assert!(
+        app.explorer
+            .entries
+            .iter()
+            .any(|entry| entry.name == "app_input.rs")
+    );
     key(&mut app, KeyCode::Left, KeyModifiers::NONE);
     assert!(
         !app.explorer

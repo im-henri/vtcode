@@ -73,6 +73,39 @@ fn expanding_and_collapsing_only_reads_new_directories() {
 }
 
 #[test]
+fn collapsing_a_directory_resets_its_nested_expansions() {
+    let (temp, mut explorer) = workspace();
+    let folder = temp.path().join("alpha");
+    let child = folder.join("nested");
+    let grandchild = child.join("deep");
+    let sibling = temp.path().join("alpha-archive");
+    for path in [&grandchild, &sibling] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+
+    explorer.reveal_directory_deferred(&grandchild);
+    explorer.reveal_directory_deferred(&sibling);
+    refresh(&mut explorer);
+    assert!(explorer.entries[explorer.find_path(&grandchild).unwrap()].expanded);
+    explorer.selected = explorer.find_path(&folder).unwrap();
+    assert!(explorer.collapse_current_deferred());
+    assert_eq!(explorer.expanded_dirs, [sibling].into_iter().collect());
+    assert!(explorer.find_path(&child).is_none());
+    refresh(&mut explorer);
+
+    assert!(explorer.toggle_or_open_deferred().1);
+    refresh(&mut explorer);
+    let child_row = explorer.find_path(&child).unwrap();
+    assert!(!explorer.entries[child_row].expanded);
+    assert!(explorer.find_path(&grandchild).is_none());
+
+    explorer.selected = child_row;
+    assert!(explorer.toggle_or_open_deferred().1);
+    refresh(&mut explorer);
+    assert!(!explorer.entries[explorer.find_path(&grandchild).unwrap()].expanded);
+}
+
+#[test]
 fn compiler_style_burst_updates_closed_directory_without_rebuilding_the_explorer() {
     use notify::{Event, EventKind, event::CreateKind};
     let (temp, mut explorer) = workspace();

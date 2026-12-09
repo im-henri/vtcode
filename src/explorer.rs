@@ -1286,40 +1286,24 @@ impl FileExplorer {
     /// Update expansion state without touching the filesystem. The caller can
     /// immediately return to the event loop and queue an asynchronous refresh.
     pub(crate) fn toggle_or_open_deferred(&mut self) -> (Option<PathBuf>, bool) {
-        if self.entries.is_empty() {
+        let Some(entry) = self.entries.get(self.selected) else {
             return (None, false);
+        };
+        if !entry.is_dir {
+            return (Some(entry.path.clone()), false);
         }
-
-        let entry = &self.entries[self.selected];
-        let path = entry.path.clone();
-        let is_dir = entry.is_dir;
-
-        if is_dir {
-            // Toggle expansion
-            let was_expanded = self.entries[self.selected].expanded;
-            self.entries[self.selected].expanded = !was_expanded;
-
-            // Update expanded_dirs incrementally
-            if self.find.filtering() {
-                if was_expanded {
-                    self.find.collapsed.insert(path.clone());
-                } else {
-                    self.find.collapsed.remove(&path);
-                }
-            } else if was_expanded {
-                self.expanded_dirs.remove(&path);
-            } else {
-                self.expanded_dirs.insert(path.clone());
-            }
-
-            if was_expanded {
-                self.remove_collapsed_descendants(self.selected);
-            }
-
-            (None, true)
+        if entry.expanded {
+            self.collapse_directory(self.selected);
         } else {
-            (Some(path), false)
+            let path = entry.path.clone();
+            if self.find.filtering() {
+                self.find.collapsed.remove(&path);
+            } else {
+                self.expanded_dirs.insert(path);
+            }
+            self.entries[self.selected].expanded = true;
         }
+        (None, true)
     }
 
     #[cfg(test)]
@@ -1332,20 +1316,11 @@ impl FileExplorer {
     /// Collapse expansion state or move selection to the parent without any
     /// directory reads. Returns whether the visible tree needs rebuilding.
     pub(crate) fn collapse_current_deferred(&mut self) -> bool {
-        if self.entries.is_empty() {
+        let Some(entry) = self.entries.get(self.selected) else {
             return false;
-        }
-
-        let entry = &self.entries[self.selected];
+        };
         if entry.is_dir && entry.expanded {
-            let path = entry.path.clone();
-            if self.find.filtering() {
-                self.find.collapsed.insert(path);
-            } else {
-                self.expanded_dirs.remove(&path);
-            }
-            self.entries[self.selected].expanded = false;
-            self.remove_collapsed_descendants(self.selected);
+            self.collapse_directory(self.selected);
             true
         } else {
             // Navigate to parent directory
@@ -1408,7 +1383,27 @@ impl FileExplorer {
 
     /// Collapse is a local tree projection, independent of disk/SSH latency.
     /// Keep sibling rows and path indices aligned while a refresh is pending.
-    fn remove_collapsed_descendants(&mut self, index: usize) {
+    fn collapse_directory(&mut self, index: usize) {
+        let folder = &self.entries[index].path;
+        if self.find.filtering() {
+            let tree = self
+                .find
+                .results
+                .filtered_tree
+                .as_ref()
+                .unwrap_or(&self.entries);
+            self.find.collapsed.insert(folder.clone());
+            self.find.collapsed.extend(
+                tree.iter()
+                    .filter(|entry| {
+                        entry.is_dir && entry.path != *folder && entry.path.starts_with(folder)
+                    })
+                    .map(|entry| entry.path.clone()),
+            );
+        } else {
+            self.expanded_dirs.retain(|path| !path.starts_with(folder));
+        }
+        self.entries[index].expanded = false;
         let depth = self.entries[index].depth;
         let count = self.entries[index + 1..]
             .iter()
