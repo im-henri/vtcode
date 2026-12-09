@@ -115,6 +115,10 @@ impl From<&ControlKeyState> for KeyModifiers {
     }
 }
 
+pub(crate) fn is_altgr(state: &ControlKeyState) -> bool {
+    state.has_state(RIGHT_ALT_PRESSED) && state.has_state(LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)
+}
+
 enum CharCase {
     LowerCase,
     UpperCase,
@@ -297,6 +301,8 @@ fn parse_key_event_record(key_event: &KeyEventRecord) -> Option<WindowsKeyEvent>
         _ => {
             let utf16 = key_event.u_char;
             match utf16 {
+                // AltGr dead keys report no Unicode until composition completes.
+                0 if is_altgr(&key_event.control_key_state) => None,
                 0x00..=0x1f => {
                     // Some key combinations generate either no u_char value or generate control
                     // codes. To deliver back a KeyCode::Char(...) event we want to know which

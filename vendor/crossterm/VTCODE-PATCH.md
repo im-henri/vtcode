@@ -176,6 +176,11 @@ Control codes whose key the keyboard layout cannot name (ConPTY synthesises
 `Ctrl-\` as code 0x1c on layouts without a `\` key) fall back to caret
 notation in `control_code_char`, so Vim mode's `Ctrl-\ Ctrl-N` still arrives.
 
+AltGr character records that carry no Unicode wait for Windows to deliver the
+composed text. This prevents a dead key such as Finnish AltGr tilde from
+becoming a spurious `@` through the Ctrl+NUL fallback. Native records and Win32
+input packets share this behavior.
+
 `event::release_windows_console_input` permanently stops this process's
 console reads and waits for one in progress. After an update, the old process
 waits for the new one on the same console; its blocked input thread would

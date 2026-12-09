@@ -1271,6 +1271,85 @@ mod tests {
     }
 
     #[test]
+    fn windows_console_waits_for_altgr_dead_key_text() {
+        const PROBE: &str = "VTCODE_ALTGR_CONSOLE_TEST";
+        const TEST: &str = "windows_input::tests::windows_console_waits_for_altgr_dead_key_text";
+        if std::env::var_os(PROBE).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(PROBE, "1")
+                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        use windows_sys::Win32::System::Console::{
+            LEFT_ALT_PRESSED, LEFT_CTRL_PRESSED, RIGHT_ALT_PRESSED,
+        };
+        let console = ConsoleInputMode::save().unwrap();
+        crossterm::terminal::enable_raw_mode().unwrap();
+        let ctrl = KeyModifiers::CONTROL;
+        let altgr = ctrl | KeyModifiers::ALT;
+        let altgr_state = LEFT_CTRL_PRESSED | RIGHT_ALT_PRESSED;
+        for encoded in [false, true] {
+            let send = |vk: u16, scan: u16, unit: u16, down: bool, state: u32| {
+                if encoded {
+                    let down = u8::from(down);
+                    inject_raw_text(
+                        &console.input,
+                        &format!("\x1b[{vk};{scan};{unit};{down};{state};1_"),
+                    );
+                } else {
+                    let mut record = key(unit, vk, down, 1);
+                    record.Event.KeyEvent.wVirtualScanCode = scan;
+                    record.Event.KeyEvent.dwControlKeyState = state;
+                    inject(&console.input, &[record]);
+                }
+            };
+            // Finnish AltGr+diaeresis is a tilde dead key. A press and release
+            // precede the composed character without carrying any Unicode.
+            send(0xba, 0x1b, 0, true, altgr_state);
+            send(0xba, 0x1b, 0, false, altgr_state);
+            send(0, 0, 0, true, altgr_state);
+            assert!(
+                !event::poll(Duration::ZERO).unwrap(),
+                "an empty AltGr record produced a key (encoded: {encoded})"
+            );
+
+            let mut terminal_input = Vec::new();
+            for (vk, scan, character, state, modifiers) in [
+                (0x20, 0x39, '~', 0, KeyModifiers::NONE),
+                (0x4e, 0x31, 'ñ', 0, KeyModifiers::NONE),
+                (0x32, 0x03, '@', altgr_state, altgr),
+                (0x20, 0x39, '\0', LEFT_CTRL_PRESSED, ctrl),
+            ] {
+                send(vk, scan, character as u16, true, state);
+                let expected = if character == '\0' { ' ' } else { character };
+                let Event::Key(event) = next() else {
+                    panic!("expected keyboard input");
+                };
+                assert_eq!(event, KeyEvent::new(KeyCode::Char(expected), modifiers));
+                crate::input_terminal::write_key(event, false, false, |bytes| {
+                    terminal_input.extend_from_slice(bytes);
+                });
+            }
+            assert_eq!(terminal_input, "~ñ@\0".as_bytes());
+
+            send(0x25, 0x4b, 0, true, altgr_state);
+            assert_eq!(next(), Event::Key(KeyEvent::new(KeyCode::Left, altgr)));
+            send(0x20, 0x39, 0, true, LEFT_CTRL_PRESSED | LEFT_ALT_PRESSED);
+            assert_eq!(next(), Event::Key(KeyEvent::new(KeyCode::Char(' '), altgr)));
+        }
+    }
+
+    #[test]
     fn windows_console_rejects_invalid_cursor_reports_and_keeps_extended_keys() {
         const PROBE: &str = "VTCODE_NATIVE_DECODER_CONSOLE";
         const TEST: &str = "windows_input::tests::windows_console_rejects_invalid_cursor_reports_and_keeps_extended_keys";

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crossterm_winapi::{InputRecord, KeyEventRecord};
 use winapi::um::winuser::VK_MENU;
 
-use crate::event::sys::windows::parse::handle_key_event;
+use crate::event::sys::windows::parse::{handle_key_event, is_altgr};
 use crate::event::{Event, KeyboardEnhancementFlags};
 use super::super::paste::PasteBuffer;
 
@@ -143,7 +143,9 @@ impl PasteReader {
             // ConPTY uses these for unmapped characters and emoji surrogates.
             let alt_code =
                 !record.key_down && record.virtual_key_code == VK_MENU as u16 && record.u_char != 0;
-            if (record.key_down || alt_code) && (synthetic || record.u_char != 0) {
+            let has_text =
+                record.u_char != 0 || (synthetic && !is_altgr(&record.control_key_state));
+            if (record.key_down || alt_code) && has_text {
                 for _ in 0..record.repeat_count.max(1) {
                     self.push_unit(record.u_char, surrogate);
                 }
