@@ -379,6 +379,7 @@ fn ssh_host_keeps_workspace_sets_and_recovery_after_launch_options_change() {
                 root: path.to_string_lossy().into(),
                 session: 42,
                 git_file_stats: false,
+                git_untracked_folders: false,
                 git_sources_limit: false,
                 default_root: name == "home",
             },

@@ -4,6 +4,7 @@ use std::{path::PathBuf, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FileAction {
+    ToggleDirectory,
     Open,
     Discard,
     Stage,
@@ -21,6 +22,7 @@ impl FileAction {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::ToggleDirectory => "Expand Folder",
             Self::Open => "Open File",
             Self::Discard => "Discard Changes",
             Self::Stage => "Stage Changes",
@@ -28,8 +30,11 @@ impl FileAction {
         }
     }
 
-    fn icon(self) -> &'static str {
+    fn icon(self, app: &App, change: &GitFileChange) -> &'static str {
         match self {
+            Self::ToggleDirectory if app.source_control_folder_loading(&change.path) => "…",
+            Self::ToggleDirectory if app.source_control_folder_expanded(&change.path) => "▾",
+            Self::ToggleDirectory => "▸",
             Self::Open => "↗",
             Self::Discard => "↶",
             Self::Stage => "+",
@@ -38,7 +43,8 @@ impl FileAction {
     }
 
     fn disabled(self, app: &App) -> bool {
-        self != Self::Open && (app.bg_git_action_running || app.bg_git_remote_running)
+        matches!(self, Self::Stage | Self::Unstage | Self::Discard)
+            && (app.bg_git_action_running || app.bg_git_remote_running)
     }
 }
 
@@ -47,6 +53,7 @@ pub(crate) struct FileActionRow {
     pub change: GitFileChange,
     pub repository: Arc<PathBuf>,
     pub area: Rect,
+    pub disclosure: Rect,
     pub background: ratatui::style::Color,
 }
 
@@ -65,12 +72,18 @@ impl FileActionRow {
     pub(crate) fn buttons(&self) -> impl Iterator<Item = (FileAction, Rect)> + '_ {
         let actions = FileAction::for_file(self.change.staged);
         let width = self.area.width / actions.len() as u16;
-        actions.iter().enumerate().map(move |(index, &action)| {
-            (
-                action,
-                Rect::new(self.area.x + index as u16 * width, self.area.y, width, 1),
-            )
-        })
+        let disclosure =
+            (!self.disclosure.is_empty()).then_some((FileAction::ToggleDirectory, self.disclosure));
+        disclosure
+            .into_iter()
+            .chain(actions.iter().enumerate().filter(move |_| width > 0).map(
+                move |(index, &action)| {
+                    (
+                        action,
+                        Rect::new(self.area.x + index as u16 * width, self.area.y, width, 1),
+                    )
+                },
+            ))
     }
 }
 
@@ -80,7 +93,7 @@ fn hit(app: &App, col: u16, row: u16) -> Option<(usize, FileAction, Rect)> {
     }
     app.source_control_file_actions.iter().find_map(|actions| {
         // Status refreshes and repository switches must not retarget an old button.
-        let current = app.source_control_files.get(actions.index)?;
+        let current = app.source_control_view_files().get(actions.index)?;
         if current.path != actions.change.path
             || current.directory != actions.change.directory
             || current.staged != actions.change.staged
@@ -117,7 +130,7 @@ pub(crate) fn draw(f: &mut Frame, app: &App) {
                     .unwrap_or(app.colors.fg_dim));
             }
             f.render_widget(
-                Paragraph::new(action.icon())
+                Paragraph::new(action.icon(app, &row.change))
                     .alignment(Alignment::Center)
                     .style(style),
                 area,
@@ -128,10 +141,13 @@ pub(crate) fn draw(f: &mut Frame, app: &App) {
 
 pub(crate) fn draw_tooltip(f: &mut Frame, app: &App) {
     if let Some((index, action, area)) = hit(app, app.mouse_col, app.mouse_row) {
-        let label = if action == FileAction::Open && app.source_control_files[index].directory {
-            "Reveal in Explorer"
-        } else {
-            action.label()
+        let file = &app.source_control_view_files()[index];
+        let label = match action {
+            FileAction::Open if file.directory => "Reveal in Explorer",
+            FileAction::ToggleDirectory if app.source_control_folder_expanded(&file.path) => {
+                "Collapse Folder"
+            }
+            _ => action.label(),
         };
         crate::ui_widgets::Tooltip::hover(vec![Line::raw(label)], &app.colors)
             .prefer_below()
@@ -162,8 +178,15 @@ pub(crate) fn handle_click(
     }
     app.preserve_source_control_selection(index);
     match action {
+        FileAction::ToggleDirectory => {
+            let directory = &app.source_control_view_files()[index].path;
+            app.set_source_control_folder_expanded(
+                index,
+                !app.source_control_folder_expanded(directory),
+            );
+        }
         FileAction::Open => {
-            let change = app.source_control_files[index].clone();
+            let change = app.source_control_view_files()[index].clone();
             app.open_source_control_entry(&change);
         }
         FileAction::Discard => {

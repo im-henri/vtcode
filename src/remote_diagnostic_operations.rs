@@ -612,6 +612,7 @@ fn describe(command: &Command) -> Option<(&'static str, String)> {
             path("Git diff sources", file)
         }
         Command::GitFileStats { change, .. } => path("Read Git file statistics", &change.path),
+        Command::GitUntrackedFiles { directory, .. } => path("Read untracked folder", directory),
         Command::HunkSources { file, .. } => path("Read hunk sources", file),
         Command::HunkAction(action) => path(
             match action.kind {

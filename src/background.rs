@@ -567,6 +567,7 @@ pub enum BackgroundResult {
         info: Option<ExplorerHoverInfo>,
     },
     SourceControlFileStats(crate::app_source_control_hover::ChangeStats),
+    UntrackedFolderFiles(crate::app_source_control::FolderFiles),
     /// Directory picker contents collected without blocking keyboard/mouse
     /// navigation on a slow filesystem.
     FolderBrowserEntries {

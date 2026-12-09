@@ -1217,6 +1217,7 @@ mod tests {
             version: remote::VERSION,
             app_version: env!("CARGO_PKG_VERSION").into(),
             git_file_stats: false,
+            git_untracked_folders: false,
             git_sources_limit: false,
             default_root: false,
             root: "/home/henri/project space".into(),

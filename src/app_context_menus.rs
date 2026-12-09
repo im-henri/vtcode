@@ -677,13 +677,13 @@ impl App {
     }
 
     fn source_control_index_for_target(&self, target: &GitFileChange) -> Option<usize> {
-        self.source_control_files
+        self.source_control_view_files()
             .iter()
             .position(|f| {
                 f.path == target.path && f.staged == target.staged && f.status == target.status
             })
             .or_else(|| {
-                self.source_control_files
+                self.source_control_view_files()
                     .iter()
                     .position(|f| f.path == target.path)
             })

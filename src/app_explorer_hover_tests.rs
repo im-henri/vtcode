@@ -236,6 +236,7 @@ fn remote_explorer_and_tab_tooltips_show_the_remote_machines_paths() {
             version: remote::VERSION,
             app_version: env!("CARGO_PKG_VERSION").into(),
             git_file_stats: false,
+            git_untracked_folders: false,
             git_sources_limit: false,
             default_root: false,
             root: native.into(),

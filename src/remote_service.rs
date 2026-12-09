@@ -208,6 +208,7 @@ impl Service {
                 .into(),
             session,
             git_file_stats: true,
+            git_untracked_folders: true,
             git_sources_limit: true,
             default_root: false,
         }
@@ -619,6 +620,12 @@ impl Service {
                     .map(Reply::GitFileStats)
                     .map_err(io::Error::other)
             }
+            Command::GitUntrackedFiles { repo, directory } => git::untracked_files(
+                &self.root,
+                repo,
+                directory,
+                &crate::background::CancellationToken::new(),
+            ),
             Command::GitBranches { repo } => {
                 crate::app_git_branch::branches(&repo.resolve(&self.root)?)
                     .map(Reply::GitBranches)
@@ -1532,6 +1539,7 @@ fn serve_service(
                 | Command::GitStatus { .. }
                 | Command::GitDiffSources { .. }
                 | Command::GitFileStats { .. }
+                | Command::GitUntrackedFiles { .. }
         ) {
             let cancel = crate::background::CancellationToken::new();
             if matches!(request.command, Command::Search(_)) {
@@ -1649,6 +1657,7 @@ fn serve_service(
             | Command::GitSources { .. }
             | Command::GitDiffSources { .. }
             | Command::GitFileStats { .. }
+            | Command::GitUntrackedFiles { .. }
             | Command::GitBranches { .. }
             | Command::CommitDetails { .. }
             | Command::GitAmendMessage { .. }
@@ -2152,6 +2161,12 @@ fn actor_with_inbox(
                                 service.observe_git_status(reply, parent_open, &excluded);
                             })
                         }
+                        Command::GitUntrackedFiles { repo, directory } => git::untracked_files(
+                            &service.root,
+                            repo,
+                            directory,
+                            cancel.as_ref().unwrap(),
+                        ),
                         Command::Search(query) => {
                             if query.stream {
                                 search::execute_streaming(

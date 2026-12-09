@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
 use crate::helpers::len_as_u16;
-use crate::source_control_rows::Group;
+use crate::source_control_rows::{Group, Layout};
 use crate::text_input::{TextInputHitMap, TextInputId};
 use crate::ui_pickers::truncate_to_width;
 
@@ -183,10 +183,19 @@ pub(crate) fn handle_key(
                 app.open_source_control_diff(app.source_control_selected);
             }
         }
+        KeyCode::Left | KeyCode::Right if modifiers.is_empty() && !app.sc_graph_focused => {
+            app.set_source_control_folder_expanded(
+                app.source_control_selected,
+                code == KeyCode::Right,
+            );
+        }
         KeyCode::Char(' ') if !app.sc_graph_focused => {
             if modifiers.contains(KeyModifiers::CONTROL) {
                 app.select_source_control_file(app.source_control_selected, true, false);
-            } else if let Some(file) = app.source_control_files.get(app.source_control_selected) {
+            } else if let Some(file) = app
+                .source_control_view_files()
+                .get(app.source_control_selected)
+            {
                 if file.staged {
                     app.git_unstage_changes(app.selected_source_control_changes());
                 } else {
@@ -240,7 +249,7 @@ pub(crate) fn handle_key(
                 app.sc_graph_collapsed = false;
                 app.prefetch_git_history(visible);
             } else if let Some(selected) = layout.file_at(selected) {
-                let group = Group::of(&app.source_control_files[selected]);
+                let group = Group::of(&app.source_control_view_files()[selected]);
                 app.set_source_control_group_collapsed(group, false);
                 let layout = app.source_control_layout();
                 if let Some(row) = layout.file_row(selected) {
@@ -1369,7 +1378,8 @@ fn draw_sc_changes_panel(f: &mut Frame, app: &mut App, area: Rect) {
     app.source_control_scroll = app.source_control_scroll.min(max_scroll);
     let scroll = app.source_control_scroll;
     let repository = std::sync::Arc::new(app.source_control_root().to_owned());
-    let files = &app.source_control_files;
+    let files = app.untracked_folders.rows(&app.source_control_files);
+    let status_layout = Layout::new(&app.source_control_files, app.sc_visibility, [false; 4]);
     let show_scrollbar = total_rows > visible && list_area.width > 0;
     let content_area = Rect::new(
         list_area.x,
@@ -1385,7 +1395,7 @@ fn draw_sc_changes_panel(f: &mut Frame, app: &mut App, area: Rect) {
     for row in layout.rows(scroll).take(visible) {
         let i = match row {
             crate::source_control_rows::Row::Section(group) => {
-                let count = layout.count(group);
+                let count = status_layout.count(group);
                 if count > 0 {
                     section_actions.push((group, len_as_u16(lines.len())));
                 }
@@ -1448,7 +1458,13 @@ fn draw_sc_changes_panel(f: &mut Frame, app: &mut App, area: Rect) {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(&file.path);
-        let parent = path.parent().and_then(|p| p.to_str()).unwrap_or("");
+        let expanded_parent = (file.status == '?' && !file.directory)
+            .then(|| app.source_control_expanded_parent(path))
+            .flatten();
+        let display_path = expanded_parent
+            .and_then(|folder| path.strip_prefix(folder).ok())
+            .unwrap_or(path);
+        let parent = display_path.parent().and_then(|p| p.to_str()).unwrap_or("");
         let moved_path = file
             .original_path
             .as_ref()
@@ -1462,7 +1478,12 @@ fn draw_sc_changes_panel(f: &mut Frame, app: &mut App, area: Rect) {
         // Build file row: [indent][icon][name]...[parent][actions][status]. Filename is
         // deliberately allocated before parent so narrow sidebars stay useful.
         fmt_buf.clear();
-        let _ = write!(fmt_buf, "  {icon} ");
+        let indent = if expanded_parent.is_some() {
+            "    "
+        } else {
+            "  "
+        };
+        let _ = write!(fmt_buf, "{indent}{icon} ");
         let icon_span = std::mem::take(&mut fmt_buf);
         fmt_buf = String::with_capacity(64);
         let fixed_prefix_width = UnicodeWidthStr::width(icon_span.as_str());
@@ -1487,12 +1508,18 @@ fn draw_sc_changes_panel(f: &mut Frame, app: &mut App, area: Rect) {
             action_width,
             1,
         );
-        if action_width > 0 {
+        let disclosure = if file.directory && Group::of(file) == Group::Untracked {
+            Rect::new(row_area.x, row_area.y, row_area.width.min(2), 1)
+        } else {
+            Rect::ZERO
+        };
+        if action_width > 0 || !disclosure.is_empty() {
             app.source_control_file_actions.push(FileActionRow {
                 index: i,
                 change: file.clone(),
                 repository: repository.clone(),
                 area: actions,
+                disclosure,
                 background: row_bg,
             });
         }

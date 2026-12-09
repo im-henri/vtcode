@@ -19,6 +19,7 @@ pub(crate) fn is_git_command(command: &Command) -> bool {
             | Command::GitSources { .. }
             | Command::GitDiffSources { .. }
             | Command::GitFileStats { .. }
+            | Command::GitUntrackedFiles { .. }
             | Command::HunkSources { .. }
             | Command::HunkAction(_)
             | Command::CommitDetails { .. }

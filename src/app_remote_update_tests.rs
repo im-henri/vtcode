@@ -16,6 +16,7 @@ fn hello(version: &str) -> Hello {
         root_uri: "file:///".into(),
         session: 1,
         git_file_stats: false,
+        git_untracked_folders: false,
         git_sources_limit: false,
         default_root: false,
     }

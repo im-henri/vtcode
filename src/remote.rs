@@ -297,6 +297,8 @@ pub(crate) struct Hello {
     pub session: u64,
     #[serde(default)]
     pub git_file_stats: bool,
+    #[serde(default)]
+    pub git_untracked_folders: bool,
     /// The agent honors `GitSources::max_bytes`, so a client may request Git
     /// baselines before it knows the file size.
     #[serde(default)]
@@ -487,6 +489,10 @@ pub(crate) enum Command {
     GitFileStats {
         repo: RemotePath,
         change: crate::app::GitFileChange<RemotePath>,
+    },
+    GitUntrackedFiles {
+        repo: RemotePath,
+        directory: RemotePath,
     },
     GitBranches {
         repo: RemotePath,
@@ -780,6 +786,7 @@ pub(crate) enum Reply {
     GitSources(git::Sources),
     GitDiffSources(crate::git_diff_sources::Sources),
     GitFileStats(crate::app_source_control_hover::ChangeStats),
+    GitUntrackedFiles(Vec<RemotePath>),
     GitBranches(Vec<crate::app::GitBranchPickerItem>),
     GitNetwork(git::NetworkResult),
     CommitDetails(crate::commit_details::CommitData),

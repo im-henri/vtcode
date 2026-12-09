@@ -2,7 +2,7 @@
 //! Filesystem traversal and status collection run on workers, never while drawing.
 use crate::app::{App, GitFileChange, SourceControlRepositoryState};
 use crate::background::CancellationToken;
-use crate::source_control_rows::{Group, Visibility};
+use crate::source_control_rows::{Group, Layout, Visibility};
 use ratatui::layout::Rect;
 use rustc_hash::FxHashSet;
 use std::path::{Path, PathBuf};
@@ -660,7 +660,8 @@ impl App {
             return 0;
         }
         if !self.repositories.discovered {
-            return self.source_control_layout().file_count();
+            return Layout::new(&self.source_control_files, self.sc_visibility, [false; 4])
+                .file_count();
         }
         self.repositories
             .entries
@@ -688,6 +689,7 @@ impl App {
     }
 
     fn swap_repository_view(&mut self, index: usize) {
+        self.clear_untracked_folder_views();
         let repo = &mut self.repositories.entries[index];
         let view = &mut repo.view;
         use std::mem::swap;
@@ -766,6 +768,7 @@ impl App {
         {
             self.swap_repository_view(previous);
         } else {
+            self.clear_untracked_folder_views();
             self.source_control_files.clear();
             self.source_control_commit_msg.clear();
             self.source_control_commit_cursor = 0;
@@ -1096,32 +1099,35 @@ impl App {
                 self.repositories.entries[index].branch = scan.branch;
             }
             let active = self.repositories.active.as_ref() == Some(&scan.root);
-            let (files, selection, selected) = if active {
-                (
-                    &mut self.source_control_files,
-                    &mut self.source_control_selection,
-                    &mut self.source_control_selected,
-                )
+            let files = if active {
+                if let Some(paths) = scan.worktree_paths {
+                    self.merge_source_control_files(scan.files, &paths);
+                } else {
+                    self.update_source_control_files(scan.files);
+                }
+                &self.source_control_files
             } else {
                 let repo = &mut self.repositories.entries[index];
-                (
-                    &mut repo.files,
-                    &mut repo.view.selection,
-                    &mut repo.view.selected,
-                )
+                let view = &mut repo.view;
+                if let Some(paths) = scan.worktree_paths {
+                    view.selected = view.selection.update_worktree(
+                        &mut repo.files,
+                        view.selected,
+                        scan.files,
+                        &paths,
+                        self.sc_visibility,
+                    );
+                } else {
+                    view.selected = view.selection.reconcile(
+                        &repo.files,
+                        view.selected,
+                        &scan.files,
+                        self.sc_visibility,
+                    );
+                    repo.files = scan.files;
+                }
+                &repo.files
             };
-            if let Some(paths) = scan.worktree_paths {
-                *selected = selection.update_worktree(
-                    files,
-                    *selected,
-                    scan.files,
-                    &paths,
-                    self.sc_visibility,
-                );
-            } else {
-                *selected = selection.reconcile(files, *selected, &scan.files, self.sc_visibility);
-                *files = scan.files;
-            }
             let mut counts = [0; Group::ALL.len()];
             for file in files.iter() {
                 counts[crate::source_control_rows::Group::of(file) as usize] += 1;
@@ -1175,6 +1181,7 @@ impl App {
                 self.activate_source_control_repository(next);
             } else {
                 self.source_control_repository_state = SourceControlRepositoryState::Missing;
+                self.clear_untracked_folder_views();
                 self.source_control_files.clear();
                 self.clear_git_history();
                 self.cached_git_branch.clear();
@@ -1196,6 +1203,7 @@ impl App {
         self.update_source_control_repository_state();
         if self.source_control_repository_state == SourceControlRepositoryState::Failed {
             if !was_failed {
+                self.clear_untracked_folder_views();
                 self.repositories.view_generation =
                     self.repositories.view_generation.wrapping_add(1);
             }

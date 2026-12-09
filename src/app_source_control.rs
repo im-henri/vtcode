@@ -1,7 +1,11 @@
 use crate::app::{App, GitFileChange};
 use crate::source_control_rows::{Group, Layout, Visibility};
 use rustc_hash::FxHashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+#[path = "app_source_control_untracked.rs"]
+mod untracked;
+pub(crate) use untracked::{FolderFiles, UntrackedFolders};
 
 type ChangeKey = (String, bool);
 
@@ -562,6 +566,7 @@ impl App {
         // A commit, discard, checkout or remote operation that has already
         // started must finish normally; only optional readers are cancelled.
         self.source_control_cancel.cancel();
+        self.clear_untracked_folder_views();
         self.commit_details.cancel_open_diff();
         self.source_control_file_click = None;
         self.source_control_file_hover.clear_target();
@@ -590,7 +595,7 @@ impl App {
 
     pub(crate) fn source_control_layout(&self) -> Layout {
         Layout::new(
-            &self.source_control_files,
+            self.source_control_view_files(),
             self.sc_visibility,
             [
                 self.sc_merge_collapsed,
@@ -620,7 +625,7 @@ impl App {
     }
 
     pub(crate) fn source_control_file_visible(&self, index: usize) -> bool {
-        self.source_control_files
+        self.source_control_view_files()
             .get(index)
             .is_some_and(|file| self.sc_visibility.shows(Group::of(file)))
     }
@@ -641,6 +646,9 @@ impl App {
             return;
         }
         self.sc_visibility = visibility;
+        if !visibility.untracked {
+            self.clear_untracked_folder_views();
+        }
         // A previous multi-selection must not silently retain newly hidden paths.
         self.source_control_selection = SourceControlSelection::default();
         if !self.source_control_file_visible(self.source_control_selected) {
@@ -688,24 +696,35 @@ impl App {
     }
 
     pub(crate) fn source_control_file_selected(&self, index: usize) -> bool {
-        if !self.source_control_file_visible(index) {
-            return false;
-        }
-        self.source_control_files.get(index).is_some_and(|file| {
-            if self.source_control_selection.explicit {
-                self.source_control_selection.keys[usize::from(file.staged)]
-                    .contains(file.path.as_str())
-            } else {
-                index == self.source_control_selected
-            }
-        })
+        self.source_control_view_files()
+            .get(index)
+            .filter(|file| self.sc_visibility.shows(Group::of(file)))
+            .is_some_and(|file| {
+                if self.source_control_selection.explicit {
+                    self.source_control_selection.keys[usize::from(file.staged)]
+                        .contains(file.path.as_str())
+                } else {
+                    index == self.source_control_selected
+                }
+            })
     }
 
     pub(crate) fn selected_source_control_changes(&self) -> Vec<GitFileChange> {
-        self.source_control_files
+        self.source_control_view_files()
             .iter()
             .enumerate()
             .filter(|(index, _)| self.source_control_file_selected(*index))
+            .filter(|(_, file)| {
+                file.staged
+                    || file.status != '?'
+                    || !self.source_control_selection.explicit
+                    || !self
+                        .source_control_expanded_parent(Path::new(&file.path))
+                        .and_then(Path::to_str)
+                        .is_some_and(|parent| {
+                            self.source_control_selection.keys[0].contains(parent)
+                        })
+            })
             .map(|(_, file)| file.clone())
             .collect()
     }
@@ -714,7 +733,7 @@ impl App {
         if !self.source_control_file_visible(index) {
             return;
         }
-        let Some(change) = self.source_control_files.get(index).map(key) else {
+        let Some(change) = self.source_control_view_files().get(index).map(key) else {
             return;
         };
         let repository = self.source_control_root().to_owned();
@@ -744,12 +763,12 @@ impl App {
         if !self.source_control_file_visible(index) {
             return;
         }
-        let Some(target) = self.source_control_files.get(index).map(key) else {
+        let files = self.untracked_folders.rows(&self.source_control_files);
+        let Some(target) = files.get(index).map(key) else {
             return;
         };
         if !self.source_control_selection.explicit {
-            if let Some(current) = self
-                .source_control_files
+            if let Some(current) = files
                 .get(self.source_control_selected)
                 .filter(|file| self.sc_visibility.shows(Group::of(file)))
             {
@@ -765,7 +784,7 @@ impl App {
                 .anchor
                 .as_ref()
                 .and_then(|anchor| {
-                    self.source_control_files
+                    files
                         .iter()
                         .position(|file| file.staged == anchor.1 && file.path == anchor.0)
                 })
@@ -776,7 +795,7 @@ impl App {
                     .iter_mut()
                     .for_each(FxHashSet::clear);
             }
-            for file in &self.source_control_files[anchor.min(index)..=anchor.max(index)] {
+            for file in &files[anchor.min(index)..=anchor.max(index)] {
                 if self.sc_visibility.shows(Group::of(file))
                     && !self.source_control_group_collapsed(Group::of(file))
                 {
@@ -823,7 +842,7 @@ impl App {
             .keys
             .iter_mut()
             .for_each(FxHashSet::clear);
-        for file in &self.source_control_files {
+        for file in self.untracked_folders.rows(&self.source_control_files) {
             if self.sc_visibility.shows(Group::of(file))
                 && !self.source_control_group_collapsed(Group::of(file))
             {
@@ -832,20 +851,26 @@ impl App {
             }
         }
         self.source_control_selection.anchor = self
-            .source_control_files
+            .source_control_view_files()
             .get(self.source_control_selected)
             .filter(|file| self.sc_visibility.shows(Group::of(file)))
             .map(key);
     }
 
     pub(crate) fn update_source_control_files(&mut self, files: Vec<GitFileChange>) {
-        self.source_control_selected = self.source_control_selection.reconcile(
-            &self.source_control_files,
-            self.source_control_selected,
-            &files,
-            self.sc_visibility,
-        );
+        let focused = self.focused_source_control_change();
         self.source_control_files = files;
+        self.refresh_untracked_folders(focused, None);
+    }
+
+    pub(crate) fn merge_source_control_files(
+        &mut self,
+        files: Vec<GitFileChange>,
+        paths: &crate::app_git::refresh::WorktreePaths,
+    ) {
+        let focused = self.focused_source_control_change();
+        crate::app_git::refresh::merge_worktree(&mut self.source_control_files, files, paths);
+        self.refresh_untracked_folders(focused, Some(paths));
     }
 
     pub(crate) fn request_source_control_discard(

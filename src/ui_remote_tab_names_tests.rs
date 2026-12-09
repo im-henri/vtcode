@@ -12,6 +12,7 @@ fn workspace() -> Workspace {
         version: remote::VERSION,
         app_version: env!("CARGO_PKG_VERSION").into(),
         git_file_stats: false,
+        git_untracked_folders: false,
         git_sources_limit: false,
         default_root: false,
         root: "/repo".into(),

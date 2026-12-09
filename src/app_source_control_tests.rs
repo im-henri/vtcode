@@ -569,6 +569,82 @@ fn file_action(app: &mut App, path: &str, staged: bool, label: &str) -> Rect {
 }
 
 #[test]
+fn untracked_folder_button_reveals_files_and_stages_only_the_clicked_child() {
+    let (directory, mut app) = fixture();
+    let folder = "fresh[1]";
+    let child = "fresh[1]/deep/with space.txt";
+    let sibling = "fresh[1]/sibling.txt";
+    let ignored = "fresh[1]/ignored.txt";
+    for path in [child, sibling, ignored, "fresh1/neighbor.txt"] {
+        let native = directory.path().join(path);
+        std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+        std::fs::write(native, "new\n").unwrap();
+    }
+    refresh(&mut app);
+    let count = app.source_control_change_count();
+    let click = |app: &mut App, button: Rect| {
+        mouse(
+            app,
+            MouseButton::Left,
+            button.x,
+            button.y,
+            KeyModifiers::NONE,
+        );
+    };
+    let has_file = |app: &App, path: &str| {
+        app.source_control_view_files()
+            .iter()
+            .any(|file| Path::new(&file.path) == Path::new(path) && !file.directory)
+    };
+    let assert_chevron = |app: &mut App, button: Rect, icon: &str| {
+        let buffer = draw(app, false);
+        assert!((button.x..button.right()).any(|x| buffer[(x, button.y)].symbol() == icon));
+    };
+    assert!(!has_file(&app, child));
+    let toggle = file_action(&mut app, folder, false, "Expand Folder");
+    assert_chevron(&mut app, toggle, "▸");
+    click(&mut app, toggle);
+    app.wait_for_background(Duration::from_secs(10), |app| has_file(app, child));
+    assert!(has_file(&app, sibling));
+    assert!(!has_file(&app, ignored));
+    assert!(!has_file(&app, "fresh1/neighbor.txt"));
+    assert_eq!(app.source_control_change_count(), count);
+
+    let toggle = file_action(&mut app, folder, false, "Expand Folder");
+    assert_chevron(&mut app, toggle, "▾");
+    click(&mut app, toggle);
+    assert!(!has_file(&app, child));
+    keyboard(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    app.wait_for_background(Duration::from_secs(10), |app| has_file(app, child));
+
+    let added = "fresh[1]/deep/added.txt";
+    std::fs::write(directory.path().join(added), "later\n").unwrap();
+    app.workspace_watcher_active = true;
+    app.refresh_source_control_changed_paths([directory.path().join(added)]);
+    app.wait_for_background(Duration::from_secs(10), |app| has_file(app, added));
+
+    let child_path = app
+        .source_control_view_files()
+        .iter()
+        .find(|file| Path::new(&file.path) == Path::new(child))
+        .unwrap()
+        .path
+        .clone();
+    let stage = file_action(&mut app, &child_path, false, "Stage Changes");
+    click(&mut app, stage);
+    wait(&mut app);
+    assert_eq!(
+        index_text(directory.path(), child).as_deref(),
+        Some("new\n")
+    );
+    for path in [sibling, ignored, added, "fresh1/neighbor.txt"] {
+        assert_eq!(index_text(directory.path(), path), None, "{path}");
+    }
+    assert!(has_file(&app, sibling));
+    assert!(!app.source_control_folder_expanded(folder));
+}
+
+#[test]
 fn source_control_double_click_keeps_loading_diffs_and_preserves_each_view() {
     let (_directory, mut app) = fixture();
     click_file(&mut app, "a.txt", MouseButton::Left, KeyModifiers::NONE);

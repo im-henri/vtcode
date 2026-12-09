@@ -159,7 +159,7 @@ fn hit(app: &App) -> Option<(&GitFileChange, Rect)> {
     {
         return None;
     }
-    Some((app.source_control_files.get(index)?, row))
+    Some((app.source_control_view_files().get(index)?, row))
 }
 
 pub(crate) fn summary(app: &App) -> Option<(&GitFileChange, Rect, ChangeStats)> {

@@ -547,7 +547,20 @@ pub(crate) fn read_source_control_status<P: Ord>(
                 error,
             };
         }
-        if revalidate {
+        // libgit2 can omit collapsed directory rows with wildcard characters
+        // in a scoped lookup, even with literal matching enabled.
+        let literal_directory = include_untracked
+            && workdir
+                .as_ref()
+                .zip(status_paths.as_ref())
+                .is_some_and(|(workdir, paths)| {
+                    paths.paths.iter().any(|path| {
+                        path.as_os_str().as_encoded_bytes().iter().any(|byte| {
+                            matches!(byte, b'*' | b'?' | b'[') || (!cfg!(windows) && *byte == b'\\')
+                        }) && workdir.join(path).is_dir()
+                    })
+                });
+        if revalidate || literal_directory {
             *changed = None;
             status_paths = None;
         }
@@ -1463,7 +1476,7 @@ impl App {
     }
 
     pub(crate) fn open_source_control_change(&mut self, idx: usize, keep_open: bool) {
-        let change = match self.source_control_files.get(idx) {
+        let change = match self.source_control_view_files().get(idx) {
             Some(c) => c.clone(),
             None => return,
         };

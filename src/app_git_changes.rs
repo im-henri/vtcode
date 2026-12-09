@@ -1,4 +1,7 @@
-use crate::{app::GitFileChange, background::GitActionOutcome};
+use crate::{
+    app::GitFileChange,
+    background::{CancellationToken, GitActionOutcome},
+};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
@@ -46,29 +49,8 @@ fn expand_directories<P: AsRef<Path>>(
         if relative.as_os_str().is_empty() || change.staged || change.status != '?' {
             return Err("Invalid untracked directory".into());
         }
-        worktree_path(workdir.as_ref().unwrap(), &relative)?;
-        let mut options = git2::StatusOptions::new();
-        options
-            .show(git2::StatusShow::Workdir)
-            .include_untracked(true)
-            .recurse_untracked_dirs(true)
-            .disable_pathspec_match(true)
-            .pathspec(&relative);
-        let statuses = repo
-            .statuses(Some(&mut options))
-            .map_err(|error| error.to_string())?;
-        for entry in statuses
-            .iter()
-            .filter(|entry| entry.status().contains(git2::Status::WT_NEW))
-        {
-            let Some(path) = entry
-                .index_to_workdir()
-                .and_then(|delta| delta.new_file().path())
-            else {
-                continue;
-            };
-            let path: PathBuf = path.components().collect();
-            if path.starts_with(&relative) && seen.insert(path.clone()) {
+        for path in untracked_paths(repo, workdir.as_ref().unwrap(), &relative)? {
+            if seen.insert(path.clone()) {
                 expanded.push(GitFileChange {
                     path,
                     original_path: None,
@@ -80,6 +62,61 @@ fn expand_directories<P: AsRef<Path>>(
         }
     }
     Ok(expanded)
+}
+
+fn untracked_paths(
+    repo: &git2::Repository,
+    workdir: &Path,
+    directory: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    worktree_path(workdir, directory)?;
+    let mut options = git2::StatusOptions::new();
+    options
+        .show(git2::StatusShow::Workdir)
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .disable_pathspec_match(true)
+        .pathspec(directory);
+    let statuses = repo
+        .statuses(Some(&mut options))
+        .map_err(|error| error.to_string())?;
+    Ok(statuses
+        .iter()
+        .filter(|entry| entry.status().contains(git2::Status::WT_NEW))
+        .filter_map(|entry| {
+            entry
+                .index_to_workdir()
+                .and_then(|delta| delta.new_file().path())
+        })
+        .map(|path| path.components().collect::<PathBuf>())
+        .filter(|path| path.starts_with(directory))
+        .collect())
+}
+
+pub(crate) fn list_untracked_folder(
+    root: &Path,
+    directory: &Path,
+    cancel: &CancellationToken,
+) -> Result<Vec<PathBuf>, String> {
+    if cancel.is_cancelled() {
+        return Ok(Vec::new());
+    }
+    let repo = git2::Repository::open(root).map_err(|error| error.to_string())?;
+    super::ignore_working_copies(&repo).map_err(|error| error.to_string())?;
+    let workdir = std::fs::canonicalize(repo.workdir().ok_or("Bare repository")?)
+        .map_err(|error| error.to_string())?;
+    let path = worktree_path(&workdir, directory)?;
+    if path
+        .symlink_metadata()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(Vec::new());
+    }
+    let mut paths = untracked_paths(&repo, &workdir, directory)?;
+    paths.retain(|path| path != directory);
+    paths.sort_unstable();
+    paths.dedup();
+    Ok(paths)
 }
 
 pub(crate) fn stage<P: AsRef<Path>>(

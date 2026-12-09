@@ -352,6 +352,23 @@ fn relative_native_path(path: PathBuf) -> io::Result<RemotePath> {
     RemotePath::new(bytes)
 }
 
+pub(crate) fn untracked_files(
+    root: &Path,
+    repo: RemotePath,
+    directory: RemotePath,
+    cancel: &crate::background::CancellationToken,
+) -> io::Result<Reply> {
+    let repo = repo.resolve(root)?;
+    let directory = directory.into_native_relative()?;
+    let files = crate::app_git::changes::list_untracked_folder(&repo, &directory, cancel)
+        .map_err(io::Error::other)?;
+    files
+        .into_iter()
+        .map(relative_native_path)
+        .collect::<io::Result<_>>()
+        .map(Reply::GitUntrackedFiles)
+}
+
 pub(crate) fn status(
     root: &Path,
     known: Option<Discovery>,
@@ -615,6 +632,41 @@ fn encode_scan(scan: crate::git_repositories::Scan<PathBuf>, root: &Path) -> io:
 }
 
 impl workspace::Workspace {
+    pub(crate) fn git_untracked_files(
+        &self,
+        root: &Path,
+        directory: &Path,
+        cancel: &crate::background::CancellationToken,
+    ) -> io::Result<Vec<String>> {
+        if !self.client.hello().git_untracked_folders {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Update VTCode on the remote host to expand untracked folders",
+            ));
+        }
+        let repo = self.remote_path(root)?;
+        let directory = self
+            .remote_path(&root.join(directory))?
+            .relative_to(&repo)?;
+        let Reply::GitUntrackedFiles(files) = self.client.call_cancellable(
+            Command::GitUntrackedFiles {
+                repo: repo.clone(),
+                directory,
+            },
+            cancel,
+        )?
+        else {
+            return Err(io::Error::other("Invalid untracked folder reply"));
+        };
+        files
+            .into_iter()
+            .map(|path| {
+                self.git_view_relative_path(&repo, root, path)
+                    .map(|path| path.to_string_lossy().into_owned())
+            })
+            .collect()
+    }
+
     pub(crate) fn git_file_stats(
         &self,
         root: &Path,
@@ -1098,25 +1150,32 @@ impl workspace::Workspace {
         })
     }
 
+    fn git_view_relative_path(
+        &self,
+        repo: &RemotePath,
+        key: &Path,
+        path: RemotePath,
+    ) -> io::Result<PathBuf> {
+        if path.is_absolute() {
+            return Err(io::Error::other(
+                "Git status path must be repository-relative",
+            ));
+        }
+        let remote = repo.join_relative(&path.0)?;
+        Ok(self
+            .view_key(&remote)
+            .strip_prefix(key)
+            .map_err(io::Error::other)?
+            .to_owned())
+    }
+
     fn decode_status_scan(
         &self,
         scan: Scan,
         include_untracked: bool,
     ) -> io::Result<crate::git_repositories::Scan> {
         let key = self.view_key(&scan.root);
-        let local_path = |path: RemotePath| -> io::Result<PathBuf> {
-            if path.is_absolute() {
-                return Err(io::Error::other(
-                    "Git status path must be repository-relative",
-                ));
-            }
-            let remote = scan.root.join_relative(&path.0)?;
-            Ok(self
-                .view_key(&remote)
-                .strip_prefix(&key)
-                .map_err(io::Error::other)?
-                .to_owned())
-        };
+        let local_path = |path: RemotePath| self.git_view_relative_path(&scan.root, &key, path);
         let mut files = scan
             .files
             .into_iter()

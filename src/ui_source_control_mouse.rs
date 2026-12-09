@@ -222,7 +222,7 @@ pub(crate) fn right_click(app: &mut App, col: u16, row: u16) -> bool {
             .source_control_layout()
             .rows(app.source_control_scroll)
             .nth(usize::from(list_row))
-        && let Some(change) = app.source_control_files.get(index).cloned()
+        && let Some(change) = app.source_control_view_files().get(index).cloned()
     {
         app.focus_source_control_surface();
         app.preserve_source_control_selection(index);

@@ -39,6 +39,7 @@ fn remote_breadcrumbs_preserve_escaped_names_and_hosted_workspace_roots() {
             version: VERSION,
             app_version: env!("CARGO_PKG_VERSION").into(),
             git_file_stats: false,
+            git_untracked_folders: false,
             git_sources_limit: false,
             default_root: false,
             root: native.into(),
@@ -121,6 +122,7 @@ fn remote_posix_file_urls_match_native_escaping_and_preserve_drive_like_names() 
         version: VERSION,
         app_version: env!("CARGO_PKG_VERSION").into(),
         git_file_stats: false,
+        git_untracked_folders: false,
         git_sources_limit: false,
         default_root: false,
         root: "/workspace".into(),
@@ -161,6 +163,7 @@ fn displayed_remote_paths_roundtrip_all_roots_and_filename_bytes() {
             version: VERSION,
             app_version: env!("CARGO_PKG_VERSION").into(),
             git_file_stats: false,
+            git_untracked_folders: false,
             git_sources_limit: false,
             default_root: false,
             root: native.into(),
@@ -1772,6 +1775,81 @@ fn remote_source_control_diff_refresh_uses_remote_worktree_and_index() {
             .iter()
             .any(|(kind, text)| *kind == '+' && text == "second")
     );
+    workspace.client.call(Command::Shutdown).unwrap();
+}
+
+#[test]
+fn remote_untracked_folder_expansion_preserves_literal_paths_for_staging() {
+    let directory = tempfile::tempdir().unwrap();
+    let repo = git2::Repository::init(directory.path()).unwrap();
+    let folder = "outer/fresh[1]%";
+    let child = "outer/fresh[1]%/with space.txt";
+    let sibling = "outer/fresh[1]%/deep/sibling.txt";
+    for path in [
+        "outer/base.txt",
+        child,
+        sibling,
+        "outer/fresh[1]%/ignored.cache",
+    ] {
+        let path = directory.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "content\n").unwrap();
+    }
+    std::fs::write(directory.path().join(".git/info/exclude"), "*.cache\n").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("outer/base.txt")).unwrap();
+    index.write().unwrap();
+
+    let workspace =
+        workspace::Workspace::new(connection(directory.path(), Arc::default(), Arc::default()));
+    let relative = |path| {
+        workspace
+            .target_key(path)
+            .unwrap()
+            .strip_prefix(&workspace.view_root)
+            .unwrap()
+            .to_owned()
+    };
+    let folder_key = relative(folder);
+    let child_key = relative(child);
+    let sibling_key = relative(sibling);
+    let mut app = app_for_workspace(&workspace);
+    app.source_control_enabled = true;
+    app.refresh_source_control_async();
+    app.wait_for_background(Duration::from_secs(10), |app| !app.bg_git_status_running);
+    let folder_index = app
+        .source_control_view_files()
+        .iter()
+        .position(|file| file.directory && Path::new(&file.path) == folder_key)
+        .unwrap();
+    app.set_source_control_folder_expanded(folder_index, true);
+    app.wait_for_background(Duration::from_secs(10), |app| {
+        app.source_control_view_files()
+            .iter()
+            .any(|file| Path::new(&file.path) == child_key)
+    });
+    let children: Vec<_> = app
+        .source_control_view_files()
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| !file.directory && file.status == '?')
+        .map(|(index, file)| (index, Path::new(&file.path)))
+        .collect();
+    assert_eq!(children.len(), 2);
+    assert!(children.iter().any(|(_, path)| *path == sibling_key));
+    let child_index = children
+        .iter()
+        .find(|(_, path)| *path == child_key)
+        .unwrap()
+        .0;
+    app.select_source_control_file(child_index, false, false);
+    app.git_stage_changes(app.selected_source_control_changes());
+    app.wait_for_background(Duration::from_secs(10), |app| {
+        !app.bg_git_action_running && !app.bg_git_status_running
+    });
+    index.read(true).unwrap();
+    assert!(index.get_path(Path::new(child), 0).is_some());
+    assert!(index.get_path(Path::new(sibling), 0).is_none());
     workspace.client.call(Command::Shutdown).unwrap();
 }
 

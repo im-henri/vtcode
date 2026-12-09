@@ -801,6 +801,7 @@ pub(crate) struct App {
     pub(crate) source_control_file_hover: crate::app_source_control_hover::State,
     /// Git status ordered merge, staged, unstaged, untracked, then path within each group.
     pub source_control_files: Vec<GitFileChange>,
+    pub(crate) untracked_folders: crate::app_source_control::UntrackedFolders,
     pub(crate) source_control_selection: crate::app_source_control::SourceControlSelection,
     pub(crate) source_control_file_click: Option<crate::app_source_control::FileClick>,
     pub source_control_selected: usize,
@@ -1878,6 +1879,7 @@ impl App {
             source_control_file_actions: Vec::new(),
             source_control_file_hover: Default::default(),
             source_control_files: Vec::new(),
+            untracked_folders: Default::default(),
             source_control_selection: Default::default(),
             source_control_file_click: None,
             source_control_selected: 0,
@@ -2263,6 +2265,7 @@ impl App {
                     | crate::background::BackgroundResult::GitCompare { .. }
                     | crate::background::BackgroundResult::SourceControlDiffs { .. }
                     | crate::background::BackgroundResult::SourceControlFileStats(_)
+                    | crate::background::BackgroundResult::UntrackedFolderFiles(_)
                     | crate::background::BackgroundResult::DiffRefresh { .. }
                     | crate::background::BackgroundResult::EditorAnalysis { .. }
                     | crate::background::BackgroundResult::EditorWorkCancelled { .. }
@@ -2655,6 +2658,9 @@ impl App {
                 }
                 crate::background::BackgroundResult::SourceControlFileStats(stats) => {
                     has_visual_changes |= crate::app_source_control_hover::finish(self, stats);
+                }
+                crate::background::BackgroundResult::UntrackedFolderFiles(result) => {
+                    has_visual_changes |= self.finish_untracked_folder(result);
                 }
                 crate::background::BackgroundResult::FolderBrowserEntries {
                     path,
