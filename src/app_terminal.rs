@@ -130,8 +130,6 @@ impl App {
     }
     pub(crate) fn new_terminal_tab_at(&mut self, cwd: &std::path::Path) {
         self.insert_terminal(TerminalTab::new(String::new(), cwd.to_owned()));
-        self.terminals[self.active_terminal].name =
-            format!("{}: Terminal", self.active_terminal + 1);
         self.show_terminal_sidebar = true;
         self.terminal_sidebar_revealed = true;
         self.terminal_panel_focused = true;
@@ -140,8 +138,6 @@ impl App {
     pub(crate) fn new_terminal_tab_in(&mut self, dock: TerminalDock) {
         let cwd = self.explorer.root.clone();
         self.insert_terminal(TerminalTab::new_in(String::new(), cwd, dock));
-        self.terminals[self.active_terminal].name =
-            format!("{}: Terminal", self.active_terminal + 1);
     }
 
     fn insert_terminal(&mut self, terminal: TerminalTab) {
@@ -152,6 +148,11 @@ impl App {
             self.terminals.push(terminal);
             self.active_terminal = self.terminals.len() - 1;
         }
+        self.terminals[self.active_terminal].name = if self.remote_workspace.is_some() {
+            "Terminal".into()
+        } else {
+            format!("{}: Terminal", self.active_terminal + 1)
+        };
     }
 
     pub(crate) fn new_terminal_in_editor_tab(&mut self) {
@@ -205,6 +206,7 @@ impl App {
 
         let index = self
             .active_terminal_in_dock(TerminalDock::Right)
+            .filter(|&index| self.terminal_is_open(index))
             .unwrap_or_else(|| {
                 self.new_terminal_tab_in(TerminalDock::Right);
                 self.active_terminal
@@ -671,8 +673,12 @@ impl App {
         } else {
             tab.terminal_cwd.clone()
         };
-        self.terminals[index].terminal_cwd = cwd.clone();
-        self.terminals[index].is_placeholder = false;
+        let tab = &mut self.terminals[index];
+        tab.terminal_cwd = cwd.clone();
+        if tab.is_placeholder && self.remote_workspace.is_some() {
+            tab.name = "Terminal".into();
+        }
+        tab.is_placeholder = false;
         let wake = self.background.wake_handle();
         let result = if let Some(remote) = &self.remote_workspace {
             remote
@@ -706,10 +712,9 @@ impl App {
 
         match result {
             Ok(emu) => {
-                let profile_name = emu.profile_name.clone();
                 let tab = &mut self.terminals[index];
-                if tab.name.ends_with(": Terminal") {
-                    tab.name = format!("{}: {profile_name}", index + 1);
+                if self.remote_workspace.is_none() && tab.name.ends_with(": Terminal") {
+                    tab.name = format!("{}: {}", index + 1, emu.profile_name);
                 }
                 tab.terminal_launch_error = None;
                 tab.completion = Default::default();

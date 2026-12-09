@@ -1210,7 +1210,7 @@ impl TerminalEmulator {
         Ok(Self {
             grid: TermGrid::new(width.max(2), height.max(2)),
             render_rows: Default::default(),
-            profile_name: "Remote terminal".into(),
+            profile_name: "Terminal".into(),
             parser: vte::Parser::new(),
             incoming: Arc::default(),
             incoming_ready: Arc::new(AtomicBool::new(false)),

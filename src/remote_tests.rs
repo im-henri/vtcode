@@ -697,11 +697,17 @@ fn remote_terminal_uses_local_grid_resizes_and_closes_without_blocking_editor() 
     let mut app = app_for_workspace(&workspace);
     app.new_terminal_tab();
     let index = app.active_terminal;
+    assert_eq!(app.terminals[index].name, "Terminal");
     app.ensure_terminal_pty_at(index, 80, 12);
     assert!(
         app.terminals[index].terminal_launch_error.is_none(),
         "{:?}",
         app.terminals[index].terminal_launch_error
+    );
+    app.detach_terminal_to_tab();
+    assert_eq!(
+        crate::ui_chrome_tabs::tab_display_name(&app, app.active_tab, &app.tabs[app.active_tab]),
+        "Terminal"
     );
     app.terminals[index]
         .terminal_pty
