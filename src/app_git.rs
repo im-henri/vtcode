@@ -2763,8 +2763,19 @@ impl App {
         if self.defer_git_work(crate::app_workspaces::GitWork::Lines) {
             return;
         }
-        let Some(editor) = self.editor() else {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
+        };
+        let editor = if tab.kind == crate::app::TabKind::MarkdownPreview {
+            let Some(source) = self
+                .markdown_preview_source_location()
+                .and_then(|location| self.tab_at_location(location))
+            else {
+                return;
+            };
+            &source.editor
+        } else {
+            &tab.editor
         };
         if editor.bg_loading || editor.large_file_mode || editor.encoding == "Binary" {
             return;

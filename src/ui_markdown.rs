@@ -187,6 +187,7 @@ impl CachedPreview {
                     .zip(&renderer.rows[range.clone()])
                     .all(|(old, new)| {
                         old.source == new.source
+                            && old.source_end == new.source_end
                             && old
                                 .line
                                 .spans
@@ -472,9 +473,12 @@ pub(crate) fn draw_markdown_preview(f: &mut Frame, app: &mut App, area: Rect) {
         0
     };
     let content_width = area.width.saturating_sub(1);
-    let width = content_width.saturating_sub(gutter * 2).min(100);
+    let marker_space = u16::from(content_width > 1);
+    let width = content_width
+        .saturating_sub((gutter * 2).max(marker_space))
+        .min(100);
     let body = Rect::new(
-        area.x + (content_width - width) / 2,
+        area.x + ((content_width - width) / 2).max(marker_space),
         area.y + 1,
         width,
         area.height - 1,
@@ -491,6 +495,12 @@ pub(crate) fn draw_markdown_preview(f: &mut Frame, app: &mut App, area: Rect) {
         registry: app.highlighter.registry_generation(),
     };
     let syntax = app.highlighter.shared_sets();
+    let source_editor = app
+        .markdown_preview_source_location()
+        .map(|(group, index)| {
+            let tabs = group.map_or(&app.tabs, |group| &app.groups[group].tabs);
+            &tabs[index].editor
+        });
     let display = app.markdown_previews.get(
         view,
         key,
@@ -525,6 +535,12 @@ pub(crate) fn draw_markdown_preview(f: &mut Frame, app: &mut App, area: Rect) {
             Paragraph::new(visible).style(Style::default().fg(colors.fg_text)),
             body,
         );
+        if let Some(editor) = source_editor
+            && body.x > area.x
+            && entry.rope.is_instance(&editor.rope)
+        {
+            draw_change_markers(f, &entry.rows, start, body, editor, &colors);
+        }
         viewport.paint_selection(f, colors.bg_selection);
     } else {
         viewport = PreviewScroll::default();
@@ -573,6 +589,86 @@ pub(crate) fn draw_markdown_preview(f: &mut Frame, app: &mut App, area: Rect) {
     if let Some(editor) = app.editor_mut() {
         editor.markdown_preview_scroll = Some(viewport);
     }
+}
+
+fn draw_change_markers(
+    f: &mut Frame,
+    rows: &[Row],
+    start: usize,
+    body: Rect,
+    source: &crate::editor::Editor,
+    colors: &ThemeColors,
+) {
+    if source.git_change_lines().is_empty() && !source.modified {
+        return;
+    }
+    let line_count = source.line_count();
+    let buffer = f.buffer_mut();
+    for (index, row) in rows
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(body.height as usize)
+    {
+        let range = if row.source < row.source_end {
+            row.source..row.source_end.min(line_count)
+        } else {
+            // A separator represents the source lines between its neighboring
+            // content, including deletion markers attached to blank lines.
+            let from = index.checked_sub(1).map_or(0, |prev| rows[prev].source_end);
+            let to = rows.get(index + 1).map_or(line_count, |next| next.source);
+            from..to.min(line_count)
+        };
+        let changes = preview_row_changes(source, range);
+        if !changes.is_empty()
+            && let Some(cell) = buffer.cell_mut((body.x - 1, body.y + (index - start) as u16))
+        {
+            let (symbol, style) = crate::ui_editor_highlight::gutter_diff_indicator(
+                changes,
+                colors.bg_editor,
+                false,
+                colors,
+            );
+            cell.set_symbol(symbol).set_style(style);
+        }
+    }
+}
+
+fn preview_row_changes(
+    source: &crate::editor::Editor,
+    range: Range<usize>,
+) -> crate::line_changes::LineChanges {
+    use crate::line_changes::LineChanges;
+    if range.is_empty() {
+        return LineChanges::default();
+    }
+    if range.len() == 1 {
+        return source.line_changes(range.start);
+    }
+    let git_changes = source.git_change_lines();
+    let first = git_changes.partition_point(|&(line, _)| line < range.start);
+    let changes = git_changes[first..]
+        .iter()
+        .take_while(|&&(line, _)| line < range.end)
+        .fold(LineChanges::default(), |changes, &(_, marker)| {
+            changes.merge(marker)
+        });
+    if !source.has_unsaved_change_in_range(range.start, range.end) {
+        return changes;
+    }
+    // Locate the first unsaved change without walking all the source lines
+    // folded into a row. Its marker still distinguishes additions and deletions.
+    let mut first = range.start;
+    let mut end = range.end;
+    while end - first > 1 {
+        let middle = first + (end - first) / 2;
+        if source.has_unsaved_change_in_range(first, middle) {
+            end = middle;
+        } else {
+            first = middle;
+        }
+    }
+    changes.merge(source.line_changes(first))
 }
 
 #[derive(Debug)]
@@ -643,6 +739,8 @@ struct Row {
     flow: RowFlow,
     line: Line<'static>,
     source: usize,
+    /// Exclusive end of the source lines represented by this row.
+    source_end: usize,
     links: Vec<LinkSpan>,
 }
 
@@ -1179,6 +1277,7 @@ impl Renderer<'_> {
                     Style::default().fg(self.palette.quote),
                 )),
                 source,
+                source_end: source,
                 links: Vec::new(),
             });
         }
@@ -1218,6 +1317,7 @@ impl Renderer<'_> {
                 Span::styled(content, style),
             ]),
             source,
+            source_end: source + 1,
             links: Vec::new(),
         });
     }
@@ -1628,6 +1728,7 @@ impl Renderer<'_> {
     fn code(&mut self, node: &Node<'_>, kind: &CodeBlockKind<'_>, prefix: &str) {
         let source = self.source_line(node.range.start);
         if let Some(diagram) = self.document.diagrams.get(&node.range.start) {
+            let end = self.source_line(node.range.end.saturating_sub(1));
             self.gap(source, prefix);
             self.rule(
                 prefix,
@@ -1636,6 +1737,7 @@ impl Renderer<'_> {
                 Style::default().fg(self.palette.heading),
                 source,
             );
+            self.rows.last_mut().unwrap().source_end = end + 1;
             let width = self.width.saturating_sub(prefix.width()).max(1);
             for line in diagram.lines(width) {
                 self.rows.push(Row {
@@ -1645,17 +1747,12 @@ impl Renderer<'_> {
                         Span::styled(line, Style::default().fg(self.palette.code)),
                     ]),
                     source,
+                    source_end: source + 1,
                     links: vec![],
                 });
             }
-            self.rule(
-                prefix,
-                "╰",
-                "─",
-                Style::default().fg(self.palette.dim),
-                self.source_line(node.range.end.saturating_sub(1)),
-            );
-            self.gap(self.source_line(node.range.end.saturating_sub(1)), prefix);
+            self.rule(prefix, "╰", "─", Style::default().fg(self.palette.dim), end);
+            self.gap(end, prefix);
             return;
         }
         let language = match kind {
@@ -1837,6 +1934,7 @@ impl Renderer<'_> {
         // When borders alone would consume the pane, use stacked labeled fields.
         if available < columns * 4 + 1 {
             for (row_index, row) in cells.iter().enumerate().skip(1) {
+                let source = self.source_line(node.children[row_index].range.start);
                 for (column, cell) in row.iter().enumerate() {
                     let mut pieces = cells[0]
                         .get(column)
@@ -1844,12 +1942,11 @@ impl Renderer<'_> {
                         .unwrap_or_default();
                     pieces.push(self.piece(": ", style.fg(self.palette.dim), node.range.start));
                     pieces.extend(cell.0.pieces.clone());
-                    self.emit(
-                        pieces,
-                        prefix,
-                        prefix,
-                        self.source_line(node.children[row_index].range.start),
-                    );
+                    // Repeated column labels belong to the displayed data row.
+                    for piece in &mut pieces {
+                        piece.source = source;
+                    }
+                    self.emit(pieces, prefix, prefix, source);
                 }
                 self.gap(source, prefix);
             }
@@ -1936,6 +2033,7 @@ impl Renderer<'_> {
                     flow: RowFlow::default(),
                     line,
                     source: row_source,
+                    source_end: row_source + 1,
                     links,
                 });
             }
@@ -1964,6 +2062,7 @@ impl Renderer<'_> {
                 Style::default().fg(self.palette.dim),
             )),
             source,
+            source_end: source + 1,
             links: vec![],
         });
     }
@@ -2170,6 +2269,7 @@ fn wrap_pieces(
     let mut used = prefix.width();
     let mut indent = used;
     let mut row_source = source;
+    let mut row_source_end = source + 1;
     let mut rows = Vec::new();
     let mut links = Vec::new();
     let mut flow = RowFlow::default();
@@ -2182,6 +2282,7 @@ fn wrap_pieces(
                 flow,
                 line,
                 source: row_source,
+                source_end: row_source_end,
                 links: std::mem::take(&mut links),
             });
             flow.continuation = (!newline).then_some(omitted_space);
@@ -2194,6 +2295,7 @@ fn wrap_pieces(
             used = continuation.width();
             indent = used;
             row_source = text.0.pieces[word.fragments[0].piece].source;
+            row_source_end = row_source + 1;
             if newline {
                 continue;
             }
@@ -2240,7 +2342,9 @@ fn wrap_pieces(
             if used + fragment.width <= width {
                 if used == indent {
                     row_source = piece.source;
+                    row_source_end = row_source + 1;
                 }
+                row_source_end = row_source_end.max(piece.source + 1);
                 append_fragment(&mut line, content, piece.span.style, used > indent);
                 append_link(&mut links, &piece.link, used, fragment.width);
                 used += fragment.width;
@@ -2257,6 +2361,7 @@ fn wrap_pieces(
                         flow,
                         line,
                         source: row_source,
+                        source_end: row_source_end,
                         links: std::mem::take(&mut links),
                     });
                     flow.continuation = Some(false);
@@ -2268,13 +2373,16 @@ fn wrap_pieces(
                     used = continuation.width();
                     indent = used;
                     row_source = piece.source;
+                    row_source_end = row_source + 1;
                 }
                 if used == indent {
                     row_source = piece.source;
+                    row_source_end = row_source + 1;
                 }
                 if size > width.saturating_sub(used) {
                     continue;
                 }
+                row_source_end = row_source_end.max(piece.source + 1);
                 append_fragment(&mut line, grapheme, piece.span.style, used > indent);
                 append_link(&mut links, &piece.link, used, size);
                 used += size;
@@ -2285,6 +2393,7 @@ fn wrap_pieces(
         flow,
         line,
         source: row_source,
+        source_end: row_source_end,
         links,
     });
     rows
@@ -2920,6 +3029,91 @@ mod scroll_tests {
         settle_preview_for_test(app, |app| {
             terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
         });
+    }
+
+    #[test]
+    fn preview_marks_edits_on_combined_source_lines_and_deletions_between_paragraphs() {
+        let directory = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(directory.path()).unwrap();
+        repo.config()
+            .unwrap()
+            .set_bool("core.autocrlf", false)
+            .unwrap();
+        let file = std::path::Path::new("review.md");
+        let path = directory.path().join(file);
+        let before = "# Review\n\nFirst part\nold ending\n\nUnchanged text\n";
+        std::fs::write(&path, before).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(file).unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let author = git2::Signature::now("Test", "test@example.com").unwrap();
+        repo.commit(Some("HEAD"), &author, &author, "initial", &tree, &[])
+            .unwrap();
+        std::fs::write(&path, before.replace("old ending", "staged ending")).unwrap();
+        index.add_path(file).unwrap();
+        index.write().unwrap();
+
+        let mut app = App::new_deferred(directory.path().to_owned());
+        app.open_file(&path);
+        app.wait_for_background(std::time::Duration::from_secs(10), |app| {
+            app.editor().is_some_and(|editor| !editor.bg_loading) && !app.bg_git_diff_running
+        });
+        let editor = app.editor_mut().unwrap();
+        editor.clear_git_line_status();
+        editor.cursor_line = 2;
+        editor.cursor_col = 0;
+        editor.insert_char('!');
+        assert!(editor.line_changes(2).unsaved());
+        app.toggle_markdown_preview_tab();
+        app.create_split_group_dir(app.active_tab, SplitDirection::Horizontal);
+        assert_eq!(app.tabs[app.active_tab].kind, TabKind::MarkdownPreview);
+        app.refresh_git_line_status_async();
+        app.wait_for_background(std::time::Duration::from_secs(10), |app| {
+            !app.bg_git_diff_running
+        });
+        assert!(
+            app.groups[0].tabs[0]
+                .editor
+                .line_changes(3)
+                .staged()
+                .is_some()
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        let render = |app: &mut App, terminal: &mut Terminal<TestBackend>| {
+            settle_preview_for_test(app, |app| {
+                terminal
+                    .draw(|f| draw_markdown_preview(f, app, Rect::new(1, 0, 85, 24)))
+                    .unwrap();
+            });
+        };
+        render(&mut app, &mut terminal);
+        let view = app
+            .editor()
+            .unwrap()
+            .markdown_preview_scroll
+            .as_ref()
+            .unwrap();
+        let changed = view
+            .text_rows
+            .iter()
+            .position(|row| row == "!First part staged ending")
+            .unwrap();
+        let line = view.body.y + (changed - view.row) as u16;
+        let marker = view.body.x - 1;
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(marker, line)].symbol(), "▐");
+        assert_eq!(buffer[(marker, line + 2)].symbol(), " ");
+
+        let mut status = vec![' '; app.groups[0].tabs[0].editor.line_count()];
+        status[4] = 'D';
+        app.groups[0].tabs[0].editor.set_git_line_status(status);
+        render(&mut app, &mut terminal);
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(marker, line)].symbol(), "┃");
+        assert_eq!(buffer[(marker, line + 1)].symbol(), "▸");
+        assert_eq!(buffer[(marker, line + 2)].symbol(), " ");
     }
 
     #[test]

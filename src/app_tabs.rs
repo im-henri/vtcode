@@ -1653,7 +1653,15 @@ impl App {
         None
     }
 
-    fn tab_at_location(&self, location: (Option<usize>, usize)) -> Option<&Tab> {
+    pub(crate) fn markdown_preview_source_location(&self) -> Option<(Option<usize>, usize)> {
+        let tab = self.tabs.get(self.active_tab)?;
+        if tab.kind != TabKind::MarkdownPreview {
+            return None;
+        }
+        self.file_tab_location_by_path(tab.editor.file_path.as_deref()?)
+    }
+
+    pub(crate) fn tab_at_location(&self, location: (Option<usize>, usize)) -> Option<&Tab> {
         let (group_idx, tab_idx) = location;
         match group_idx {
             None => self.tabs.get(tab_idx),
