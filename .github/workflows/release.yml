@@ -67,5 +67,6 @@ jobs:
             dist/**/*.zip
             dist/**/*.tar.gz
             dist/**/*.sha256
+            dist/**/vtcomplete_inline_model.bin
           if-no-files-found: error
           retention-days: 14

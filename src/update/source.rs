@@ -104,6 +104,36 @@ impl Source {
             "{}/download/v{}/{}",
             self.base, release.version, package.archive
         );
+        self.download_file(&url, package.size, &package.sha256, path, progress)
+    }
+
+    pub(crate) fn download_model(
+        &self,
+        release: &Release,
+        path: &Path,
+        progress: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<(), String> {
+        let model = release
+            .vtcomplete_model
+            .as_ref()
+            .ok_or("The latest VTCode release has no VTComplete model")?;
+        let url = format!(
+            "{}/download/v{}/{}",
+            self.base,
+            release.version,
+            manifest::MODEL_FILE
+        );
+        self.download_file(&url, model.size, &model.sha256, path, progress)
+    }
+
+    fn download_file(
+        &self,
+        url: &str,
+        size: u64,
+        sha256: &str,
+        path: &Path,
+        progress: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<(), String> {
         let mut file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -112,16 +142,16 @@ impl Source {
             .open(path)
             .map_err(write_error)?;
         let mut received = file.metadata().map_err(write_error)?.len();
-        if received > package.size {
+        if received > size {
             received = 0;
         }
         let mut failures = 0;
-        while received < package.size {
+        while received < size {
             if !progress(received) {
                 return Err(CANCELLED.into());
             }
             let before = received;
-            match self.part(&url, package, &mut file, &mut received, progress) {
+            match self.part(url, size, &mut file, &mut received, progress) {
                 Ok(()) => failures = 0,
                 Err(PartError::Final(error)) => return Err(error),
                 Err(PartError::Retry(error)) => {
@@ -133,10 +163,10 @@ impl Source {
                 }
             }
         }
-        file.set_len(package.size).map_err(write_error)?;
+        file.set_len(size).map_err(write_error)?;
         file.sync_all().map_err(write_error)?;
         file.seek(SeekFrom::Start(0)).map_err(write_error)?;
-        if hash(&mut file).map_err(write_error)? != package.sha256 {
+        if hash(&mut file).map_err(write_error)? != sha256 {
             drop(file);
             // A damaged part would fail every later attempt as well.
             let _ = std::fs::remove_file(path);
@@ -152,12 +182,12 @@ impl Source {
     fn part(
         &self,
         url: &str,
-        package: &Package,
+        size: u64,
         file: &mut std::fs::File,
         received: &mut u64,
         progress: &mut dyn FnMut(u64) -> bool,
     ) -> Result<(), PartError> {
-        let end = (*received + PART_BYTES).min(package.size);
+        let end = (*received + PART_BYTES).min(size);
         let mut response = self
             .agent
             .get(url)
@@ -170,7 +200,7 @@ impl Source {
                 }
                 error => PartError::Retry(describe(error)),
             })?;
-        let expected = format!("bytes {}-{}/{}", *received, end - 1, package.size);
+        let expected = format!("bytes {}-{}/{}", *received, end - 1, size);
         let range = response
             .headers()
             .get("content-range")
@@ -180,7 +210,7 @@ impl Source {
             // Some proxies ignore ranges and always send the whole file.
             200 => {
                 *received = 0;
-                package.size
+                size
             }
             status => {
                 return Err(PartError::Final(format!(
@@ -394,7 +424,12 @@ pub(crate) mod tests {
         let data: Vec<u8> = (0..PART_BYTES as usize + 100_000)
             .map(|index| (index * 31 % 251) as u8)
             .collect();
-        let (release, package) = package(&data);
+        let (mut release, package) = package(&data);
+        // The application updater must still fetch only the archive.
+        release.vtcomplete_model = Some(manifest::ModelAsset {
+            size: 60_000_000,
+            sha256: "f".repeat(64),
+        });
         for (mode, existing) in [
             (Mode::Ranges, 0),
             (Mode::Ranges, 1_000_000),

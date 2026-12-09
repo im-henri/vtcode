@@ -30,6 +30,7 @@ mod inline;
 mod retrieval;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 #[derive(Default, Clone)]
@@ -511,11 +512,7 @@ fn invent(text: &str, common: &rustc_hash::FxHashSet<Vec<u8>>, seed: u64) -> Str
 /// Predict at every `<|>` mark of a file, as if the caret stood there with
 /// the other marks absent and the rest of its line not yet written, and
 /// print what would be shown beside what the line really says.
-fn try_marks(
-    path: &Path,
-    network: Option<Option<&inline::model::Network<'_>>>,
-    options: inline::Options,
-) {
+fn try_marks(path: &Path, network: Option<&Arc<inline::model::Network>>, options: inline::Options) {
     const MARK: &str = "<|>";
     let marked = std::fs::read_to_string(path)
         .expect("readable file")
@@ -527,9 +524,7 @@ fn try_marks(
         let after = pieces[mark..].concat();
         let (rest, below) = after.split_once('\n').unwrap_or((&after, ""));
         let mut engine = inline::Engine::new();
-        if let Some(network) = network {
-            engine.set_network(network);
-        }
+        engine.set_network(network);
         let caret = inline::Caret {
             key: 1,
             before: &before,
@@ -634,7 +629,7 @@ impl Recorder {
     /// the token matrix, final gain and bias, output bias, then for each of
     /// the last layers expand, expand bias and reduce; `vocab.txt` one
     /// token spelling (hex) per line.
-    fn write_weights(directory: &Path, network: &inline::model::Network<'_>) {
+    fn write_weights(directory: &Path, network: &inline::model::Network) {
         use std::io::Write;
         let mut out =
             std::io::BufWriter::new(std::fs::File::create(directory.join("weights.bin")).unwrap());
@@ -944,27 +939,35 @@ fn main() {
     }
     // `--model PATH` evaluates a freshly trained network; `--no-model` only
     // the pattern predictor.
-    let model_bytes =
-        model.map(|path| (!path.is_empty()).then(|| std::fs::read(path).expect("model file")));
-    let custom_network = model_bytes.as_ref().map(|bytes| {
-        bytes
-            .as_deref()
-            .map(|bytes| inline::model::Network::decode(bytes).expect("valid model file"))
-    });
-    let network = custom_network.as_ref().map(Option::as_ref);
+    const DEFAULT_MODEL: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/vtcomplete_inline_model.bin"
+    );
+    let default_model = || {
+        inline::model::Network::decode(std::fs::read(DEFAULT_MODEL).expect("model file"))
+            .map(Arc::new)
+    };
+    let network = match model.as_deref() {
+        None => default_model(),
+        Some("") => None,
+        Some(path) => {
+            let bytes = std::fs::read(path).expect("model file");
+            Some(Arc::new(
+                inline::model::Network::decode(bytes).expect("valid model file"),
+            ))
+        }
+    };
     if !tries.is_empty() {
         for path in &tries {
-            try_marks(path, network, options);
+            try_marks(path, network.as_ref(), options);
         }
         return;
     }
+    let research_model = || network.clone().or_else(default_model).expect("a model");
     if std::env::var_os("VTCODE_TIME_COLD").is_some() {
-        let network = network
-            .flatten()
-            .or_else(|| inline::model::embedded())
-            .expect("a model");
+        let network = research_model();
         let tokens = network.window() / 2;
-        let mut times = inline::model::time_cold(network, tokens, 12);
+        let mut times = inline::model::time_cold(&network, tokens, 12);
         times.drain(..2);
         times.sort_by(|a, b| a.total_cmp(b));
         println!(
@@ -972,7 +975,7 @@ fn main() {
             times[times.len() / 2],
             times[0]
         );
-        let mut times = inline::model::time_next(network, tokens, 40);
+        let mut times = inline::model::time_next(&network, tokens, 40);
         times.sort_by(|a, b| a.total_cmp(b));
         println!(
             "one more token: median {:.2} ms, worst {:.2} ms",
@@ -980,14 +983,14 @@ fn main() {
             times[times.len() - 1]
         );
         // With as much to remember as it ever keeps.
-        let mut times = inline::model::time_next(network, network.window() + 5000, 40);
+        let mut times = inline::model::time_next(&network, network.window() + 5000, 40);
         times.sort_by(|a, b| a.total_cmp(b));
         println!(
             "one more token, memory full: median {:.2} ms",
             times[times.len() / 2]
         );
         for count in [1, 2, 3, 4, 8] {
-            let mut times = inline::model::time_check(network, count, 30);
+            let mut times = inline::model::time_check(&network, count, 30);
             times.sort_by(|a, b| a.0.total_cmp(&b.0));
             let at_once = times[times.len() / 2].0;
             times.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -998,10 +1001,7 @@ fn main() {
     }
     if let Some(path) = verify {
         let vectors = std::fs::read(&path).expect("vectors file");
-        let network = network
-            .flatten()
-            .or_else(|| inline::model::embedded())
-            .expect("a model");
+        let network = research_model();
         match network.difference(&vectors) {
             Some(worst) => println!("largest probability difference from the trainer: {worst:.2e}"),
             None => println!("the vectors do not fit this model"),
@@ -1009,11 +1009,7 @@ fn main() {
         return;
     }
     if let (Some(_), Some(directory)) = (record.as_ref(), record_dir.as_ref()) {
-        let network = network
-            .flatten()
-            .or_else(|| inline::model::embedded())
-            .expect("a model");
-        Recorder::write_weights(directory, network);
+        Recorder::write_weights(directory, &research_model());
     }
     let mut retriever = retrieval::Retriever::default();
     if retrieve > 0 {
@@ -1066,9 +1062,7 @@ fn main() {
         let (path, text) = &texts[index];
         let syntax = inline::Syntax::for_language(any_language(path));
         let mut engine = inline::Engine::new();
-        if let Some(network) = network {
-            engine.set_network(network);
-        }
+        engine.set_network(network.as_ref());
         // Neighbouring files of the same kind play the role of open tabs.
         let mut added = 0;
         for offset in 1..texts.len() {

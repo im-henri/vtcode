@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 
 pub(crate) const FILE_NAME: &str = "vtcode-update.json";
 pub(crate) const MAX_BYTES: u64 = 1024 * 1024;
+pub(crate) const MODEL_FILE: &str = "vtcomplete_inline_model.bin";
+pub(crate) const MAX_MODEL_BYTES: u64 = 256 * 1024 * 1024;
 const FORMAT: u32 = 1;
 /// Keeps these signatures from being valid for any other kind of data.
 const CONTEXT: &[u8] = b"VTCode update manifest v1\n";
@@ -29,6 +31,8 @@ pub(crate) struct Release {
     pub notes: String,
     /// Keyed by the platform identifier in the archive name.
     pub packages: BTreeMap<String, Package>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vtcomplete_model: Option<ModelAsset>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +43,12 @@ pub(crate) struct Package {
     pub sha256: String,
     pub binary_size: u64,
     pub binary_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ModelAsset {
+    pub size: u64,
+    pub sha256: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -94,6 +104,11 @@ impl Release {
             {
                 return Err(format!("The update package for {target} is invalid"));
             }
+        }
+        if self.vtcomplete_model.as_ref().is_some_and(|model| {
+            !(1..=MAX_MODEL_BYTES).contains(&model.size) || !hash(&model.sha256)
+        }) {
+            return Err("The VTComplete model release information is invalid".into());
         }
         Ok(())
     }
@@ -206,6 +221,7 @@ pub(crate) mod tests {
             version: version.into(),
             remote_protocol: 33,
             notes: "Notes".into(),
+            vtcomplete_model: None,
             packages: [(
                 target.to_owned(),
                 Package {

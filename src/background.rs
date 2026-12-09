@@ -986,6 +986,7 @@ pub enum BackgroundResult {
         rope: ropey::Rope,
         text: Option<String>,
     },
+    VtCompleteModel(crate::app_vtcomplete_model::ModelResult),
     /// Full semantic-token response decoded away from the event loop.
     LspSemanticTokens {
         target: EditorAnalysisTarget,

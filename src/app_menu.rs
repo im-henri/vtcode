@@ -1153,6 +1153,11 @@ impl App {
                 id: Cow::Borrowed("vtcomplete_inline_request"),
             },
             PaletteCommand {
+                name: "Download VTComplete Model".into(),
+                shortcut: String::new(),
+                id: Cow::Borrowed("gptcomplete_model_offer"),
+            },
+            PaletteCommand {
                 name: "Explorer: Find Files and Folders by Name".into(),
                 shortcut: String::new(),
                 id: Cow::Borrowed("explorer_find"),

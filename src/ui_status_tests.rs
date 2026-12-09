@@ -110,6 +110,25 @@ fn click_gptcomplete_menu_row(app: &mut App, y: u16) {
 }
 
 #[test]
+fn enabling_gptcomplete_from_the_status_bar_offers_the_model_download() {
+    let mut app = app_with_file();
+    app.settings_persistence_enabled = false;
+    app.completion_preferences.inline_predictions = false;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("models/vtcomplete_inline_model.bin");
+    app.vtcomplete_model.set_test_path(path.clone());
+
+    open_gptcomplete_menu_from_bar(&mut app);
+    assert_eq!(app.context_menu_items[0].label, "Turn On GPTComplete");
+    let enable_row = app.context_menu_inner.unwrap().y;
+    click_gptcomplete_menu_row(&mut app, enable_row);
+    app.wait_for_background(Duration::from_secs(5), |app| app.vtcomplete_model.missing());
+    assert!(app.completion_preferences.inline_predictions);
+    assert!(app.side_notice.visible());
+    assert!(!path.parent().unwrap().exists());
+}
+
+#[test]
 fn gptcomplete_status_button_snoozes_resumes_and_turns_predictions_off() {
     let mut app = app_with_file();
     let terminal = open_gptcomplete_menu_from_bar(&mut app);

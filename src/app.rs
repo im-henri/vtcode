@@ -360,6 +360,7 @@ pub(crate) struct App {
     pub(crate) vtcomplete_explicit: bool,
     pub(crate) vtcomplete_navigated: bool,
     pub(crate) vtcomplete_inline: crate::app_vtcomplete_inline::State,
+    pub(crate) vtcomplete_model: crate::app_vtcomplete_model::State,
     pub(crate) completion_preferences: crate::app_vtcomplete_settings::Preferences,
     pub(crate) completion_history:
         Option<(u64, std::sync::Arc<crate::completion_history::History>)>,
@@ -1496,6 +1497,7 @@ impl App {
             vtcomplete_explicit: false,
             vtcomplete_navigated: false,
             vtcomplete_inline: Default::default(),
+            vtcomplete_model: Default::default(),
             completion_preferences: Default::default(),
             completion_history: None,
             vtcomplete_generation: 0,
@@ -4738,6 +4740,10 @@ impl App {
                     text,
                 } => {
                     has_visual_changes |= self.receive_inline(generation, target, rope, text);
+                }
+                crate::background::BackgroundResult::VtCompleteModel(result) => {
+                    self.receive_vtcomplete_model(result);
+                    has_visual_changes = true;
                 }
                 crate::background::BackgroundResult::LspSemanticTokens { target, tokens } => {
                     let is_latest = self

@@ -1,7 +1,7 @@
 use super::*;
 
 /// The pattern predictor alone, independent of the shipped neural model.
-fn patterns_only() -> Engine<'static> {
+fn patterns_only() -> Engine {
     let mut engine = Engine::new();
     engine.set_network(None);
     engine
@@ -36,7 +36,7 @@ fn predict(before: &str) -> Option<String> {
 
 #[test]
 fn model_window_can_start_inside_a_long_line() {
-    let Some(network) = model::embedded() else {
+    let Some(network) = model::fixture_network() else {
         return;
     };
     let before = format!("let values = [\n    {}", "1234567890".repeat(410));
@@ -449,7 +449,7 @@ fn comments_and_strings_spanning_lines_stay_quiet_after_incremental_lexing() {
 
 #[test]
 fn comments_are_continued_by_the_language_model_alone() {
-    let Some(network) = model::embedded() else {
+    let Some(network) = model::fixture_network() else {
         return; // No model asset in this build.
     };
     let before = "\
@@ -720,7 +720,7 @@ fn a_line_that_opens_a_block_is_kept_whole_when_the_block_is_uncertain() {
         ));
     }
     before.push_str("    for entry in entries.");
-    let Some(network) = model::embedded() else {
+    let Some(network) = model::fixture_network() else {
         return; // No model asset in this build.
     };
     let mut engine = Engine::new();
@@ -889,7 +889,7 @@ fn a_definition_below_what_is_read_gets_a_card() {
 
 #[test]
 fn a_model_without_notes_reads_none() {
-    let Some(network) = model::embedded().filter(|network| !network.reads_notes()) else {
+    let Some(network) = model::fixture_network().filter(|network| !network.reads_notes()) else {
         return;
     };
     let mut engine = Engine::new();

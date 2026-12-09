@@ -292,6 +292,7 @@ fn dismiss(app: &mut App) {
 
 fn gptcomplete_status_suffix(app: &App) -> Option<&'static str> {
     match app.inline_availability() {
+        Availability::Enabled if app.vtcomplete_model.missing() => Some("Needs Model"),
         Availability::Enabled if app.quick_suggestions => None,
         Availability::Enabled => Some("Manual"),
         Availability::Snoozed => Some("Paused"),
@@ -348,6 +349,12 @@ fn open_gptcomplete_menu(app: &mut App) {
             separator_after,
             shortcut: String::new(),
         })
+        .chain(std::iter::once(ContextMenuItem {
+            label: app.vtcomplete_model.menu_label().into(),
+            id: "gptcomplete_model_offer",
+            separator_after: true,
+            shortcut: String::new(),
+        }))
         .chain(InlineEagerness::ALL.into_iter().map(|level| {
             let marker = if level == current_eagerness {
                 '✓'

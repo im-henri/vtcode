@@ -1,6 +1,6 @@
 # VTComplete and GPTComplete
 
-VTCode ships two completion engines that run entirely on your CPU: VTComplete for word suggestions and GPTComplete for inline, multi-token predictions from a built-in language model.
+VTCode has two completion engines that run locally on the CPU. VTComplete offers word suggestions and GPTComplete predicts multiple tokens inline using the optional VTComplete model.
 
 ## VTComplete
 
@@ -19,6 +19,14 @@ GPTComplete is off by default. To enable it for your workspace, click
 **GPTComplete Off** in the status bar and choose **Turn On GPTComplete**, or use
 **Settings → Autocomplete → GPTComplete → Inline Predictions**.
 
+When the weights are missing, VTCode offers **Download** or **Cancel**. You can
+also open **Download VTComplete Model** from the GPTComplete status menu or
+the Command Palette. The same action checks for newer weights when a model
+is installed. The download starts when you choose **Download**. VTCode stores
+the weights in `.vtcode/models/vtcomplete_inline_model.bin` beside the
+executable. All workspaces in that install, including SSH workspaces, can use
+the same file.
+
 While you type, GPTComplete predicts the next several tokens — often the
 rest of the line, sometimes the following lines of a block — and shows them
 dimmed after the caret. **Tab** inserts the prediction, **Ctrl+Right** inserts
@@ -34,8 +42,7 @@ across restarts. Snoozing or turning GPTComplete off also pauses **Alt+I**.
 
 ## How it works
 
-Two predictors work together. Both run on one background CPU thread, need no
-GPU and download nothing:
+Two predictors work together locally in the background on the CPU.
 
 - **Patterns in the active file.** The predictor finds earlier places whose
   surrounding tokens match the caret, including places that differ only by
@@ -44,7 +51,7 @@ GPU and download nothing:
   `set_left_edge` into `set_right_edge`), and lets them vote on each next
   token.
 - **A small language model.** A transformer of about 60 million weights
-  (60 MB, one byte per weight) is built into the editor. Its feed-forward
+  (60 MB, one byte per weight) loads from the downloaded weights file. Its feed-forward
   layers are sparse experts: each layer holds eight, and a router sends
   every token through the two that suit it, so the model knows more than
   it computes per token and types as fast as a 24-million-weight model.

@@ -78,6 +78,7 @@ mod app_ui_state;
 mod app_update;
 mod app_vtcomplete;
 mod app_vtcomplete_inline;
+mod app_vtcomplete_model;
 mod app_vtcomplete_settings;
 mod app_workspace_events;
 #[cfg(test)]

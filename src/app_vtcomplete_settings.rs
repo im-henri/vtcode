@@ -281,6 +281,9 @@ impl App {
         self.completion_preferences = preferences;
         if inline_changed || preferences.inline_snoozed != previous.inline_snoozed {
             self.reset_inline_prediction_state();
+            if inline_changed && preferences.inline_predictions {
+                self.require_inline_model(true);
+            }
         } else if preferences.inline_eagerness != previous.inline_eagerness
             || preferences.inline_candidates != previous.inline_candidates
         {

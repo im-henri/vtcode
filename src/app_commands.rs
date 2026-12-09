@@ -203,6 +203,7 @@ impl App {
             }
             id if self.execute_update_command(id) => return true,
             id if self.execute_remote_update_command(id) => return true,
+            id if self.execute_vtcomplete_model_command(id) => return true,
             "remote" | "remote_connect" => {
                 self.open_remote_sidebar();
                 return true;

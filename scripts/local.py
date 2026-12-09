@@ -34,6 +34,8 @@ class Failure(Exception):
 
 # The updater downloads this file name (src/update/manifest.rs).
 UPDATE_FILE = "vtcode-update.json"
+MODEL_FILE = "vtcomplete_inline_model.bin"
+MAX_MODEL_BYTES = 256 * 1024 * 1024
 # Only exists in builds that accept a test update server (src/update/source.rs).
 UPDATE_TEST_MARKER = b"VTCODE_UPDATE_TEST_SERVER"
 
@@ -272,6 +274,15 @@ def copy_assets(package):
         shutil.copyfile(ROOT / relative, destination)
 
 
+def model_asset(path):
+    if not path.is_file():
+        raise Failure(f"Missing VTComplete model asset: {path.name}")
+    size = path.stat().st_size
+    if not 1 <= size <= MAX_MODEL_BYTES:
+        raise Failure("Unexpected VTComplete model size.")
+    return {"size": size, "sha256": file_digest(path)}
+
+
 def bundled_grammar_paths(data):
     try:
         index = json.loads(data)
@@ -331,6 +342,8 @@ def verify_archive(archive, *, allow_preview=False, allow_untested=False):
         open_member = container.extractfile
     with container:
         names = [name for name, _, _, _ in members]
+        if any(PurePosixPath(name).name.casefold() == MODEL_FILE for name in names):
+            raise Failure("VTComplete weights must be published beside the archive.")
         if len(names) != len(set(names)):
             raise Failure("Duplicate archive paths.")
         roots = {PurePosixPath(name).parts[0] for name in names}
@@ -477,6 +490,11 @@ def release(ctx, *, preview=False, reuse=False, output_dir=None, skip_tests=Fals
     executable_suffix = ".exe" if sys.platform == "win32" else ""
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=output) as staging:
         staging = Path(staging)
+        model = staging / MODEL_FILE
+        shutil.copyfile(ROOT / "assets" / MODEL_FILE, model)
+        model_info = model_asset(model)
+        model_checksum = staging / (MODEL_FILE + ".sha256")
+        model_checksum.write_text(f"{model_info['sha256']}  {MODEL_FILE}\n", encoding="utf-8", newline="\n")
         package = staging / name
         package.mkdir()
         shutil.copyfile(build / target / "release" / binary, package / binary)
@@ -491,7 +509,8 @@ def release(ctx, *, preview=False, reuse=False, output_dir=None, skip_tests=Fals
         files = [{"path": file.relative_to(package).as_posix(), "size": file.stat().st_size,
                   "sha256": file_digest(file)} for file in sorted(package.rglob("*")) if file.is_file()]
         manifest = {"formatVersion": 3 if baseline else 2, "product": "VTCode", "version": version, "tag": f"v{version}",
-                    "target": target, "binary": binary, "portable": True, "preview": preview, **state, "files": files}
+                    "target": target, "binary": binary, "portable": True, "preview": preview, **state, "files": files,
+                    "vtcompleteModel": model_info}
         if skip_tests:
             manifest["testsSkipped"] = True
         if baseline:
@@ -514,6 +533,8 @@ def release(ctx, *, preview=False, reuse=False, output_dir=None, skip_tests=Fals
             raise Failure("Sources changed during the release build. Run checks and packaging again.")
         archive.replace(output / archive.name)
         checksum.replace(output / checksum.name)
+        model.replace(output / MODEL_FILE)
+        model_checksum.replace(output / model_checksum.name)
     print(f"{'Preview' if preview else 'Release'} artifacts ready: {output}")
 
 
@@ -534,6 +555,15 @@ def verify(directory, require_both=False, allow_preview=False, require_linux=Fal
     for key in ("version", *source_state_keys()):
         if len({manifest[key] for manifest in manifests}) != 1:
             raise Failure(f"Archives were built from different sources: {key}")
+    expected_model = manifests[0].get("vtcompleteModel")
+    if any(manifest.get("vtcompleteModel") != expected_model for manifest in manifests):
+        raise Failure("Archives were built with different VTComplete weights.")
+    if expected_model is not None:
+        model = model_asset(directory / MODEL_FILE)
+        checksum = directory / (MODEL_FILE + ".sha256")
+        if (model != expected_model or not checksum.is_file()
+                or checksum.read_text(encoding="utf-8").strip() != f"{model['sha256']}  {MODEL_FILE}"):
+            raise Failure("VTComplete model checksum mismatch.")
     print(f"Verified {len(paths)} archive(s) for {manifests[0]['tag']} at {manifests[0]['sourceRevision']}.")
     return manifests
 
@@ -558,8 +588,11 @@ def update_payload(directory, manifests, notes):
         packages[target] = {"archive": archive.name, "size": archive.stat().st_size,
                             "sha256": file_digest(archive), "binarySize": binary["size"],
                             "binarySha256": binary["sha256"]}
-    return {"formatVersion": 1, "product": "VTCode", "version": manifests[0]["version"],
-            "remoteProtocol": int(protocol.group(1)), "notes": notes, "packages": packages}
+    payload = {"formatVersion": 1, "product": "VTCode", "version": manifests[0]["version"],
+               "remoteProtocol": int(protocol.group(1)), "notes": notes, "packages": packages}
+    if "vtcompleteModel" in manifests[0]:
+        payload["vtcompleteModel"] = manifests[0]["vtcompleteModel"]
+    return payload
 
 
 def sign_update(directory, notes, private_keys, allow_untested=False):

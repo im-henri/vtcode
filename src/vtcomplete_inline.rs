@@ -8,9 +8,10 @@
 //! context are applied to the copied continuation, including sub-word
 //! renamings (`left_margin` -> `right_margin` implies `Left` -> `Right`).
 //!
-//! No model weights, no network and no subprocess are involved; every
-//! request is a bounded scan over at most a few megabytes of token ids.
+//! This pattern predictor is a bounded scan over at most a few megabytes of
+//! token ids. When installed, the separately downloaded model adds predictions.
 use rustc_hash::FxHashMap;
+use std::sync::Arc;
 
 #[path = "vtcomplete_inline_model.rs"]
 pub(crate) mod model;
@@ -1120,7 +1121,7 @@ struct Other {
 /// The text near the caret whose names are looked up, in bytes.
 pub(crate) const NEAR: usize = 1200;
 
-pub(crate) struct Engine<'a> {
+pub(crate) struct Engine {
     interner: Interner,
     /// `documents[0]` is the text before the caret, `documents[1]` the text
     /// below the caret line. Other entries are reference documents.
@@ -1129,7 +1130,7 @@ pub(crate) struct Engine<'a> {
     clock: u64,
     counts: FxHashMap<u32, u32>,
     subwords: Subwords,
-    network: Option<&'a model::Network<'a>>,
+    network: Option<Arc<model::Network>>,
     session: model::Session,
     /// The text before the caret as the neural model reads it.
     stream: Stream,
@@ -1167,7 +1168,7 @@ pub(crate) struct Engine<'a> {
     pub(crate) lexed_bytes: usize,
 }
 
-impl<'a> Engine<'a> {
+impl Engine {
     pub(crate) fn new() -> Self {
         Self {
             interner: Interner::default(),
@@ -1176,9 +1177,7 @@ impl<'a> Engine<'a> {
             clock: 0,
             counts: FxHashMap::default(),
             subwords: Subwords::default(),
-            // Test builds are unoptimized, where running the network in every
-            // typing test would starve the shared workers; its own tests use it.
-            network: if cfg!(test) { None } else { model::embedded() },
+            network: None,
             session: model::Session::default(),
             stream: Stream::default(),
             passages: model::Passages::default(),
@@ -1198,16 +1197,17 @@ impl<'a> Engine<'a> {
     }
 
     /// Replace the neural model; None leaves only the pattern predictor.
-    /// Used by tests and by the replay benchmark.
-    #[allow(dead_code)]
-    pub(crate) fn set_network(&mut self, network: Option<&'a model::Network<'a>>) {
-        self.network = network;
+    /// Set on a new engine so sessions belong to a single set of weights.
+    pub(crate) fn set_network(&mut self, network: Option<&Arc<model::Network>>) {
+        self.network = network.cloned();
     }
 
     /// Whether the model reads notes, so that `observe` and `set_others`
     /// are of use.
     pub(crate) fn reads_notes(&self) -> bool {
-        self.network.is_some_and(model::Network::reads_notes)
+        self.network
+            .as_deref()
+            .is_some_and(model::Network::reads_notes)
     }
 
     /// Show the whole text of document `key`, with the caret on line
@@ -1254,7 +1254,7 @@ impl<'a> Engine<'a> {
     /// The notes for a window starting at token `from`, beside `below`
     /// tokens of the text below: what names near the caret mean where that
     /// is out of view, then the latest edits.
-    fn read_notes(&mut self, network: &model::Network<'_>, from: usize, below: usize) -> Vec<u16> {
+    fn read_notes(&mut self, network: &model::Network, from: usize, below: usize) -> Vec<u16> {
         let window_byte = self
             .stream
             .starts
@@ -1293,7 +1293,7 @@ impl<'a> Engine<'a> {
     }
 
     /// Notes on the latest edits, in at most `most` tokens.
-    fn read_edits(&mut self, network: &model::Network<'_>, most: usize) -> Vec<u16> {
+    fn read_edits(&mut self, network: &model::Network, most: usize) -> Vec<u16> {
         notes::edit_tokens(
             network.subwords(),
             &mut self.stream.cache,
@@ -1307,7 +1307,7 @@ impl<'a> Engine<'a> {
     /// then predictions go on with what is read already.
     fn renew_notes(
         &mut self,
-        network: &model::Network<'_>,
+        network: &model::Network,
         language: u8,
         cancelled: &dyn Fn() -> bool,
     ) {
@@ -1363,7 +1363,7 @@ impl<'a> Engine<'a> {
     fn reset_if_full(&mut self) {
         if self.interner.names.len() >= MAX_SYMBOLS {
             // Symbols are renumbered: nothing cached about them survives.
-            let network = self.network;
+            let network = self.network.take();
             let history = std::mem::take(&mut self.history);
             let others = std::mem::take(&mut self.others);
             *self = Self::new();
@@ -1519,7 +1519,7 @@ impl<'a> Engine<'a> {
 
     /// Refresh the neural model's reading of the text before the caret.
     /// Only the changed tail is read again.
-    fn set_stream(&mut self, network: &model::Network<'_>, key: u64, before: &str) {
+    fn set_stream(&mut self, network: &model::Network, key: u64, before: &str) {
         let stream = &mut self.stream;
         let common = if stream.key == key {
             stream
@@ -1577,7 +1577,7 @@ impl<'a> Engine<'a> {
     /// place most like the caret's context changes as code is written.
     fn open_window(
         &mut self,
-        network: &model::Network<'_>,
+        network: &model::Network,
         below: &str,
         line_ends: bool,
         renew: bool,
@@ -1622,7 +1622,10 @@ impl<'a> Engine<'a> {
             syntax,
             language,
         } = caret;
-        let Some(network) = self.network else { return };
+        let network = self.network.clone();
+        let Some(network) = network.as_deref() else {
+            return;
+        };
         if before.len() > MAX_DOCUMENT_BYTES || below.len() > MAX_DOCUMENT_BYTES {
             return;
         }
@@ -1654,7 +1657,7 @@ impl<'a> Engine<'a> {
     /// the last, unfinished piece, and that piece's bytes.
     fn model_state(
         &mut self,
-        network: &model::Network<'_>,
+        network: &model::Network,
         from: usize,
         output: &str,
     ) -> (Vec<u16>, Vec<u8>) {
@@ -1754,7 +1757,7 @@ impl<'a> Engine<'a> {
     /// or in a reference document) most like the caret's surroundings.
     fn read_passages(
         &mut self,
-        network: &model::Network<'_>,
+        network: &model::Network,
         from: usize,
         line_ends: bool,
     ) -> model::Passages {
@@ -1930,7 +1933,8 @@ impl<'a> Engine<'a> {
         // The lexer drops comment text, so a trailing gap holding anything
         // but spaces is a comment or a string. There the text holds no
         // patterns to follow and only the neural model predicts.
-        let network = self.network;
+        let network = self.network.clone();
+        let network = network.as_deref();
         let head = &self.documents[0];
         let consumed = head.ends.last().map_or(0, |&end| end as usize);
         let mut prose = head.text[consumed..].chars().any(|ch| !ch.is_whitespace());

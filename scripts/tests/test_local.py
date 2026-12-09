@@ -283,6 +283,9 @@ class ReleaseIntegrityTests(unittest.TestCase):
         root = self.directory / "source"
         (root / "grammars").mkdir(parents=True)
         (root / "themes").mkdir()
+        (root / "assets").mkdir()
+        weights = b"model weights fixture"
+        (root / "assets" / local.MODEL_FILE).write_bytes(weights)
         (root / "grammars/bundled").mkdir()
         (root / "grammars/bundled/index.json").write_bytes(b'{"version":1,"grammars":{"fixture":{"scopeName":"source.fixture"}}}')
         (root / "grammars/bundled/fixture.json").write_bytes(b'{"scopeName":"source.fixture","patterns":[]}')
@@ -335,11 +338,19 @@ class ReleaseIntegrityTests(unittest.TestCase):
         extension = ".zip" if sys.platform == "win32" else ".tar.gz"
         package_target = "x86_64-unknown-linux" if baseline else target
         archive = output / "preview/v1.2.3" / (local.archive_name("1.2.3", package_target) + extension)
-        manifest = local.verify_archive(archive, allow_preview=True)
+        manifest, = local.verify(archive.parent, allow_preview=True)
         self.assertTrue(manifest["sourceDirty"])
         self.assertTrue(manifest["preview"])
         self.assertEqual(manifest["target"], target)
         self.assertEqual(manifest.get("testsSkipped", False), skip_tests)
+        model = archive.parent / local.MODEL_FILE
+        self.assertEqual(model.read_bytes(), weights)
+        payload = local.update_payload(archive.parent, [manifest], "Notes")
+        self.assertEqual(payload["vtcompleteModel"], local.model_asset(model))
+        self.assertNotIn(local.MODEL_FILE, {file["path"] for file in manifest["files"]})
+        model.write_bytes(weights + b"changed")
+        with self.assertRaisesRegex(local.Failure, "model checksum mismatch"):
+            local.verify(archive.parent, allow_preview=True)
         self.assertFalse((root / "dist").exists())
 
     def test_unicode_diagnostics_work_with_a_windows_ansi_output_stream(self):

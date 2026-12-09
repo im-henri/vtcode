@@ -92,7 +92,7 @@ fn autocomplete_subpages_show_their_own_controls_and_wrap_their_introductions() 
             ),
             (
                 GPTCOMPLETE_SECTION,
-                "The built-in language model runs locally and predicts text at the caret.",
+                "The optional VTComplete model runs locally and predicts text at the caret.",
                 "Inline Predictions",
                 "Minimum Prefix Characters",
                 "gptcomplete",

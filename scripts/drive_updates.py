@@ -37,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = sys.platform == "win32"
 EXE = ".exe" if WINDOWS else ""
 TARGET = "x86_64-pc-windows-msvc" if WINDOWS else linux_abi.PACKAGE_TARGET
+MODEL_FILE = "vtcomplete_inline_model.bin"
 COLUMNS, ROWS = 120, 40
 CTRL_S, ESC, ENTER, TAB, F1 = "\x13", "\x1b", "\r", "\t", "\x1bOP"
 OLD, NEW, NEXT, CRASHING = "90.0.0", "90.0.1", "90.0.2", "90.0.3"
@@ -160,8 +161,10 @@ class Releases:
         if protocol is None:
             source = (ROOT / "src/remote.rs").read_text(encoding="utf-8")
             protocol = int(re.search(r"const VERSION: u32 = (\d+);", source)[1])
+        weights = f"VTComplete model asset for {version}".encode()
         payload = {"formatVersion": 1, "product": "VTCode", "version": version, "remoteProtocol": protocol,
                    "notes": f"Notes for {version}",
+                   "vtcompleteModel": {"size": len(weights), "sha256": hashlib.sha256(weights).hexdigest()},
                    "packages": {TARGET: {"archive": name, "size": len(archive),
                                          "sha256": hashlib.sha256(archive).hexdigest(),
                                          "binarySize": len(binary),
@@ -171,6 +174,7 @@ class Releases:
         subprocess.run([self.signer, "sign", source, signed, self.folder / "keys.txt", self.private], check=True)
         self.files[f"{version}/vtcode-update.json"] = signed.read_bytes()
         self.files[f"{version}/{name}"] = archive
+        self.files[f"{version}/{MODEL_FILE}"] = weights
         return f"{version}/{name}"
 
     def downloads(self):
@@ -497,6 +501,9 @@ def scenario_progress_is_visible_and_can_be_cancelled(work, releases):
 def scenario_a_prepared_update_is_installed_on_exit(work, releases):
     """Only the last window to close installs it."""
     install = Install(work, releases)
+    model = install.folder / ".vtcode/models" / MODEL_FILE
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"Already installed model")
     terminal, other = Terminal(install), None
     try:
         terminal.start_editor()
@@ -512,6 +519,8 @@ def scenario_a_prepared_update_is_installed_on_exit(work, releases):
         other.wait("READY>", 30)
         check(install.is_build(NEW), "Not installed on the last exit")
         check(install.version() == NEW, "Wrong version")
+        check(model.read_bytes() == b"Already installed model", "The model was replaced by the GUI update")
+        check(not any(path.endswith(MODEL_FILE) for path in releases.downloads()), "The GUI updater fetched weights")
     finally:
         terminal.close()
         if other:
@@ -553,9 +562,13 @@ def scenario_a_second_window_keeps_working_and_can_restart(work, releases):
 
 def scenario_command_line_update_and_rollback(work, releases):
     install = Install(work, releases)
+    model = install.folder / ".vtcode/models" / MODEL_FILE
     output = install.run("--update")
     check(f"Updated VTCode {OLD} to {NEW}" in output, output)
     check(install.version() == NEW and install.is_build(NEW), "Not updated")
+    check(not model.exists(), "The CLI updater installed weights")
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"Already installed model")
     check("up to date" in install.run("--update"), "Updated twice")
     check(f"Returned to VTCode {OLD}" in install.run("--rollback"), "No rollback")
     check(install.version() == OLD and install.is_build(OLD), "Not rolled back")
@@ -563,6 +576,8 @@ def scenario_command_line_update_and_rollback(work, releases):
     # An explicit update still works after a rollback.
     install.run("--update")
     check(install.version() == NEW, "Could not update again")
+    check(model.read_bytes() == b"Already installed model", "The CLI updater replaced the model")
+    check(not any(path.endswith(MODEL_FILE) for path in releases.downloads()), "The CLI updater fetched weights")
 
 
 def scenario_successful_headless_launch_removes_the_backup(work, releases):

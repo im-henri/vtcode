@@ -40,6 +40,11 @@ vtcode --rollback    # Restore the previous version before startup is confirmed
 
 Use `--update` on servers. A headless VTCode never checks for updates.
 
+The editor and `vtcode --update` install the VTCode executable from the release
+archive. To install or refresh the optional model, choose **Download VTComplete
+Model** in the [GPTComplete menu](gptcomplete.md#gptcomplete). Downloaded models
+live in the portable data folder and survive editor updates.
+
 ## Settings
 
 **Settings → Workbench → Update Mode** (`"update.mode"`):

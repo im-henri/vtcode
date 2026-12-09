@@ -7,11 +7,12 @@
 //! it reads two passages from outside it: a place elsewhere that shares words
 //! with the text around the caret, and the text just below the caret.
 //!
-//! The weights are some megabytes of signed bytes built into the editor.
+//! The weights are loaded from a separate model file.
 //! Evaluation is plain CPU arithmetic, and results are kept per position:
 //! typing one more token computes one more position. Positions are relative,
 //! so the window slides along with the caret and nothing is computed twice.
 use super::subwords::{Cache, Subwords};
+use std::{ops::Range, sync::Arc};
 
 const MAGIC: &[u8] = b"VTNT6\0";
 /// The same, with sparse experts for feed-forward layers.
@@ -185,14 +186,22 @@ fn floats(bytes: &mut &[u8], count: usize) -> Option<Vec<f32>> {
 /// A matrix as stored and as computed with: one signed byte per weight and
 /// one scale for all of them. Keeping the bytes makes the model a quarter of
 /// the size in memory, and reading them is most of the cost of one token.
-struct Matrix<'a> {
+struct Matrix {
     scale: f32,
-    cells: &'a [i8],
+    data: Arc<Vec<u8>>,
+    range: Range<usize>,
 }
 
-impl Matrix<'_> {
+impl Matrix {
+    fn cells(&self) -> &[i8] {
+        let bytes = &self.data[self.range.clone()];
+        // SAFETY: i8 and u8 have the same size and alignment, and every byte is
+        // a valid i8. The slice borrows the shared model bytes from this matrix.
+        unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) }
+    }
+
     fn floats(&self) -> Vec<f32> {
-        self.cells
+        self.cells()
             .iter()
             .map(|&cell| f32::from(cell) * self.scale)
             .collect()
@@ -200,20 +209,22 @@ impl Matrix<'_> {
 
     /// Add row `index` to `cells`.
     fn add_row(&self, index: usize, cells: &mut [f32]) {
-        let row = &self.cells[index * cells.len()..][..cells.len()];
+        let row = &self.cells()[index * cells.len()..][..cells.len()];
         for (cell, &weight) in cells.iter_mut().zip(row) {
             *cell += f32::from(weight) * self.scale;
         }
     }
 }
 
-fn matrix<'a>(bytes: &mut &'a [u8], count: usize) -> Option<Matrix<'a>> {
+fn matrix(bytes: &mut &[u8], data: &Arc<Vec<u8>>, count: usize) -> Option<Matrix> {
     let scale = f32::from_le_bytes(take(bytes, 4)?.try_into().ok()?);
-    let cells = take(bytes, count)?;
-    // SAFETY: i8 and u8 have the same size and alignment, and every byte is
-    // a valid i8. The borrowed weights keep the model file's lifetime.
-    let cells = unsafe { std::slice::from_raw_parts(cells.as_ptr().cast(), cells.len()) };
-    Some(Matrix { scale, cells })
+    let start = data.len() - bytes.len();
+    take(bytes, count)?;
+    Some(Matrix {
+        scale,
+        data: Arc::clone(data),
+        range: start..start + count,
+    })
 }
 
 #[inline(always)]
@@ -474,8 +485,9 @@ fn parallel(count: usize, run: &(dyn Fn(usize) + Sync)) {
 /// `output[token * rows + row] = weights[row] . input[token]` for several
 /// tokens at once. The weights are read once per group of tokens rather than
 /// once per token, and a long product is divided between threads.
-fn matmul(weights: &Matrix<'_>, cols: usize, input: &[f32], tokens: usize, output: &mut Vec<f32>) {
-    let rows = weights.cells.len() / cols;
+fn matmul(weights: &Matrix, cols: usize, input: &[f32], tokens: usize, output: &mut Vec<f32>) {
+    let cells = weights.cells();
+    let rows = cells.len() / cols;
     output.clear();
     output.resize(rows * tokens, 0.);
     let pieces = if rows * cols * tokens >= PARALLEL_WORK && rows >= 16 {
@@ -493,7 +505,7 @@ fn matmul(weights: &Matrix<'_>, cols: usize, input: &[f32], tokens: usize, outpu
     parallel(bands.len(), &|index| {
         let (start, end) = bands[index];
         let mut part = vec![0f32; (end - start) * tokens];
-        product(weights.cells, cols, input, tokens, start, end, &mut part);
+        product(cells, cols, input, tokens, start, end, &mut part);
         *parts[index]
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = part;
@@ -823,27 +835,27 @@ fn soften(scores: &mut [f32]) {
     }
 }
 
-struct Block<'a> {
+struct Block {
     gain1: Vec<f32>,
     bias1: Vec<f32>,
-    query: Matrix<'a>,
-    key: Matrix<'a>,
-    value: Matrix<'a>,
-    project: Matrix<'a>,
+    query: Matrix,
+    key: Matrix,
+    value: Matrix,
+    project: Matrix,
     gain2: Vec<f32>,
     bias2: Vec<f32>,
-    feed: Feed<'a>,
+    feed: Feed,
     reduce_bias: Vec<f32>,
 }
 
 /// A block's feed-forward layer: one wide layer, or experts of which a
 /// router picks a few for each position. Experts let the model hold more
 /// than a position computes: only the chosen ones are read and run.
-enum Feed<'a> {
+enum Feed {
     Dense {
-        expand: Matrix<'a>,
+        expand: Matrix,
         expand_bias: Vec<f32>,
-        reduce: Matrix<'a>,
+        reduce: Matrix,
     },
     Experts {
         /// One row of `width` per expert, kept in full precision.
@@ -852,10 +864,10 @@ enum Feed<'a> {
         top: usize,
         /// Inner width of each expert.
         inner: usize,
-        expand: Vec<Matrix<'a>>,
+        expand: Vec<Matrix>,
         /// `inner` per expert.
         expand_bias: Vec<f32>,
-        reduce: Vec<Matrix<'a>>,
+        reduce: Vec<Matrix>,
     },
 }
 
@@ -892,7 +904,7 @@ fn route(router: &[f32], top: usize, cells: &[f32], chosen: &mut Vec<(usize, f32
     }
 }
 
-pub(crate) struct Network<'a> {
+pub(crate) struct Network {
     subwords: Subwords,
     width: usize,
     heads: usize,
@@ -902,7 +914,7 @@ pub(crate) struct Network<'a> {
     /// Most positions in all, for a model that reads notes; otherwise 0.
     total: usize,
     /// Description of each token, as input and as output.
-    token: Matrix<'a>,
+    token: Matrix,
     language: Vec<f32>,
     /// What a position belongs to: the window, elsewhere, or below.
     segment: Vec<f32>,
@@ -913,7 +925,7 @@ pub(crate) struct Network<'a> {
     below: usize,
     /// Rotary rate of each pair of cells in a head.
     rates: Vec<f32>,
-    blocks: Vec<Block<'a>>,
+    blocks: Vec<Block>,
     final_gain: Vec<f32>,
     final_bias: Vec<f32>,
     output_bias: Vec<f32>,
@@ -1066,9 +1078,12 @@ fn agrees(spelling: &[u8], typed: &[u8], loose: bool) -> bool {
     }
 }
 
-impl<'weights> Network<'weights> {
-    pub(crate) fn decode(mut bytes: &'weights [u8]) -> Option<Self> {
+impl Network {
+    pub(crate) fn decode(data: Vec<u8>) -> Option<Self> {
+        let data = Arc::new(data);
+        let mut bytes = data.as_slice();
         let bytes = &mut bytes;
+        let matrix = |bytes: &mut &[u8], count| matrix(bytes, &data, count);
         let magic = take(bytes, MAGIC.len())?;
         let notes = magic == MAGIC_NOTES;
         let sparse = magic == MAGIC_EXPERTS || notes;
@@ -2612,21 +2627,31 @@ impl<'weights> Network<'weights> {
     }
 }
 
-/// The model shipped with the editor, or None when the asset is empty.
-pub(crate) fn embedded() -> Option<&'static Network<'static>> {
-    static NETWORK: std::sync::OnceLock<Option<Network<'static>>> = std::sync::OnceLock::new();
+#[cfg(test)]
+pub(crate) fn fixture_bytes() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/vtcomplete_inline_model.bin"
+    ))
+    .expect("VTComplete model fixture")
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_network() -> Option<&'static Arc<Network>> {
+    use std::sync::OnceLock;
+    static NETWORK: OnceLock<Option<Arc<Network>>> = OnceLock::new();
     NETWORK
-        .get_or_init(|| Network::decode(include_bytes!("../assets/vtcomplete_inline_model.bin")))
+        .get_or_init(|| Network::decode(fixture_bytes()).map(Arc::new))
         .as_ref()
 }
 
-/// The shipped model's file as that of a model that reads notes, which must
+/// The test model's file as that of a model that reads notes, which must
 /// have `total` room. It was not taught to, but computes just as one that was.
 #[cfg(test)]
 pub(crate) fn noted_file(total: u32) -> Option<Vec<u8>> {
-    let bytes: &[u8] = include_bytes!("../assets/vtcomplete_inline_model.bin");
+    let bytes = fixture_bytes();
     if bytes.starts_with(MAGIC_NOTES) && total == 1280 {
-        return Some(bytes.to_vec());
+        return Some(bytes);
     }
     if !bytes.starts_with(MAGIC_EXPERTS) {
         return None;
@@ -2644,10 +2669,11 @@ pub(crate) fn noted_file(total: u32) -> Option<Vec<u8>> {
 
 /// Such a model, loaded once.
 #[cfg(test)]
-pub(crate) fn noted() -> Option<&'static Network<'static>> {
-    static NETWORK: std::sync::OnceLock<Option<Network<'static>>> = std::sync::OnceLock::new();
+pub(crate) fn noted() -> Option<&'static Arc<Network>> {
+    use std::sync::OnceLock;
+    static NETWORK: OnceLock<Option<Arc<Network>>> = OnceLock::new();
     NETWORK
-        .get_or_init(|| Network::decode(noted_file(1280)?.leak()))
+        .get_or_init(|| Network::decode(noted_file(1280)?).map(Arc::new))
         .as_ref()
 }
 
@@ -2662,7 +2688,7 @@ fn filler(count: usize, step: usize) -> Vec<u16> {
 /// Time reading a new window with full passages, in milliseconds, for the
 /// replay benchmark.
 #[allow(dead_code)]
-pub(crate) fn time_cold(network: &Network<'_>, tokens: usize, rounds: usize) -> Vec<f64> {
+pub(crate) fn time_cold(network: &Network, tokens: usize, rounds: usize) -> Vec<f64> {
     let passages = Passages {
         elsewhere: filler(network.elsewhere, 41),
         below: filler(network.below, 43),
@@ -2682,7 +2708,7 @@ pub(crate) fn time_cold(network: &Network<'_>, tokens: usize, rounds: usize) -> 
 /// Time reading one more token after a long context, in milliseconds, for
 /// the replay benchmark.
 #[allow(dead_code)]
-pub(crate) fn time_next(network: &Network<'_>, tokens: usize, rounds: usize) -> Vec<f64> {
+pub(crate) fn time_next(network: &Network, tokens: usize, rounds: usize) -> Vec<f64> {
     let passages = Passages {
         elsewhere: filler(network.elsewhere, 41),
         below: filler(network.below, 43),
@@ -2704,7 +2730,7 @@ pub(crate) fn time_next(network: &Network<'_>, tokens: usize, rounds: usize) -> 
 /// Time checking a text of `count` tokens after a long context, in
 /// milliseconds: read at once, and then token by token.
 #[allow(dead_code)]
-pub(crate) fn time_check(network: &Network<'_>, count: usize, rounds: usize) -> Vec<(f64, f64)> {
+pub(crate) fn time_check(network: &Network, count: usize, rounds: usize) -> Vec<(f64, f64)> {
     let mut session = Session::default();
     let none = Passages::default();
     network.read(&mut session, &none, &filler(512, 37), 0, 1, &|| false);

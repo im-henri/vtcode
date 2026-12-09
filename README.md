@@ -24,7 +24,7 @@ Fast, portable, written in Rust. Windows and Linux, locally or over SSH.
 - **Feels like VS Code.** Command palette, Quick Open, split panes, minimaps, Source Control, settings UI, VS Code color themes. If you know VS Code, you already know VTCode.
 - **Lives in a terminal.** Works anywhere you have a shell, including a remote server over plain SSH.
 - **Remote editing that stays snappy.** The UI runs locally and a headless VTCode does the work on the server, so typing never waits on the network.
-- **Smart completion with no cloud or GPU.** A built-in 60 MB language model predicts the rest of the line on your CPU, offline.
+- **Local inline completion.** The optional 60 MB VTComplete model predicts the rest of the line on your CPU, offline after download.
 - **Portable.** One folder, no installer. Settings travel with the executable.
 
 ## Features
@@ -49,7 +49,7 @@ Any LSP server: completion, hover, diagnostics, go to definition, references, re
 <td width="50%" valign="top">
 
 ### GPTComplete
-Inline predictions from a built-in language model, blended with patterns learned from your file. Tab to accept, Ctrl+Right for one word.
+Inline predictions from a separately downloaded language model, blended with patterns learned from your file. Tab to accept, Ctrl+Right for one word.
 
 ### Remote over SSH
 Save SSH targets, connect from the **Remote** sidebar, and edit, search, run Git and open terminals on the server as if it were local.
@@ -133,12 +133,12 @@ Every shortcut can be rebound in **Settings → Keyboard Shortcuts** (also **Fil
 
 ### GPTComplete
 
-Off by default. Turn it on from **GPTComplete Off** in the status bar.
+Off by default. Turn it on from **GPTComplete Off** in the status bar, then choose **Download** if VTCode asks for the model.
 
-As you type, a dimmed prediction appears after the caret: often the rest of the line, sometimes a whole block. It combines two predictors that both run on a background CPU thread and download nothing:
+As you type, a dimmed prediction appears after the caret, often the rest of the line or a whole block. GPTComplete combines two predictors that run locally in the background.
 
 - **Patterns in your file**, including consistent renames (`self.left = left;` → `self.right = right;`) and counting series (`item1`, `item2` → `item3`).
-- **A small transformer** (~24M weights) trained on ~550 open-source projects in about forty languages. It reads up to 1,024 tokens before the caret plus the code below it, and a new token takes about 2.5 ms.
+- **A small transformer** trained on ~550 open-source projects in about forty languages. It reads up to 1,024 tokens before the caret plus the code below it, and a new token takes about 2.5 ms.
 
 On projects it never saw in training, a correct suggestion appears at more than half of all positions tried, and it still helps in languages it was never trained on. → [How it works and benchmarks](docs/gptcomplete.md)
 

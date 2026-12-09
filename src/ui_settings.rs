@@ -837,7 +837,7 @@ pub(crate) fn draw_settings_editor(f: &mut Frame, app: &mut App, area: Rect) {
             "Word suggestions use the active file as you type or press Ctrl+Space."
         }
         Some(GPTCOMPLETE_SECTION) => {
-            "The built-in language model runs locally and predicts text at the caret."
+            "The optional VTComplete model runs locally and predicts text at the caret."
         }
         _ => "",
     };

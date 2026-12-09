@@ -29,22 +29,23 @@ The private key files are not encrypted:
 1. Bump the version, then build the Windows x86_64 ZIP and the Linux x86_64
    tarball from the same clean commit. Use `python scripts/local.py release`
    on Windows and `python scripts/local.py linux-release` on Linux or WSL.
-   Put both archives and their checksum files in one folder.
+   Put both archives, `vtcomplete_inline_model.bin` and their checksum files
+   in one folder. Both builds produce the same model asset.
 2. Sign the update information, with the same commit still checked out:
 
    ```sh
    python scripts/local.py sign-update dist/v1.2.3 --notes notes.md --key PATH/vtcode-main.key
    ```
 
-   This checks the archives, writes `vtcode-update.json` and makes sure that
+   This checks the archives and the model, writes `vtcode-update.json` and makes sure that
    builds with the keys in `assets/update-keys.txt` accept it.
    To skip the tests, build with `--release-without-tests`, then add
    `--allow-untested` to `verify` and `sign-update`. The packages record that
    the tests were skipped; say so in the release notes too.
-3. Create a **draft** release with the tag `v1.2.3`. Upload the archives, their
-   checksums and `vtcode-update.json`. Check the draft, then publish it as the
-   latest release. Never change its files afterwards; release a new version
-   instead.
+3. Create a **draft** release with the tag `v1.2.3`. Upload the archives, the
+   model, their checksums and `vtcode-update.json`. Check the draft, then publish
+   it as the latest release. Keep published release files immutable and publish
+   newer weights with a new release.
 
 VTCode finds updates through GitHub's latest release. A latest release without
 `vtcode-update.json` stops updates until the next one that has it.

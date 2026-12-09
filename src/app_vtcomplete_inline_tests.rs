@@ -635,7 +635,7 @@ fn eagerness_is_a_saved_setting_that_lowers_the_confidence_needed() {
 #[test]
 fn a_comment_is_continued_in_the_editor_by_the_language_model() {
     use ratatui::style::Modifier;
-    if crate::vtcomplete_inline::model::embedded().is_none() {
+    if crate::vtcomplete_inline::model::fixture_network().is_none() {
         return; // No model asset in this build.
     }
     let mut app = app_with(
@@ -922,6 +922,7 @@ fn text_made_up_ahead_is_never_taken_for_an_edit() {
         }],
         options: Options::default(),
         generation: 0,
+        network: None,
         with_language_model: false,
         cancel: CancellationToken::new(),
         sender: app.background.sender.clone(),

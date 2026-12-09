@@ -2,7 +2,7 @@ use super::super::notes as crate_notes;
 use super::*;
 
 /// `text` as the model reads it from the start of a document.
-fn tokens(network: &Network<'_>, text: &str) -> Vec<u16> {
+fn tokens(network: &Network, text: &str) -> Vec<u16> {
     let mut tokens = vec![network.subwords().document()];
     network
         .subwords()
@@ -16,12 +16,16 @@ fn synthetic(count: usize) -> Vec<u16> {
         .collect()
 }
 
-fn read(
-    network: &Network<'_>,
-    session: &mut Session,
-    passages: &Passages,
-    tokens: &[u16],
-) -> Vec<f32> {
+fn weights(scale: f32, cells: impl Iterator<Item = i8>) -> Matrix {
+    let data: Vec<u8> = cells.map(|cell| cell as u8).collect();
+    Matrix {
+        scale,
+        range: 0..data.len(),
+        data: Arc::new(data),
+    }
+}
+
+fn read(network: &Network, session: &mut Session, passages: &Passages, tokens: &[u16]) -> Vec<f32> {
     assert!(network.read(session, passages, tokens, 0, 1, &|| false));
     network.probabilities(session).to_vec()
 }
@@ -31,30 +35,29 @@ const SOURCE: &str =
 
 #[test]
 fn damaged_model_files_are_rejected() {
-    let bytes: &[u8] = include_bytes!("../assets/vtcomplete_inline_model.bin");
-    assert!(Network::decode(&[]).is_none());
-    assert!(Network::decode(b"VTNT1\0").is_none());
+    let bytes = fixture_bytes();
+    assert!(Network::decode(Vec::new()).is_none());
+    assert!(Network::decode(b"VTNT1\0".to_vec()).is_none());
     if bytes.is_empty() {
         return; // No model asset in this build.
     }
-    let network = Network::decode(bytes).unwrap();
-    assert!(
-        bytes
-            .as_ptr_range()
-            .contains(&network.token.cells.as_ptr().cast())
-    );
-    assert!(Network::decode(&bytes[..bytes.len() - 1]).is_none());
-    let mut longer = bytes.to_vec();
+    assert!(Network::decode(bytes[..bytes.len() - 1].to_vec()).is_none());
+    let mut longer = bytes.clone();
     longer.push(0);
-    assert!(Network::decode(&longer).is_none());
-    let mut wrong = bytes.to_vec();
+    assert!(Network::decode(longer).is_none());
+    let mut wrong = bytes.clone();
     wrong[0] = b'X';
-    assert!(Network::decode(&wrong).is_none());
+    assert!(Network::decode(wrong).is_none());
+    let byte_addresses = bytes.as_ptr_range();
+    let network = Network::decode(bytes).unwrap();
+    assert!(byte_addresses.contains(&network.token.cells().as_ptr().cast()));
 }
 
 #[test]
 fn the_editor_computes_the_same_probabilities_as_the_trainer() {
-    let Some(network) = embedded() else { return };
+    let Some(network) = fixture_network() else {
+        return;
+    };
     let vectors = include_bytes!("../tests/fixtures/vtcomplete_inline_model_vectors.bin");
     let Some(worst) = network.difference(vectors) else {
         panic!("the test vectors do not fit the shipped model");
@@ -66,7 +69,9 @@ fn the_editor_computes_the_same_probabilities_as_the_trainer() {
 
 #[test]
 fn typing_extends_the_previous_computation_instead_of_repeating_it() {
-    let Some(network) = embedded() else { return };
+    let Some(network) = fixture_network() else {
+        return;
+    };
     let none = Passages::default();
     let mut session = Session::default();
     let text = tokens(network, SOURCE);
@@ -95,7 +100,9 @@ fn typing_extends_the_previous_computation_instead_of_repeating_it() {
 
 #[test]
 fn the_window_slides_along_instead_of_starting_over() {
-    let Some(network) = embedded() else { return };
+    let Some(network) = fixture_network() else {
+        return;
+    };
     let window = network.length;
     let text = synthetic(2 * window + 100);
     let mut session = Session::default();
@@ -126,7 +133,9 @@ fn the_window_slides_along_instead_of_starting_over() {
 
 #[test]
 fn passages_are_read_once_and_kept_while_typing() {
-    let Some(network) = embedded() else { return };
+    let Some(network) = fixture_network() else {
+        return;
+    };
     let encode = |text: &str| tokens(network, text)[1..].to_vec();
     let mut passages = Passages {
         elsewhere: encode("fn area(width: u32, height: u32) -> u32 {\n    width * height\n}"),
@@ -164,7 +173,9 @@ fn passages_are_read_once_and_kept_while_typing() {
 
 #[test]
 fn the_model_writes_on_from_what_was_typed() {
-    let Some(network) = embedded() else { return };
+    let Some(network) = fixture_network() else {
+        return;
+    };
     let none = Passages::default();
     let mut session = Session::default();
     let text = tokens(
@@ -213,7 +224,9 @@ fn the_model_writes_on_from_what_was_typed() {
 
 #[test]
 fn computing_in_blocks_gives_the_same_scores_as_one_token_at_a_time() {
-    let Some(network) = embedded() else { return };
+    let Some(network) = fixture_network() else {
+        return;
+    };
     let none = Passages::default();
     let text = tokens(network, &"let value = compute(value);\n".repeat(12));
     let all = read(network, &mut Session::default(), &none, &text);
@@ -229,7 +242,9 @@ fn computing_in_blocks_gives_the_same_scores_as_one_token_at_a_time() {
 
 #[test]
 fn a_cancelled_computation_leaves_the_session_usable() {
-    let Some(network) = embedded() else { return };
+    let Some(network) = fixture_network() else {
+        return;
+    };
     let none = Passages::default();
     let text = tokens(network, &"let value = compute(value);\n".repeat(20));
     let mut session = Session::default();
@@ -253,11 +268,7 @@ fn the_blocked_product_matches_plain_inner_products_for_any_shape() {
         (64, 128, 64),
         (37, 64, 1),
     ] {
-        let cells: Vec<i8> = (0..rows * cols).map(|i| (i * 31 % 17) as i8 - 8).collect();
-        let weights = Matrix {
-            scale: 0.125,
-            cells: &cells,
-        };
+        let weights = weights(0.125, (0..rows * cols).map(|i| (i * 31 % 17) as i8 - 8));
         let input: Vec<f32> = (0..tokens * cols)
             .map(|i| ((i * 13 % 11) as f32 - 5.) * 0.25)
             .collect();
@@ -280,11 +291,7 @@ fn the_blocked_product_matches_plain_inner_products_for_any_shape() {
     }
     // Large enough to be divided between threads.
     let (rows, cols, tokens) = (512usize, 512usize, 64usize);
-    let cells: Vec<i8> = (0..rows * cols).map(|i| (i * 7 % 13) as i8 - 6).collect();
-    let weights = Matrix {
-        scale: 0.01,
-        cells: &cells,
-    };
+    let weights = weights(0.01, (0..rows * cols).map(|i| (i * 7 % 13) as i8 - 6));
     let input: Vec<f32> = (0..tokens * cols)
         .map(|i| ((i * 5 % 9) as f32 - 4.) * 0.1)
         .collect();
@@ -389,7 +396,9 @@ fn shared_work_runs_every_index_once_whoever_asks() {
 
 #[test]
 fn the_cache_keeps_a_distribution_and_remembers_what_slid_away() {
-    let Some(network) = embedded() else { return };
+    let Some(network) = fixture_network() else {
+        return;
+    };
     let none = Passages::default();
     let mut session = Session::default();
     let text = tokens(network, &"let total = compute(total, 7);\n".repeat(8));
@@ -429,7 +438,9 @@ fn the_cache_keeps_a_distribution_and_remembers_what_slid_away() {
 
 #[test]
 fn text_read_at_once_has_the_chance_of_its_tokens_read_one_by_one() {
-    let Some(network) = embedded() else { return };
+    let Some(network) = fixture_network() else {
+        return;
+    };
     let none = Passages::default();
     let mut session = Session::default();
     read(
@@ -463,7 +474,9 @@ fn text_read_at_once_has_the_chance_of_its_tokens_read_one_by_one() {
 
 #[test]
 fn a_line_weighed_against_the_text_below_is_whole_and_stays_read() {
-    let Some(network) = embedded() else { return };
+    let Some(network) = fixture_network() else {
+        return;
+    };
     let text = tokens(
         network,
         "def area(width, height):\n    if width < 0:\n        raise ValueError(width)\n   ",
@@ -504,7 +517,9 @@ fn a_line_weighed_against_the_text_below_is_whole_and_stays_read() {
 
 #[test]
 fn a_beam_without_text_below_never_takes_a_less_likely_line() {
-    let Some(network) = embedded() else { return };
+    let Some(network) = fixture_network() else {
+        return;
+    };
     let none = Passages::default();
     let likelihood = |written: &Written| -> f32 {
         written
@@ -546,7 +561,9 @@ fn a_beam_without_text_below_never_takes_a_less_likely_line() {
 
 #[test]
 fn writing_into_an_open_block_goes_on_past_line_ends() {
-    let Some(network) = embedded() else { return };
+    let Some(network) = fixture_network() else {
+        return;
+    };
     let none = Passages::default();
     let text = tokens(
         network,
@@ -568,11 +585,7 @@ fn writing_into_an_open_block_goes_on_past_line_ends() {
 fn computing_alone_gives_identical_products_on_the_calling_thread() {
     use std::sync::Mutex;
     let (rows, cols, tokens) = (512usize, 512usize, 64usize);
-    let cells: Vec<i8> = (0..rows * cols).map(|i| (i * 11 % 17) as i8 - 8).collect();
-    let weights = Matrix {
-        scale: 0.02,
-        cells: &cells,
-    };
+    let weights = weights(0.02, (0..rows * cols).map(|i| (i * 11 % 17) as i8 - 8));
     let input: Vec<f32> = (0..tokens * cols)
         .map(|i| ((i * 3 % 7) as f32 - 3.) * 0.1)
         .collect();
@@ -599,7 +612,7 @@ fn notes_and_text_share_a_fixed_room() {
     assert!(network.reads_notes());
     assert_eq!(network.passage_sizes(), (384, 128));
     // A file without room for all parts is refused.
-    assert!(Network::decode(&noted_file(1279).unwrap()).is_none());
+    assert!(Network::decode(noted_file(1279).unwrap()).is_none());
     let of = |notes: usize, below: usize| Passages {
         elsewhere: vec![300; notes],
         below: vec![301; below],

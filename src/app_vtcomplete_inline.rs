@@ -131,6 +131,7 @@ struct Job {
     /// How confident a prediction must be, from the user's eagerness setting.
     options: Options,
     generation: u64,
+    network: Option<Arc<crate::vtcomplete_inline::model::Network>>,
     #[cfg(test)]
     with_language_model: bool,
     cancel: CancellationToken,
@@ -165,7 +166,7 @@ fn file_key(editor: &crate::editor::Editor) -> u64 {
 struct Queue {
     pending: Option<Job>,
     running: bool,
-    engine: Option<Box<Engine<'static>>>,
+    engine: Option<Box<Engine>>,
     /// How the answer of this generation spells the typed start of its word.
     retype: Option<(u64, String)>,
     /// The prediction made ahead for the text after accepting the latest one.
@@ -293,7 +294,7 @@ fn split(rope: &ropey::Rope, cursor: (usize, usize)) -> Option<(String, String, 
 
 /// Let a model that reads notes know of the document as it is, so that
 /// edits are noticed, and of the other open files.
-fn watch(engine: &mut Engine<'_>, job: &Job) {
+fn watch(engine: &mut Engine, job: &Job) {
     if engine.reads_notes() && !job.imagined {
         if job.rope.len_bytes() <= MAX_DOCUMENT_BYTES {
             engine.observe(job.file, &job.rope.to_string(), job.target.cursor.0);
@@ -309,7 +310,7 @@ fn watch(engine: &mut Engine<'_>, job: &Job) {
 
 /// None when cancelled; otherwise the text to show, if any, with the
 /// respelling of the typed start of its first word.
-fn predict(engine: &mut Engine<'_>, job: &Job) -> Option<Option<(String, Option<String>)>> {
+fn predict(engine: &mut Engine, job: &Job) -> Option<Option<(String, Option<String>)>> {
     let cancelled = || job.cancel.is_cancelled();
     if cancelled() {
         return None;
@@ -319,10 +320,6 @@ fn predict(engine: &mut Engine<'_>, job: &Job) -> Option<Option<(String, Option<
     };
     if cancelled() {
         return None;
-    }
-    #[cfg(test)]
-    if job.with_language_model {
-        engine.set_network(crate::vtcomplete_inline::model::embedded());
     }
     watch(engine, job);
     let key = job.target.document ^ window.wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -385,7 +382,18 @@ fn run(queue: Arc<Mutex<Queue>>) {
         if !job.activity.wait(|| job.cancel.is_cancelled()) {
             continue;
         }
-        let engine = engine.get_or_insert_with(|| Box::new(Engine::new()));
+        let engine = engine.get_or_insert_with(|| {
+            let mut engine = Box::new(Engine::new());
+            let network = job.network.as_ref();
+            #[cfg(test)]
+            let network = if job.with_language_model {
+                crate::vtcomplete_inline::model::fixture_network()
+            } else {
+                network
+            };
+            engine.set_network(network);
+            engine
+        });
         if let Some(answer) = predict(engine, &job)
             && !job.cancel.is_cancelled()
         {
@@ -554,8 +562,14 @@ impl App {
     /// The caret position a prediction would apply to, when the editor is in
     /// a state where ghost text may be shown and accepted.
     pub(crate) fn inline_target(&self) -> Option<Target> {
-        if self.inline_availability() != Availability::Enabled
-            || self.active_pane != ActivePane::Editor
+        if self.inline_availability() != Availability::Enabled {
+            return None;
+        }
+        self.editable_inline_target()
+    }
+
+    fn editable_inline_target(&self) -> Option<Target> {
+        if self.active_pane != ActivePane::Editor
             || !self.terminal_has_focus
             || self.docked_terminal_has_focus()
             || self.focused_text_input_id().is_some()
@@ -694,6 +708,9 @@ impl App {
         match self.inline_availability() {
             Availability::Enabled => {}
             Availability::Disabled => {
+                if self.editable_inline_target().is_some() {
+                    self.require_inline_model(true);
+                }
                 self.notify("GPTComplete is turned off");
                 return;
             }
@@ -718,7 +735,20 @@ impl App {
         self.vtcomplete_inline.cancel();
     }
 
-    fn submit_inline(&mut self, target: Target, explicit: bool) {
+    pub(crate) fn submit_inline(&mut self, target: Target, explicit: bool) {
+        if !self.require_inline_model(explicit) {
+            if explicit
+                || (self.vtcomplete_model.loading()
+                    && !self
+                        .vtcomplete_model
+                        .prediction
+                        .as_ref()
+                        .is_some_and(|(_, asked)| *asked))
+            {
+                self.vtcomplete_model.prediction = Some((target, explicit));
+            }
+            return;
+        }
         self.vtcomplete_inline.suppressed = None;
         self.vtcomplete_inline.requested = Some(target.clone());
         // A popup already in view stays; otherwise it waits for the answer.
@@ -777,7 +807,8 @@ impl App {
     /// Read ahead at `target` once the caret has rested there for `delay`.
     /// A reading for the previous position stops now.
     fn schedule_inline_warm(&mut self, target: Target, delay: std::time::Duration) {
-        if self.vtcomplete_inline.ghost.is_some()
+        if !self.vtcomplete_model.ready()
+            || self.vtcomplete_inline.ghost.is_some()
             || self.vtcomplete_inline.warmed.as_ref() == Some(&target)
         {
             return;
@@ -888,6 +919,7 @@ impl App {
             others,
             options,
             generation,
+            network: self.vtcomplete_model.network.clone(),
             #[cfg(test)]
             with_language_model: self.vtcomplete_inline.with_language_model,
             cancel: cancel.clone(),
