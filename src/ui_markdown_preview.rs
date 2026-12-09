@@ -470,6 +470,7 @@ fn build_preview(
             return None;
         }
         let source_rows = source_row_map(&rows);
+        let change_boundaries = preview_change_boundaries(&rows, key.rope.len_lines());
         let text_rows = preview_text_rows(&rows);
         if cancel.is_cancelled() {
             return None;
@@ -482,6 +483,8 @@ fn build_preview(
             registry: key.registry,
             links: rows.iter().map(|row| row.links.clone()).collect(),
             source_rows,
+            change_boundaries,
+            scrollbar_changes: None,
             text_rows,
             rows,
             code_views,
@@ -539,7 +542,10 @@ fn estimate_bytes(preview: &CachedPreview) -> usize {
                 .map(|row| std::mem::size_of::<String>() + row.capacity())
                 .sum::<usize>(),
         )
-        .saturating_add(preview.source_rows.len() * std::mem::size_of::<usize>())
+        .saturating_add(
+            (preview.source_rows.len() + preview.change_boundaries.capacity())
+                * std::mem::size_of::<usize>(),
+        )
 }
 
 #[cfg(test)]

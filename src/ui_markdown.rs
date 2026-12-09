@@ -17,7 +17,11 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::{app::App, app_theme::ThemeColors};
+use crate::{
+    app::{App, Tab, TabKind},
+    app_theme::ThemeColors,
+    ui_editor_minimap::{ChangeRows, draw_scrollbar_track},
+};
 
 #[path = "ui_markdown_diagrams.rs"]
 mod diagrams;
@@ -125,12 +129,24 @@ struct CachedPreview {
     rows: Vec<Row>,
     text_rows: Arc<[String]>,
     source_rows: Arc<[usize]>,
+    change_boundaries: Vec<usize>,
+    scrollbar_changes: Option<(ScrollbarChangeKey, ChangeRows)>,
     links: Arc<[Vec<LinkSpan>]>,
     document: Arc<PreparedDocument>,
     code_views: Vec<CodeView>,
     retained_bytes: usize,
     #[cfg(test)]
     laid_out_on: std::thread::ThreadId,
+}
+
+#[derive(PartialEq, Eq)]
+struct ScrollbarChangeKey {
+    editor: u64,
+    content_version: u64,
+    revision: u64,
+    modified: bool,
+    uses_git_index: bool,
+    height: usize,
 }
 
 #[derive(Clone)]
@@ -141,6 +157,37 @@ struct CodeView {
 }
 
 impl CachedPreview {
+    fn scrollbar_changes(&mut self, editor: &crate::editor::Editor, height: usize) -> &ChangeRows {
+        let key = ScrollbarChangeKey {
+            editor: editor.navigation_id,
+            content_version: editor.content_version,
+            revision: editor.overview_change_revision,
+            modified: editor.modified,
+            uses_git_index: editor.uses_git_index_markers(),
+            height,
+        };
+        if self
+            .scrollbar_changes
+            .as_ref()
+            .is_none_or(|(cached, _)| cached != &key)
+        {
+            let changes = if self.rows.is_empty()
+                || (editor.git_change_lines().is_empty() && !editor.modified)
+            {
+                ChangeRows::default()
+            } else {
+                ChangeRows::project(height, self.rows.len(), |start, end| {
+                    preview_row_changes(
+                        editor,
+                        self.change_boundaries[start]..self.change_boundaries[end],
+                    )
+                })
+            };
+            self.scrollbar_changes = Some((key, changes));
+        }
+        &self.scrollbar_changes.as_ref().unwrap().1
+    }
+
     fn highlight_visible(&mut self, rows: Range<usize>, syntax: (&SyntaxRegistry, Option<&Theme>)) {
         // Layout ranges are sorted. A scroll inspects only the visible fences,
         // and previously highlighted fences retain their measured text/spans.
@@ -422,6 +469,15 @@ impl PreviewScroll {
     }
 }
 pub(crate) fn draw_markdown_preview(f: &mut Frame, app: &mut App, area: Rect) {
+    draw_markdown_preview_with_active_tabs(f, app, area, &[]);
+}
+
+pub(crate) fn draw_markdown_preview_with_active_tabs(
+    f: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    active_tabs: &[Tab],
+) {
     let Some(editor) = app.editor() else { return };
     if area.width == 0 || area.height == 0 {
         return;
@@ -495,12 +551,23 @@ pub(crate) fn draw_markdown_preview(f: &mut Frame, app: &mut App, area: Rect) {
         registry: app.highlighter.registry_generation(),
     };
     let syntax = app.highlighter.shared_sets();
-    let source_editor = app
-        .markdown_preview_source_location()
-        .map(|(group, index)| {
-            let tabs = group.map_or(&app.tabs, |group| &app.groups[group].tabs);
-            &tabs[index].editor
-        });
+    let source_location = app.markdown_preview_source_location();
+    let source_editor = editor
+        .file_path
+        .as_deref()
+        .and_then(|path| {
+            // While painting an inactive pane, its tabs temporarily occupy app.tabs.
+            active_tabs.iter().find(|tab| {
+                tab.kind == TabKind::File && tab.editor.file_path.as_deref() == Some(path)
+            })
+        })
+        .or_else(|| {
+            source_location.map(|(group, index)| {
+                let tabs = group.map_or(&app.tabs, |group| &app.groups[group].tabs);
+                &tabs[index]
+            })
+        })
+        .map(|tab| &tab.editor);
     let display = app.markdown_previews.get(
         view,
         key,
@@ -512,6 +579,8 @@ pub(crate) fn draw_markdown_preview(f: &mut Frame, app: &mut App, area: Rect) {
         &app.background,
     );
     let loading = display.loading;
+    let scrollbar = Rect::new(area.right() - 1, body.y, 1, body.height);
+    let mut changes = None;
     if let Some(entry) = display.preview {
         viewport.update_text(Arc::clone(&entry.text_rows), body);
         viewport.links = Arc::clone(&entry.links);
@@ -535,11 +604,11 @@ pub(crate) fn draw_markdown_preview(f: &mut Frame, app: &mut App, area: Rect) {
             Paragraph::new(visible).style(Style::default().fg(colors.fg_text)),
             body,
         );
-        if let Some(editor) = source_editor
-            && body.x > area.x
-            && entry.rope.is_instance(&editor.rope)
-        {
-            draw_change_markers(f, &entry.rows, start, body, editor, &colors);
+        if let Some(editor) = source_editor.filter(|editor| entry.rope.is_instance(&editor.rope)) {
+            if body.x > area.x {
+                draw_change_markers(f, &entry.rows, start, body, editor, &colors);
+            }
+            changes = Some(entry.scrollbar_changes(editor, usize::from(scrollbar.height)));
         }
         viewport.paint_selection(f, colors.bg_selection);
     } else {
@@ -567,23 +636,16 @@ pub(crate) fn draw_markdown_preview(f: &mut Frame, app: &mut App, area: Rect) {
             ),
         );
     }
-    let scrollbar = Rect::new(area.right() - 1, body.y, 1, body.height);
     let (top, size) = viewport.thumb();
-    let (track_color, thumb_color) = colors.ui.scrollbar_colors(
-        colors.bg_editor,
+    draw_scrollbar_track(
+        f,
+        scrollbar,
+        top..top + size,
+        changes.unwrap_or(&ChangeRows::default()),
+        &colors,
         scrollbar.contains((app.mouse_col, app.mouse_row).into()),
         app.dragging_v_scrollbar,
     );
-    let track = (0..body.height as usize)
-        .map(|row| {
-            let thumb = row >= top && row < top + size;
-            Line::from(Span::styled(
-                if thumb { "┃" } else { "│" },
-                Style::default().fg(if thumb { thumb_color } else { track_color }),
-            ))
-        })
-        .collect::<Vec<_>>();
-    f.render_widget(Paragraph::new(track), scrollbar);
     app.code_area = Some(Rect::new(area.x, body.y, content_width, body.height));
     app.scrollbar_area = Some(scrollbar);
     if let Some(editor) = app.editor_mut() {
@@ -604,21 +666,8 @@ fn draw_change_markers(
     }
     let line_count = source.line_count();
     let buffer = f.buffer_mut();
-    for (index, row) in rows
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take(body.height as usize)
-    {
-        let range = if row.source < row.source_end {
-            row.source..row.source_end.min(line_count)
-        } else {
-            // A separator represents the source lines between its neighboring
-            // content, including deletion markers attached to blank lines.
-            let from = index.checked_sub(1).map_or(0, |prev| rows[prev].source_end);
-            let to = rows.get(index + 1).map_or(line_count, |next| next.source);
-            from..to.min(line_count)
-        };
+    for index in start..rows.len().min(start + usize::from(body.height)) {
+        let range = preview_source_range(rows, index, line_count);
         let changes = preview_row_changes(source, range);
         if !changes.is_empty()
             && let Some(cell) = buffer.cell_mut((body.x - 1, body.y + (index - start) as u16))
@@ -632,6 +681,32 @@ fn draw_change_markers(
             cell.set_symbol(symbol).set_style(style);
         }
     }
+}
+
+fn preview_source_range(rows: &[Row], index: usize, line_count: usize) -> Range<usize> {
+    let row = &rows[index];
+    if row.source < row.source_end {
+        row.source..row.source_end.min(line_count)
+    } else {
+        // A separator also represents changes on the blank lines it replaced.
+        let from = index.checked_sub(1).map_or(0, |prev| rows[prev].source_end);
+        let to = rows.get(index + 1).map_or(line_count, |next| next.source);
+        from..to.min(line_count)
+    }
+}
+
+fn preview_change_boundaries(rows: &[Row], line_count: usize) -> Vec<usize> {
+    let mut boundaries = Vec::with_capacity(rows.len() + 1);
+    boundaries.push(0);
+    for index in 0..rows.len() {
+        let range = preview_source_range(rows, index, line_count);
+        // Put a wrapped source line's marker at its first rendered row.
+        boundaries.push(boundaries[index].max(range.end));
+    }
+    if !rows.is_empty() {
+        boundaries[rows.len()] = line_count;
+    }
+    boundaries
 }
 
 fn preview_row_changes(
@@ -3102,9 +3177,18 @@ mod scroll_tests {
             .unwrap();
         let line = view.body.y + (changed - view.row) as u16;
         let marker = view.body.x - 1;
+        let bar = app.scrollbar_area.unwrap();
+        let overview_row = |rendered: usize| {
+            bar.y + (rendered * usize::from(bar.height) / view.text_rows.len()) as u16
+        };
+        let changed_overview_row = overview_row(changed);
+        let deleted_overview_row = overview_row(changed + 1);
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(marker, line)].symbol(), "▐");
         assert_eq!(buffer[(marker, line + 2)].symbol(), " ");
+        let combined = &buffer[(bar.x, changed_overview_row)];
+        assert_eq!(combined.fg, app.colors.ui.fg_overview_modified);
+        assert!(combined.modifier.contains(Modifier::UNDERLINED));
 
         let mut status = vec![' '; app.groups[0].tabs[0].editor.line_count()];
         status[4] = 'D';
@@ -3114,6 +3198,10 @@ mod scroll_tests {
         assert_eq!(buffer[(marker, line)].symbol(), "┃");
         assert_eq!(buffer[(marker, line + 1)].symbol(), "▸");
         assert_eq!(buffer[(marker, line + 2)].symbol(), " ");
+        assert_eq!(
+            buffer[(bar.x, deleted_overview_row)].fg,
+            app.colors.ui.fg_overview_deleted
+        );
     }
 
     #[test]
@@ -3461,6 +3549,67 @@ mod scroll_tests {
             0
         );
         assert_eq!(app.groups[0].tabs[0].editor.scroll_offset, 0);
+    }
+
+    #[test]
+    fn preview_scrollbar_shows_offscreen_changes_in_rendered_row_positions() {
+        let (mut app, mut terminal) = split_preview();
+        let added = 65 * 4;
+        let removed = 31 * 4;
+        let source = &mut app.groups[0].tabs[0].editor;
+        let mut status = vec![' '; source.line_count()];
+        status[added] = 'A';
+        status[removed] = 'D';
+        source.set_git_line_status(status);
+        draw(&mut app, &mut terminal);
+
+        let bar = app.scrollbar_area.unwrap();
+        assert_eq!(bar.width, 1);
+        let [added_y, removed_y] = with_preview_for_test(&app, |preview| {
+            [added, removed].map(|source| {
+                let visual = preview
+                    .rows
+                    .iter()
+                    .position(|row| row.source == source && row.source < row.source_end)
+                    .unwrap();
+                assert!(visual > usize::from(bar.height));
+                bar.y + (visual * usize::from(bar.height) / preview.rows.len()) as u16
+            })
+        });
+        let check_markers = |terminal: &Terminal<TestBackend>, app: &App| {
+            for (y, color) in [
+                (added_y, app.colors.ui.fg_overview_added),
+                (removed_y, app.colors.ui.fg_overview_deleted),
+            ] {
+                let marker = &terminal.backend().buffer()[(bar.x, y)];
+                assert!(matches!(marker.symbol(), "▐" | "▝" | "▗"));
+                assert_eq!(marker.fg, color);
+            }
+        };
+        check_markers(&terminal, &app);
+        app.switch_group(0);
+        draw(&mut app, &mut terminal);
+        check_markers(&terminal, &app);
+
+        crate::mouse_selection::switch_focus_if_split(&mut app, bar.x, added_y, true);
+        crate::mouse_selection::handle_editor_area_left_click(
+            &mut app,
+            bar.x,
+            added_y,
+            KeyModifiers::NONE,
+        );
+        draw(&mut app, &mut terminal);
+        assert_eq!(app.active_group, 1);
+        assert!(
+            app.editor()
+                .unwrap()
+                .markdown_preview_scroll
+                .as_ref()
+                .unwrap()
+                .row
+                > usize::from(bar.height)
+        );
+        check_markers(&terminal, &app);
     }
 
     #[test]

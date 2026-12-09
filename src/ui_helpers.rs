@@ -276,7 +276,7 @@ pub(crate) fn draw_split_editor_for_group(
         app.minimap_area = None;
         app.scrollbar_area = None;
         app.h_scrollbar_area = None;
-        draw_markdown_preview(f, app, layout[2]);
+        crate::ui_markdown::draw_markdown_preview_with_active_tabs(f, app, layout[2], &saved_tabs);
     } else if current_tab_kind == Some(crate::app::TabKind::Terminal) {
         app.code_area = None;
         app.gutter_area = None;

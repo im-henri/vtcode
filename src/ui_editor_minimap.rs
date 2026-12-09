@@ -1200,6 +1200,44 @@ fn scrollbar_row_cells(
     [staged_lane, working_lane]
 }
 
+fn paint_scrollbar_row(f: &mut Frame, area: Rect, row: usize, cells: [(char, Style); 2]) {
+    let width = usize::from(area.width);
+    let buffer = f.buffer_mut();
+    for column in 0..width {
+        let (symbol, style) = cells[usize::from(column >= width / 2)];
+        if let Some(cell) = buffer.cell_mut((area.x + column as u16, area.y + row as u16)) {
+            cell.set_char(symbol).set_style(style);
+        }
+    }
+}
+
+pub(crate) fn draw_scrollbar_track(
+    f: &mut Frame,
+    area: Rect,
+    viewport: Range<usize>,
+    changes: &ChangeRows,
+    colors: &crate::app_theme::ThemeColors,
+    hovered: bool,
+    active: bool,
+) {
+    let (track, thumb) = colors
+        .ui
+        .scrollbar_colors(colors.ui.bg_overview, hovered, active);
+    for row in 0..usize::from(area.height) {
+        let cells = scrollbar_row_cells(
+            usize::from(area.width),
+            viewport.contains(&row),
+            false,
+            None,
+            changes.row(row),
+            colors,
+            track,
+            thumb,
+        );
+        paint_scrollbar_row(f, area, row, cells);
+    }
+}
+
 fn draw_scrollbar_with_mapping(
     f: &mut Frame,
     p: ScrollbarParams,
@@ -1364,13 +1402,7 @@ fn draw_scrollbar_with_mapping(
         let cells = scrollbar_row_cells(
             width, in_thumb, is_cursor, marker, change, &colors, track, thumb,
         );
-        let buffer = f.buffer_mut();
-        for column in 0..width {
-            let (symbol, style) = cells[usize::from(column >= width / 2)];
-            if let Some(cell) = buffer.cell_mut((area.x + column as u16, area.y + i as u16)) {
-                cell.set_char(symbol).set_style(style);
-            }
-        }
+        paint_scrollbar_row(f, area, i, cells);
         if has_conflict {
             let surface = if in_thumb { thumb } else { track };
             let navigation_bg = if width == 1 && is_cursor {
