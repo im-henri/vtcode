@@ -2264,15 +2264,27 @@ impl App {
         self.set_compact_tab_labels(enabled, self.compact_tab_name_width);
     }
 
+    pub(crate) fn set_dock_style_tabs(&mut self, enabled: bool) {
+        if self.dock_style_tabs != enabled {
+            self.dock_style_tabs = enabled;
+            self.dock_tabs.get_mut().clear();
+            self.animations.tab_reorder.get_mut().clear();
+            self.refresh_tab_label_layout();
+        }
+    }
+
     pub(crate) fn set_compact_tab_labels(&mut self, enabled: bool, width: u16) {
         let width = width.max(1);
         let refresh =
             self.compact_tab_names != enabled || (enabled && self.compact_tab_name_width != width);
         self.compact_tab_names = enabled;
         self.compact_tab_name_width = width;
-        if !refresh {
-            return;
+        if refresh && !self.dock_style_tabs {
+            self.refresh_tab_label_layout();
         }
+    }
+
+    fn refresh_tab_label_layout(&mut self) {
         self.clear_tab_tooltip();
         self.tab_animation_cache.get_mut().take();
         self.tab_strip_scroll = None;
@@ -2331,7 +2343,7 @@ impl App {
     /// Compute the maximum meaningful tab scroll offset for the current tab bar.
     /// Returns the highest offset where the last tab is still visible.
     pub(crate) fn max_tab_scroll_offset(&self) -> usize {
-        if self.compact_tab_names
+        if (self.compact_tab_names || self.dock_style_tabs)
             && let Some(area) = self.tab_bar_area
         {
             return crate::ui_chrome_tabs::max_strip_tab_offset(self, area, self.active_group);

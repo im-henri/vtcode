@@ -225,6 +225,7 @@ impl App {
             show_status_bar: Some(show_status_bar),
             status_bar_items: self.status_bar_pins.clone(),
             show_tab_bar: Some(show_tab_bar),
+            dock_style_tabs: Some(self.dock_style_tabs),
             compact_tab_names: Some(self.compact_tab_names),
             compact_tab_name_width: Some(self.compact_tab_name_width),
             enable_preview_tabs: Some(self.enable_preview_tabs),
@@ -640,6 +641,9 @@ impl App {
         self.status_bar_pins = s.status_bar_items.clone();
         if let Some(v) = s.show_tab_bar {
             self.show_tab_bar = v;
+        }
+        if let Some(v) = s.dock_style_tabs {
+            self.set_dock_style_tabs(v);
         }
         if s.compact_tab_names.is_some() || s.compact_tab_name_width.is_some() {
             self.set_compact_tab_labels(
@@ -1678,6 +1682,7 @@ impl App {
     /// saved view state with the defaults for a newly opened workspace.
     pub(crate) fn apply_session_settings(&mut self) {
         let mut settings = self.settings_global.merge(&self.settings_workspace);
+        settings.dock_style_tabs = Some(settings.dock_style_tabs.unwrap_or_default());
         settings.compact_tab_names = Some(settings.compact_tab_names.unwrap_or_default());
         settings.compact_tab_name_width = Some(
             settings

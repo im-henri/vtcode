@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use ratatui::{
     Frame,
     layout::{Alignment, Rect},
@@ -25,7 +27,8 @@ mod compact_tab_names_tests;
 #[path = "tab_strip_scroll.rs"]
 mod strip_scroll;
 pub(crate) use strip_scroll::{
-    StripScroll, max_tab_offset as max_strip_tab_offset, position as strip_scroll_position,
+    DockTabState, StripScroll, dock_changes_chrome, dock_next_wait, draw_dock_breadcrumb_drop,
+    max_tab_offset as max_strip_tab_offset, position as strip_scroll_position,
     reveal as reveal_strip_tab, scroll_by as scroll_strip_by,
 };
 
@@ -41,8 +44,13 @@ use close_button::CloseButton;
 #[path = "tab_close_button_tests.rs"]
 mod close_button_tests;
 
+#[cfg(test)]
+#[path = "tab_dock_tests.rs"]
+mod dock_tests;
+
 /// Width of each tab-bar scroll indicator ("◂ " / " ▸").
 const TAB_SCROLL_INDICATOR_WIDTH: usize = 2;
+const DOCK_TOOLTIP_DELAY: Duration = Duration::from_millis(230);
 
 /// Tabs omit the generic file placeholder and its padding; other views keep it.
 pub(crate) fn tab_icon(tab: &crate::app::Tab) -> &'static str {
@@ -79,8 +87,15 @@ pub(crate) struct TabBarHits {
     pub groups: Vec<(u64, Rect)>,
     tab_clips: Vec<usize>,
     tab_widths: Vec<usize>,
+    tab_emphasis: Vec<TabEmphasis>,
     group_clips: Vec<(usize, usize)>,
     new_tab_clip: usize,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct TabEmphasis {
+    depth: f32,
+    nearby: f32,
 }
 
 impl TabBarHits {
@@ -90,10 +105,12 @@ impl TabBarHits {
 
     pub(crate) fn for_group(app: &App, area: Rect, group: usize) -> Self {
         let mut hits = Self::for_group_with_names(app, area, group, None);
-        app.animations
-            .tab_reorder
-            .borrow()
-            .apply_hits(app, area, group, &mut hits);
+        if !dock_owns_layout(app, area, group) {
+            app.animations
+                .tab_reorder
+                .borrow()
+                .apply_hits(app, area, group, &mut hits);
+        }
         hits
     }
 
@@ -103,8 +120,9 @@ impl TabBarHits {
         group: usize,
         names: Option<&TabLabels>,
     ) -> Self {
-        if let Some(scroll) = strip_scroll_position(app, group) {
-            return strip_scroll::hits(app, area, group, scroll, names);
+        let scroll = strip_scroll_position(app, group);
+        if app.dock_style_tabs || scroll.is_some() {
+            return strip_scroll::hits(app, area, group, scroll, names, None);
         }
         let mut hits = Self {
             tabs: Vec::new(),
@@ -115,6 +133,7 @@ impl TabBarHits {
             after_tabs: Rect::default(),
             tab_clips: Vec::new(),
             tab_widths: Vec::new(),
+            tab_emphasis: Vec::new(),
             group_clips: Vec::new(),
             new_tab_clip: 0,
         };
@@ -252,6 +271,11 @@ impl TabBarHits {
 enum TabLabels {
     Normal(Option<TabNameDuplicates>),
     Compact(Vec<String>),
+    Dock {
+        compact: Vec<String>,
+        full: Vec<compact_tab_names::Title<'static>>,
+        differences: Vec<Option<usize>>,
+    },
 }
 
 impl TabLabels {
@@ -262,7 +286,7 @@ impl TabLabels {
         let Some((tabs, active, scroll, _)) = strip_scroll::group_state(app, group) else {
             return Self::Normal(None);
         };
-        if app.compact_tab_names {
+        if app.compact_tab_names || app.dock_style_tabs {
             let duplicates = TabNameDuplicates::for_scroll(app, tabs, active);
             let titles: Vec<_> = tabs
                 .iter()
@@ -280,10 +304,30 @@ impl TabLabels {
                     }
                 })
                 .collect();
-            Self::Compact(compact_tab_names::shorten(
-                &titles,
-                usize::from(app.compact_tab_name_width),
-            ))
+            if app.dock_style_tabs {
+                let (compact, conflicts) = compact_tab_names::shorten_with_differences(&titles, 3);
+                let mut differences = vec![None; titles.len()];
+                for (index, offset) in conflicts {
+                    differences[index] = Some(offset);
+                }
+                Self::Dock {
+                    compact,
+                    full: titles
+                        .into_iter()
+                        .map(|title| compact_tab_names::Title {
+                            id: title.id,
+                            text: std::borrow::Cow::Owned(title.text.into_owned()),
+                            filename: title.filename,
+                        })
+                        .collect(),
+                    differences,
+                }
+            } else {
+                Self::Compact(compact_tab_names::shorten(
+                    &titles,
+                    usize::from(app.compact_tab_name_width),
+                ))
+            }
         } else if whole_strip {
             Self::Normal(TabNameDuplicates::for_scroll(app, tabs, active))
         } else {
@@ -305,7 +349,33 @@ impl TabLabels {
             Self::Normal(duplicates) => {
                 tab_label_name(app, area, group, index, tab, duplicates.as_ref())
             }
-            Self::Compact(labels) => std::borrow::Cow::Borrowed(&labels[index]),
+            Self::Compact(labels)
+            | Self::Dock {
+                compact: labels, ..
+            } => std::borrow::Cow::Borrowed(&labels[index]),
+        }
+    }
+
+    fn full_width(&self, index: usize) -> Option<usize> {
+        match self {
+            Self::Dock { full, .. } => Some(full[index].text.width()),
+            _ => None,
+        }
+    }
+
+    fn expand<'a>(
+        &'a self,
+        index: usize,
+        width: usize,
+        compact: std::borrow::Cow<'a, str>,
+    ) -> std::borrow::Cow<'a, str> {
+        if let Self::Dock {
+            full, differences, ..
+        } = self
+        {
+            compact_tab_names::fit_title(&full[index], compact, differences[index], width)
+        } else {
+            compact
         }
     }
 }
@@ -336,12 +406,13 @@ fn tooltip_file_path(tab: &crate::app::Tab) -> Option<&std::path::Path> {
 }
 
 pub(crate) fn track_tab_tooltip(app: &mut App, active_hit: Option<usize>) {
+    let compact = app.compact_tab_names || app.dock_style_tabs;
     let active_target = active_hit
         .and_then(|index| app.tabs.get(index).map(|tab| (index, tab)))
-        .filter(|(_, tab)| app.compact_tab_names || tooltip_file_path(tab).is_some())
+        .filter(|(_, tab)| compact || tooltip_file_path(tab).is_some())
         .map(|(index, _)| (None, index));
     let target = active_target.or_else(|| {
-        if !app.compact_tab_names {
+        if !compact {
             return None;
         }
         let (group, area) = tab_bar_at(app, (app.mouse_col, app.mouse_row).into())?;
@@ -350,6 +421,9 @@ pub(crate) fn track_tab_tooltip(app: &mut App, active_hit: Option<usize>) {
         }
         TabBarHits::for_group(app, area, group)
             .tab_at(app.mouse_col)
+            .filter(|&(_, _, close)| {
+                !app.dock_style_tabs || !TabBarHits::contains(close, app.mouse_col)
+            })
             .map(|(index, _, _)| (Some(group), index))
     });
     let previous = app
@@ -365,23 +439,42 @@ pub(crate) fn track_tab_tooltip(app: &mut App, active_hit: Option<usize>) {
     }
 }
 
+pub(crate) fn tab_tooltip_deadline(app: &App) -> Option<Instant> {
+    if app.tab_tooltip_shown {
+        return None;
+    }
+    let (_, start) = app.tab_tooltip_tab.zip(app.tab_tooltip_hover_start)?;
+    let delay = if app.dock_style_tabs && !app.dock_tabs.borrow().tooltip_title_fits {
+        DOCK_TOOLTIP_DELAY
+    } else {
+        crate::app_event_loop::TAB_TOOLTIP_DELAY
+    };
+    Some(start + delay)
+}
+
 pub(crate) fn draw_tooltip(f: &mut Frame, app: &mut App) {
+    draw_tooltip_at(f, app, Instant::now());
+}
+
+fn draw_tooltip_at(f: &mut Frame, app: &mut App, now: Instant) {
     let Some(index) = app.tab_tooltip_tab else {
         return;
     };
-    let ready = app
+    let elapsed = app
         .tab_tooltip_hover_start
-        .is_some_and(|start| start.elapsed() >= crate::app_event_loop::TAB_TOOLTIP_DELAY);
-    if app.compact_tab_names {
+        .map_or(Duration::ZERO, |start| now.saturating_duration_since(start));
+    let ready = elapsed >= crate::app_event_loop::TAB_TOOLTIP_DELAY;
+    if app.compact_tab_names || app.dock_style_tabs {
         if app.tab_context_active
             || app.menu_active
             || app.context_menu_active
+            || (app.dock_style_tabs && (!app.terminal_has_focus || app.dragging_tab.is_some()))
             || crate::ui_modal::active(app).is_some()
             || crate::ui_quick_picker::active(app).is_some()
         {
             app.clear_tab_tooltip();
-        } else if ready {
-            draw_compact_tooltip(f, app, index);
+        } else if ready || (app.dock_style_tabs && elapsed >= DOCK_TOOLTIP_DELAY) {
+            draw_compact_tooltip(f, app, index, ready);
         }
         return;
     }
@@ -408,7 +501,7 @@ pub(crate) fn draw_tooltip(f: &mut Frame, app: &mut App) {
     }
 }
 
-fn draw_compact_tooltip(f: &mut Frame, app: &mut App, index: usize) {
+fn draw_compact_tooltip(f: &mut Frame, app: &mut App, index: usize, ready: bool) {
     let group = app.tab_tooltip_group.unwrap_or(app.active_group);
     let Some((_, area)) = tab_bar_at(app, (app.mouse_col, app.mouse_row).into())
         .filter(|(hovered_group, _)| *hovered_group == group)
@@ -417,7 +510,9 @@ fn draw_compact_tooltip(f: &mut Frame, app: &mut App, index: usize) {
         return;
     };
     let hits = TabBarHits::for_group(app, area, group);
-    let Some((_, rect, _)) = hits.tab_at(app.mouse_col).filter(|(i, _, _)| *i == index) else {
+    let Some((_, rect, _)) = hits.tab_at(app.mouse_col).filter(|(i, _, close)| {
+        *i == index && (!app.dock_style_tabs || !TabBarHits::contains(*close, app.mouse_col))
+    }) else {
         app.clear_tab_tooltip();
         return;
     };
@@ -429,6 +524,22 @@ fn draw_compact_tooltip(f: &mut Frame, app: &mut App, index: usize) {
     };
     let title =
         compact_tab_names::single_line(tab_display_name_with_duplicates(app, index, tab, None));
+    if !ready && !app.tab_tooltip_shown {
+        let position = hits.tabs.iter().position(|(i, _, _)| *i == index).unwrap();
+        let clip = hits.tab_clips.get(position).copied().unwrap_or_default();
+        let padding = tab_trailing_padding(tab).len();
+        let start = tab_label_width(app, tab, "") - padding;
+        let end = start + title.width();
+        // The animation has had time to reveal the title. Give readable
+        // titles the usual path-tooltip delay and surface clipped ones sooner.
+        let fits = end + padding <= hits.tab_widths[position]
+            && start >= clip
+            && end <= clip + usize::from(rect.width);
+        app.dock_tabs.borrow_mut().tooltip_title_fits = fits;
+        if fits {
+            return;
+        }
+    }
     let path = tooltip_file_path(tab).map(|path| app.display_path_label(path));
     let max_width = f.area().width.min(80);
     let text_width = max_width.saturating_sub(4).max(1);
@@ -805,6 +916,15 @@ pub(crate) fn draw_active_tab_bar(f: &mut Frame, app: &mut App, area: Rect) {
     draw_tab_bar(f, app, area);
 }
 
+fn dock_owns_layout(app: &App, area: Rect, group: usize) -> bool {
+    app.dock_style_tabs
+        && !app.rendering_background_window
+        && app
+            .dock_tabs
+            .borrow()
+            .magnified(group, area, app.desks.active)
+}
+
 pub(crate) fn draw_tab_bar_for_group(
     f: &mut Frame,
     app: &App,
@@ -813,7 +933,7 @@ pub(crate) fn draw_tab_bar_for_group(
     now: std::time::Instant,
 ) {
     if group == app.active_group {
-        if app.rendering_animation_frame {
+        if app.rendering_animation_frame && !dock_changes_chrome(app, group, area) {
             let cache = app.tab_animation_cache.borrow();
             if let Some(cache) = cache.as_ref().filter(|cache| {
                 cache.cells.area == area
@@ -850,7 +970,21 @@ pub(crate) fn draw_tab_bar_for_group(
     };
     let strip_scroll = strip_scroll_position(app, group);
     let names = TabLabels::new(app, area, group, strip_scroll.is_some());
-    let hits = TabBarHits::for_group_with_names(app, area, group, Some(&names));
+    let reorder_in_flight = app.dock_style_tabs
+        && app
+            .animations
+            .tab_reorder
+            .borrow()
+            .in_flight(app, area, group);
+    let hits = if app.dock_style_tabs && !reorder_in_flight {
+        strip_scroll::hits(app, area, group, strip_scroll, Some(&names), Some(now))
+    } else {
+        TabBarHits::for_group_with_names(app, area, group, Some(&names))
+    };
+    let dock_owns_layout = dock_owns_layout(app, area, group);
+    if dock_owns_layout && group == app.active_group {
+        app.animations.tab_reorder.borrow_mut().clear();
+    }
     let bg = app.colors.bg_tabbar;
     f.render_widget(Paragraph::new("").style(Style::default().bg(bg)), area);
     crate::ui_desks::draw_controls(f, app, area, group);
@@ -900,7 +1034,8 @@ pub(crate) fn draw_tab_bar_for_group(
     let gradient = &app.colors.gradients.bg_tabbar;
     let has_gradient = strip_scroll.is_some() && gradient.start != gradient.end;
     let mut colored_text = Vec::new();
-    let mut reorder_labels = (group == app.active_group
+    let mut reorder_labels = (!dock_owns_layout
+        && group == app.active_group
         && app.terminal_has_focus
         && app
             .animation_settings
@@ -911,23 +1046,45 @@ pub(crate) fn draw_tab_bar_for_group(
         let tab = &tabs[i];
         let is_active = i == active;
         let hovered = rect.contains((app.mouse_col, app.mouse_row).into());
+        let highlighted =
+            hovered && (!app.dock_style_tabs || TabBarHits::contains(close, app.mouse_col));
         let selected = app.desks.selected_tabs.contains(&tab.editor.navigation_id);
         let focused = group == app.active_group;
-        let tab_bg = if focused {
-            if selected || hovered {
+        let marker = tab_marker(app, tab, now);
+        let icon = marker.map_or_else(|| tab_icon(tab), |(icon, _)| icon);
+        let compact_name = names.label(app, area, group, i, tab);
+        let name_width =
+            hits.tab_widths[position].saturating_sub(tab_label_width_with_icon(tab, "", icon));
+        let emphasis = hits.tab_emphasis.get(position).copied().unwrap_or_default();
+        let display_name = names.expand(i, name_width, compact_name);
+        let display_width = display_name.width();
+        let leading_padding = names
+            .full_width(i)
+            .map_or(0, |full| name_width.saturating_sub(full) / 2);
+        let mut tab_bg = if focused {
+            if selected || highlighted {
                 app.colors.ui.bg_tab_hover
             } else if is_active {
                 app.colors.bg_tab_active
             } else {
                 app.colors.bg_tab_inactive
             }
-        } else if hovered {
+        } else if highlighted {
             app.colors.ui.bg_unfocused_tab_hover
         } else if is_active {
             app.colors.ui.bg_unfocused_tab
         } else {
             app.colors.ui.bg_unfocused_tab_inactive
         };
+        let tint = emphasis.depth.max(emphasis.nearby);
+        if tint > 0.0 && !highlighted && !selected {
+            let glow = if focused {
+                app.colors.ui.bg_tab_hover
+            } else {
+                app.colors.ui.bg_unfocused_tab_hover
+            };
+            tab_bg = indicator_blend(tab_bg, glow, tint);
+        }
         let tab_bg = terminal_completion_background(app, tab.terminal_idx, tab_bg, now);
         let fg = app.colors.ui.readable_foreground(
             if focused {
@@ -968,12 +1125,24 @@ pub(crate) fn draw_tab_bar_for_group(
             style = style
                 .add_modifier(Modifier::UNDERLINED)
                 .underline_color(border);
+        } else if emphasis.depth > 0.08 {
+            style = style
+                .add_modifier(Modifier::UNDERLINED)
+                .underline_color(indicator_blend(
+                    tab_bg,
+                    app.colors.fg_accent,
+                    emphasis.depth * 0.52,
+                ));
         }
-        let marker = tab_marker(app, tab, now);
-        let icon = marker.map_or_else(|| tab_icon(tab), |(icon, _)| icon);
-        let mut spans = vec![Span::styled(if tab.pinned { " 📌" } else { " " }, style)];
-        let icon_start = if tab.pinned { " 📌".width() } else { 1 }
-            + if tab.has_unsaved_changes() { 2 } else { 0 };
+        // Split the space around a magnified label so it opens around its contents.
+        let mut spans = Vec::new();
+        if leading_padding > 0 {
+            spans.push(Span::styled(crate::helpers::spaces(leading_padding), style));
+        }
+        let prefix = if tab.pinned { " 📌" } else { " " };
+        spans.push(Span::styled(prefix, style));
+        let icon_start =
+            leading_padding + prefix.width() + if tab.has_unsaved_changes() { 2 } else { 0 };
         if icon_start >= clip && icon_start < clip + usize::from(rect.width) {
             match tab.kind {
                 crate::app::TabKind::Terminal => show_terminal_input(app, tab.terminal_idx, now),
@@ -1019,14 +1188,22 @@ pub(crate) fn draw_tab_bar_for_group(
         if disk_unavailable {
             spans.push(Span::styled("~", style));
         }
-        let display_name = names.label(app, area, group, i, tab);
         let text_color = tab.text_color.map(|color| ColoredTabText {
             color,
             start: icon_start + icon.width() + usize::from(disk_unavailable),
-            width: display_name.width(),
+            width: display_width,
         });
         let name_style = text_color.map_or(style, |text| style.fg(text.color.foreground(tab_bg)));
+        let name_style = if app.dock_style_tabs && hovered {
+            name_style.add_modifier(Modifier::BOLD)
+        } else {
+            name_style
+        };
+        let padding = name_width.saturating_sub(display_width + leading_padding);
         spans.push(Span::styled(display_name, name_style));
+        if app.dock_style_tabs && padding > 0 {
+            spans.push(Span::styled(crate::helpers::spaces(padding), style));
+        }
         spans.push(Span::styled(tab_trailing_padding(tab), style));
         if has_gradient && let Some(text) = text_color {
             colored_text.push((rect, clip, text));
@@ -1149,10 +1326,12 @@ pub(crate) fn draw_tab_bar_for_group(
                 .x
                 .saturating_add(prefix)
                 .saturating_add(hits.left.width);
-            let right = if hits.right.is_empty() {
-                area.right()
-            } else {
+            let right = if !hits.right.is_empty() {
                 hits.right.x
+            } else if app.dock_style_tabs && !hits.new_tab.is_empty() {
+                hits.new_tab.x
+            } else {
+                area.right()
             };
             let mut fixed: Vec<_> = hits.groups.iter().map(|(_, rect)| *rect).collect();
             fixed.extend([hits.left, hits.right, hits.new_tab]);
@@ -1194,6 +1373,7 @@ pub(crate) struct TabAnimationCache {
 
 fn draw_tab_bar_at(f: &mut Frame, app: &App, area: Rect, now: std::time::Instant) {
     if app.compact_tab_names
+        || app.dock_style_tabs
         || app.tabs.iter().any(|tab| app.tab_group(tab).is_some())
         || !app.desks.selected_tabs.is_empty()
         || strip_scroll_position(app, app.active_group).is_some()
@@ -1903,6 +2083,7 @@ pub(crate) fn draw_breadcrumb(f: &mut Frame, app: &mut App, area: Rect) {
     let p = Paragraph::new(line).style(Style::default().bg(app.colors.ui.bg_breadcrumb));
     if path_area.width > 0 {
         f.render_widget(p, path_area);
+        draw_dock_breadcrumb_drop(f, app, app.active_group, path_area, total_used);
     }
 
     if let Some(button_area) = app.diff_layout_toggle_area {

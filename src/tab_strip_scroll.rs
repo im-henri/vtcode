@@ -1,7 +1,19 @@
 //! Horizontal cell scrolling shared by active-tab reveal and manual panning.
+use std::{hash::BuildHasher, time::Instant};
+
+use unicode_width::UnicodeWidthStr;
+
 use super::{App, CloseButton, Rect, TabBarHits, TabLabels, tab_label_width};
 use crate::app::Tab;
-use unicode_width::UnicodeWidthStr;
+
+#[path = "tab_dock.rs"]
+mod dock;
+pub(crate) use dock::{
+    State as DockTabState, changes_chrome as dock_changes_chrome,
+    draw_breadcrumb_drop as draw_dock_breadcrumb_drop, next_wait as dock_next_wait,
+};
+
+const MAX_RESTING_TAB_WIDTH: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StripScroll {
@@ -41,24 +53,43 @@ pub(crate) fn position(app: &App, group: usize) -> Option<StripScroll> {
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Hash)]
 enum Kind {
-    Tab(usize),
+    Tab {
+        index: usize,
+        id: u64,
+        full_width: usize,
+        min_width: usize,
+        closable: bool,
+    },
     Group(u64),
     New,
 }
 
+#[derive(Hash)]
 struct Item {
     kind: Kind,
     start: usize,
     width: usize,
-    close: Option<CloseButton>,
 }
 
 struct Strip {
     items: Vec<Item>,
     width: usize,
     prefix: u16,
+    new_button_width: u16,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct View {
+    area: Rect,
+    viewport: Rect,
+    desk: u64,
+    geometry: u64,
+    columns: usize,
+    left: usize,
+    right: usize,
+    center_offset: usize,
 }
 
 impl Strip {
@@ -67,7 +98,12 @@ impl Strip {
             items: Vec::new(),
             width: 0,
             prefix: crate::ui_desks::controls(app, area, group).width,
+            new_button_width: 0,
         };
+        // The new-tab button and scroll arrows stay put while tabs magnify.
+        if app.dock_style_tabs && strip.available(area) > 3 {
+            strip.new_button_width = 3;
+        }
         let Some((tabs, active, _, _)) = group_state(app, group) else {
             return strip;
         };
@@ -96,7 +132,6 @@ impl Strip {
                 strip.push(
                     Kind::Group(named.id),
                     (named.name.width() + count.to_string().len() + 6).min(25),
-                    None,
                 );
             }
             last_group = named.map(|g| g.id);
@@ -105,24 +140,94 @@ impl Strip {
             }
             let name = names.label(app, area, group, index, tab);
             let width = tab_label_width(app, tab, &name);
-            strip.push(Kind::Tab(index), width, CloseButton::for_tab(tab, width));
+            strip.push(
+                Kind::Tab {
+                    index,
+                    id: tab.editor.navigation_id,
+                    full_width: names
+                        .full_width(index)
+                        .map_or(width, |full| width - name.width() + full),
+                    min_width: width - name.width().saturating_sub(1),
+                    closable: !tab.pinned,
+                },
+                width,
+            );
         }
-        strip.push(Kind::New, 3, None);
+        if app.dock_style_tabs {
+            strip.fit_tabs(area);
+        } else {
+            strip.push(Kind::New, 3);
+        }
         strip
     }
 
-    fn push(&mut self, kind: Kind, width: usize, close: Option<CloseButton>) {
+    fn push(&mut self, kind: Kind, width: usize) {
         self.items.push(Item {
             kind,
             start: self.width,
             width,
-            close,
         });
         self.width = self.width.saturating_add(width);
     }
 
+    fn fit_tabs(&mut self, area: Rect) {
+        let spare = self.available(area).saturating_sub(self.width);
+        if spare == 0 {
+            return;
+        }
+        let needed = |item: &Item| match item.kind {
+            Kind::Tab { full_width, .. } => full_width
+                .min(MAX_RESTING_TAB_WIDTH)
+                .saturating_sub(item.width),
+            _ => 0,
+        };
+        let needed_total: usize = self.items.iter().map(needed).sum();
+        let budget = spare.min(needed_total);
+        if budget == 0 {
+            return;
+        }
+        let spend = |share: usize| {
+            self.items
+                .iter()
+                .map(|item| needed(item).min(share))
+                .sum::<usize>()
+        };
+        // Share columns evenly up to each tab's natural width and the cap.
+        // Any room the titles don't use becomes space around the strip.
+        let mut share = budget;
+        if needed_total > spare {
+            let mut first = 0;
+            while first < share {
+                let middle = first + (share - first).div_ceil(2);
+                if spend(middle) <= spare {
+                    first = middle;
+                } else {
+                    share = middle - 1;
+                }
+            }
+        }
+        let mut remainder = budget - spend(share);
+        let mut start = 0;
+        for item in &mut self.items {
+            if matches!(item.kind, Kind::Tab { .. }) {
+                let deficit = needed(item);
+                item.width += deficit.min(share);
+                if remainder > 0 && deficit > share {
+                    item.width += 1;
+                    remainder -= 1;
+                }
+            }
+            item.start = start;
+            start += item.width;
+        }
+        self.width = start;
+    }
+
     fn available(&self, area: Rect) -> usize {
-        usize::from(area.width.saturating_sub(self.prefix))
+        usize::from(
+            area.width
+                .saturating_sub(self.prefix + self.new_button_width),
+        )
     }
 
     fn max_scroll(&self, area: Rect) -> usize {
@@ -140,7 +245,7 @@ impl Strip {
         }
         self.items
             .iter()
-            .find(|item| matches!(item.kind, Kind::Tab(index) if index >= tab_offset))
+            .find(|item| matches!(item.kind, Kind::Tab { index, .. } if index >= tab_offset))
             .map_or(0, |item| item.start)
     }
 
@@ -169,6 +274,30 @@ impl Strip {
             right,
         )
     }
+
+    fn view(&self, app: &App, area: Rect, columns: usize) -> View {
+        let columns = columns.min(self.max_scroll(area));
+        let (viewport, left, right) = self.viewport(area, columns);
+        let center_offset = if app.dock_style_tabs {
+            usize::from(viewport.width).saturating_sub(self.width) / 2
+        } else {
+            0
+        };
+        View {
+            area,
+            viewport,
+            desk: app.desks.active,
+            geometry: if app.dock_style_tabs {
+                rustc_hash::FxBuildHasher.hash_one(&self.items)
+            } else {
+                0
+            },
+            columns,
+            left,
+            right,
+            center_offset,
+        }
+    }
 }
 
 /// Move only the cells necessary to reveal the active label. In particular,
@@ -196,7 +325,7 @@ pub(crate) fn reveal(app: &mut App, area: Rect, group: usize) {
     let Some(target) = strip
         .items
         .iter()
-        .find(|item| matches!(item.kind, Kind::Tab(index) if index == active))
+        .find(|item| matches!(item.kind, Kind::Tab { index, .. } if index == active))
     else {
         return;
     };
@@ -231,7 +360,7 @@ pub(crate) fn reveal(app: &mut App, area: Rect, group: usize) {
         .items
         .iter()
         .find_map(|item| match item.kind {
-            Kind::Tab(index) if item.start + item.width > columns => Some(index),
+            Kind::Tab { index, .. } if item.start + item.width > columns => Some(index),
             _ => None,
         })
         .unwrap_or(0);
@@ -262,6 +391,9 @@ pub(crate) fn scroll_by(app: &mut App, area: Rect, group: usize, columns: isize)
     let anchor = tab.editor.navigation_id;
     let strip = Strip::new(app, area, group, None);
     let max = strip.max_scroll(area);
+    if app.dock_style_tabs && max == 0 {
+        return;
+    }
     let current = position(app, group)
         .map_or_else(|| strip.initial_scroll(tab_offset), |scroll| scroll.columns)
         .min(max);
@@ -286,7 +418,7 @@ pub(crate) fn max_tab_offset(app: &App, area: Rect, group: usize) -> usize {
         .items
         .iter()
         .find_map(|item| match item.kind {
-            Kind::Tab(index) if item.start + item.width > columns => Some(index),
+            Kind::Tab { index, .. } if item.start + item.width > columns => Some(index),
             _ => None,
         })
         .unwrap_or(0)
@@ -296,87 +428,138 @@ pub(super) fn hits(
     app: &App,
     area: Rect,
     group: usize,
-    scroll: StripScroll,
+    scroll: Option<StripScroll>,
     names: Option<&TabLabels>,
+    now: Option<Instant>,
 ) -> TabBarHits {
     let strip = Strip::new(app, area, group, names);
-    let available = strip.available(area);
-    let columns = scroll.columns.min(strip.max_scroll(area));
-    let (viewport, left, right) = strip.viewport(area, columns);
-    let empty = Rect::default();
-    let mut hits = TabBarHits {
-        tabs: Vec::new(),
-        groups: Vec::new(),
-        left: empty,
-        right: empty,
-        new_tab: empty,
-        after_tabs: empty,
-        tab_clips: Vec::new(),
-        tab_widths: Vec::new(),
-        group_clips: Vec::new(),
-        new_tab_clip: 0,
-    };
-    if available == 0 || area.height == 0 {
-        return hits;
-    }
-    hits.left = Rect::new(area.x + strip.prefix, area.y, left as u16, 1);
-    hits.right = Rect::new(
-        area.right().saturating_sub(right as u16),
-        area.y,
-        right as u16,
-        1,
+    let columns = scroll.map_or_else(
+        || strip.initial_scroll(group_state(app, group).map_or(0, |(_, _, offset, _)| offset)),
+        |scroll| scroll.columns,
     );
-    let clip = |start: usize, width: usize| {
-        let first = start.max(columns);
-        let end = start
-            .saturating_add(width)
-            .min(columns.saturating_add(usize::from(viewport.width)));
-        if end <= first {
-            return (empty, 0);
+    let view = strip.view(app, area, columns);
+    if app.dock_style_tabs && !app.rendering_background_window {
+        if let Some(now) = now {
+            return dock::present(app, group, &strip, view, now);
         }
-        (
-            Rect::new(
-                viewport.x + (first - columns) as u16,
+        let state = app.dock_tabs.borrow();
+        return strip.project(view, state.painted(group, view));
+    }
+    strip.project(view, None)
+}
+
+impl Strip {
+    fn project(&self, view: View, layout: Option<&dock::Layout>) -> TabBarHits {
+        let View {
+            area,
+            viewport,
+            columns,
+            left,
+            right,
+            center_offset,
+            ..
+        } = view;
+        let empty = Rect::default();
+        let mut hits = TabBarHits {
+            tabs: Vec::new(),
+            groups: Vec::new(),
+            left: empty,
+            right: empty,
+            new_tab: empty,
+            after_tabs: empty,
+            tab_clips: Vec::new(),
+            tab_widths: Vec::new(),
+            tab_emphasis: Vec::new(),
+            group_clips: Vec::new(),
+            new_tab_clip: 0,
+        };
+        if viewport.is_empty() {
+            return hits;
+        }
+        hits.left = Rect::new(area.x.saturating_add(self.prefix), area.y, left as u16, 1);
+        hits.right = Rect::new(viewport.right(), area.y, right as u16, 1);
+        if self.new_button_width > 0 {
+            hits.new_tab = Rect::new(
+                area.right().saturating_sub(self.new_button_width),
                 area.y,
-                (end - first) as u16,
+                self.new_button_width,
                 1,
-            ),
-            first - start,
-        )
-    };
-    for item in &strip.items {
-        let (rect, inset) = clip(item.start, item.width);
-        if rect.is_empty() {
-            continue;
+            );
         }
-        match item.kind {
-            Kind::Tab(index) => {
-                let close = item.close.map_or(empty, |close| close.rect(rect, inset));
-                hits.tabs.push((index, rect, close));
-                hits.tab_clips.push(inset);
-                hits.tab_widths.push(item.width);
+        let clip = |start: i64, end: i64| {
+            let first = start.max(i64::from(viewport.x));
+            let end = end.min(i64::from(viewport.right()));
+            if end <= first {
+                return (empty, 0);
             }
-            Kind::Group(id) => {
-                hits.groups.push((id, rect));
-                hits.group_clips.push((inset, item.width));
+            (
+                Rect::new(first as u16, area.y, (end - first) as u16, 1),
+                (first - start) as usize,
+            )
+        };
+        let origin = i64::from(viewport.x) + center_offset as i64 - columns as i64;
+        // Using the same tie direction on both sides of zero keeps integer
+        // tab widths intact when the centered strip moves half a column.
+        let round_columns = |offset: f64| (offset + 0.5).floor() as i64;
+        let mut extra = layout.map_or(0.0, |layout| layout.shift);
+        let mut shift = round_columns(extra);
+        for item in &self.items {
+            let start = origin + item.start as i64 + shift;
+            let motion = match (item.kind, layout) {
+                (Kind::Tab { id, .. }, Some(layout)) => {
+                    let motion = layout.tab(id);
+                    extra += motion.width_change;
+                    shift = round_columns(extra);
+                    Some(motion)
+                }
+                _ => None,
+            };
+            let end = origin + (item.start + item.width) as i64 + shift;
+            let width = (end - start) as usize;
+            let (rect, inset) = clip(start, end);
+            if rect.is_empty() {
+                continue;
             }
-            Kind::New => {
-                hits.new_tab = rect;
-                hits.new_tab_clip = inset;
+            match item.kind {
+                Kind::Tab {
+                    index, closable, ..
+                } => {
+                    let close = if closable {
+                        CloseButton::trailing(width).rect(rect, inset)
+                    } else {
+                        empty
+                    };
+                    hits.tabs.push((index, rect, close));
+                    hits.tab_clips.push(inset);
+                    hits.tab_widths.push(width);
+                    if let Some(motion) = motion {
+                        hits.tab_emphasis.push(motion.emphasis);
+                    }
+                }
+                Kind::Group(id) => {
+                    hits.groups.push((id, rect));
+                    hits.group_clips.push((inset, item.width));
+                }
+                Kind::New => {
+                    hits.new_tab = rect;
+                    hits.new_tab_clip = inset;
+                }
             }
         }
+        if right == 0 {
+            let end = self
+                .items
+                .last()
+                .filter(|item| matches!(item.kind, Kind::New))
+                .map_or(self.width, |item| item.start);
+            let tail = origin + end as i64 + shift;
+            let start = tail.clamp(i64::from(viewport.x), i64::from(viewport.right())) as u16;
+            if start < area.right() {
+                hits.after_tabs = Rect::new(start, area.y, area.right() - start, 1);
+            }
+        }
+        hits
     }
-    if right == 0 {
-        let end = strip.width.saturating_sub(3);
-        hits.after_tabs = clip(
-            end,
-            columns
-                .saturating_add(usize::from(viewport.width))
-                .saturating_sub(end),
-        )
-        .0;
-    }
-    hits
 }
 
 #[cfg(test)]

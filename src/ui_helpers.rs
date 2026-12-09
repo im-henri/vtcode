@@ -139,6 +139,15 @@ fn draw_inactive_pane_chrome(
             Style::default().bg(bg),
         ));
         f.render_widget(Paragraph::new(Line::from(crumb_spans)), breadcrumb_area);
+        if show_tabs {
+            crate::ui_chrome_tabs::draw_dock_breadcrumb_drop(
+                f,
+                app,
+                group_idx,
+                breadcrumb_area,
+                used,
+            );
+        }
     }
 }
 
@@ -179,6 +188,9 @@ pub(crate) fn draw_split_editor_for_group(
         .split(area);
 
     let tab_bar_area = layout[0];
+    if app.dock_style_tabs && show_tabs && !app.rendering_animation_frame {
+        crate::ui_chrome_tabs::reveal_strip_tab(app, tab_bar_area, group_idx);
+    }
     let chrome_key = PaneChromeKey {
         area: Rect {
             height: layout[0].height + layout[1].height,
@@ -197,6 +209,7 @@ pub(crate) fn draw_split_editor_for_group(
     let cache_enabled = cache_enabled && !BYPASS_PANE_CHROME_CACHE.get();
     let reused = cache_enabled
         && app.rendering_animation_frame
+        && !crate::ui_chrome_tabs::dock_changes_chrome(app, group_idx, tab_bar_area)
         && app.groups[group_idx]
             .inactive_chrome_cache
             .as_ref()

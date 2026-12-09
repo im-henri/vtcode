@@ -4094,6 +4094,9 @@ fn next_event_wait_with_output(
         if let Some(wait) = app.sidebar_animation_wait(now) {
             include(wait.max(app.animations.background_frame_wait(now)));
         }
+        if let Some(wait) = crate::ui_chrome_tabs::dock_next_wait(app, now) {
+            include(wait.max(app.animations.background_frame_wait(now)));
+        }
     }
     if let Some(wait) = app.background_workspace_wait() {
         include(wait);
@@ -4322,10 +4325,8 @@ fn next_event_wait_with_output(
                 UNWATCHED_DISK_CHECK_INTERVAL,
             ));
         }
-        if output_ready && !app.tab_tooltip_shown {
-            if let (Some(_), Some(start)) = (app.tab_tooltip_tab, app.tab_tooltip_hover_start) {
-                include(remaining(start, TAB_TOOLTIP_DELAY));
-            }
+        if output_ready && let Some(deadline) = crate::ui_chrome_tabs::tab_tooltip_deadline(app) {
+            include(deadline.saturating_duration_since(std::time::Instant::now()));
         }
         if output_ready
             && !app.chrome_hover.shown
@@ -5234,6 +5235,9 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
             needs_redraw |= app.advance_wheel_scroll(now);
             needs_redraw |= app.sidebar_animation_wait(now) == Some(Duration::ZERO);
         }
+        let animation_redraw = animation_redraw
+            || (can_draw
+                && crate::ui_chrome_tabs::dock_next_wait(app, now) == Some(Duration::ZERO));
         // Startup animation ticks transform the cached workbench frame; the
         // workbench renderer runs only for real changes and the final frame.
         if !needs_redraw && can_draw && windows.is_main() && app.screen_transition.startup_due(now)
@@ -5747,11 +5751,8 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
                         .screencast_keys
                         .iter()
                         .any(|(_, created)| created.elapsed().as_millis() >= 3_000);
-                let tab_tooltip_due = !app.tab_tooltip_shown
-                    && app.tab_tooltip_tab.is_some()
-                    && app
-                        .tab_tooltip_hover_start
-                        .is_some_and(|start| start.elapsed() >= TAB_TOOLTIP_DELAY);
+                let tab_tooltip_due = crate::ui_chrome_tabs::tab_tooltip_deadline(app)
+                    .is_some_and(|deadline| deadline <= std::time::Instant::now());
                 let saving_flash_expired = app
                     .saving_flash
                     .is_some_and(|start| start.elapsed() >= SAVING_FLASH_LIFETIME);

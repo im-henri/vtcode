@@ -164,6 +164,44 @@ fn compact_tab_names_are_opt_in_and_respect_settings_scopes() {
 }
 
 #[test]
+fn dock_style_tabs_default_off_and_follow_workspace_overrides() {
+    let (_dir, mut app) = fixture();
+    let id = "dock_style_tabs";
+    assert!(!app.dock_style_tabs);
+    assert_eq!(App::settings_section_for_id(id), Some("Editor Management"));
+    assert!(
+        app.settings_items().iter().any(|(label, value, key)| {
+            label == "Dock-Style Tabs" && value == "Off" && key == id
+        })
+    );
+
+    app.settings_scope = SettingsScope::Global;
+    app.toggle_setting(id);
+    let global = saved(&app, SettingsScope::Global);
+    assert_eq!(global.dock_style_tabs, Some(true));
+    assert_eq!(
+        serde_json::to_value(&global).unwrap()["dockStyleTabs"],
+        true
+    );
+
+    app.settings_scope = SettingsScope::Workspace;
+    app.toggle_setting(id);
+    let workspace = saved(&app, SettingsScope::Workspace);
+    assert_eq!(workspace.dock_style_tabs, Some(false));
+    assert!(!app.dock_style_tabs);
+    assert!(app.reset_setting_in_selected_scope(id));
+    assert!(app.dock_style_tabs);
+
+    let mut restarted = App::test_new();
+    restarted.settings_global = global;
+    restarted.apply_effective_settings();
+    assert!(restarted.dock_style_tabs);
+    restarted.settings_global = Settings::default();
+    restarted.apply_session_settings();
+    assert!(!restarted.dock_style_tabs);
+}
+
+#[test]
 fn compact_tab_name_width_persists_and_resets_to_the_inherited_value() {
     let (_dir, mut app) = fixture();
     let id = "compact_tab_name_width";

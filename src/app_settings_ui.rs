@@ -250,6 +250,7 @@ impl App {
             | "breadcrumbs"
             | "status_bar"
             | "tab_bar"
+            | "dock_style_tabs"
             | "compact_tab_names"
             | "preview_tabs"
             | "mouse_back_forward"
@@ -343,6 +344,7 @@ impl App {
             "breadcrumbs" => "showBreadcrumbs",
             "status_bar" => "showStatusBar",
             "tab_bar" => "showTabBar",
+            "dock_style_tabs" => "dockStyleTabs",
             "compact_tab_names" => "compactTabNames",
             "compact_tab_name_width" => "compactTabNameWidth",
             "preview_tabs" => "enablePreviewTabs",
@@ -782,6 +784,9 @@ impl App {
             "breadcrumbs" => "Show breadcrumbs navigation above the editor.",
             "status_bar" => "Show or hide the status bar at the bottom.",
             "tab_bar" => "Show or hide the tab bar at the top of the editor.",
+            "dock_style_tabs" => {
+                "Center tabs at their natural width, up to 32 columns each. Hover to expand a title. Scroll when the compact tabs no longer fit. Off by default."
+            }
             "compact_tab_names" => {
                 "Show the start of filenames and use distinguishing text when names are similar. Hover over a tab to see its full name. Off by default."
             }
@@ -1295,6 +1300,11 @@ impl App {
                 "Show Tab Bar".into(),
                 on_off(self.show_tab_bar),
                 "tab_bar".into(),
+            ),
+            (
+                "Dock-Style Tabs".into(),
+                on_off(self.dock_style_tabs),
+                "dock_style_tabs".into(),
             ),
             (
                 "Compact Tab Names".into(),

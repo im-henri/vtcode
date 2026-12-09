@@ -254,7 +254,7 @@ fn collapsed_groups_hide_their_members_but_keep_pinned_tabs_in_the_scroll_range(
         .items
         .iter()
         .filter_map(|item| match item.kind {
-            Kind::Tab(index) => Some(index),
+            Kind::Tab { index, .. } => Some(index),
             _ => None,
         })
         .collect();
@@ -320,10 +320,11 @@ fn opening_a_long_diff_keeps_previous_tabs_and_a_partial_label_to_its_left() {
         &app,
         area,
         0,
-        StripScroll {
+        Some(StripScroll {
             columns: scroll.columns - 1,
             ..scroll
-        },
+        }),
+        None,
         None,
     );
     assert!(

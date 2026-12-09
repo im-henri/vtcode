@@ -407,6 +407,9 @@ impl App {
             "tab_bar" => {
                 self.show_tab_bar = !self.show_tab_bar;
             }
+            "dock_style_tabs" => {
+                self.set_dock_style_tabs(!self.dock_style_tabs);
+            }
             "compact_tab_names" => {
                 self.set_compact_tab_names(!self.compact_tab_names);
             }

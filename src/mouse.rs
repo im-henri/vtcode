@@ -38,7 +38,15 @@ fn open_editor_close_hit(area: ratatui::layout::Rect, col: u16) -> bool {
 }
 
 pub(crate) fn handle_mouse(app: &mut App, mouse: event::MouseEvent) {
+    let previous = (app.mouse_col, app.mouse_row).into();
     handle_mouse_workbench(app, mouse);
+    if app.dock_style_tabs && mouse.kind == MouseEventKind::Moved {
+        let current = (app.mouse_col, app.mouse_row).into();
+        app.mouse_hover_changed |= current != previous
+            && [previous, current]
+                .into_iter()
+                .any(|point| crate::ui_chrome_tabs::tab_bar_at(app, point).is_some());
+    }
     // Clicks and drags keep Vim's mode in step (a drag selects in Visual
     // mode, a click in Normal mode keeps the cursor off the line end).
     if matches!(
@@ -785,10 +793,12 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                 let hits = TabBarHits::new(app, tab_area);
                 let hovered = hits.tab_at(col);
                 app.hovered_tab = hovered.map(|(index, _, _)| index);
-                tab_hit = app.hovered_tab;
                 // Detect if hovering over the close button area of a tab
                 app.hovered_tab_close_btn =
                     hovered.is_some_and(|(_, _, close)| TabBarHits::contains(close, col));
+                tab_hit = app
+                    .hovered_tab
+                    .filter(|_| !app.dock_style_tabs || !app.hovered_tab_close_btn);
                 // Check if hovering over "+" new tab button (right after last visible tab)
                 app.hovered_new_tab_button = TabBarHits::contains(hits.new_tab, col);
                 // Check if hovering scroll arrows
@@ -2189,7 +2199,9 @@ fn handle_tab_hit(
     tab_area: ratatui::layout::Rect,
     hits: &TabBarHits,
 ) -> bool {
-    if crate::ui_chrome_tabs::strip_scroll_position(app, app.active_group).is_some() {
+    if app.dock_style_tabs
+        || crate::ui_chrome_tabs::strip_scroll_position(app, app.active_group).is_some()
+    {
         let direction = if TabBarHits::contains(hits.left, col) {
             Some(-1)
         } else if TabBarHits::contains(hits.right, col) {

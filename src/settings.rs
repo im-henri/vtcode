@@ -201,6 +201,8 @@ pub struct Settings {
     pub status_bar_items: std::collections::BTreeMap<String, bool>,
     pub show_tab_bar: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub dock_style_tabs: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub compact_tab_names: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compact_tab_name_width: Option<u16>,
@@ -607,6 +609,7 @@ impl Settings {
                 items
             },
             show_tab_bar: other.show_tab_bar.or(self.show_tab_bar),
+            dock_style_tabs: other.dock_style_tabs.or(self.dock_style_tabs),
             compact_tab_names: other.compact_tab_names.or(self.compact_tab_names),
             compact_tab_name_width: other.compact_tab_name_width.or(self.compact_tab_name_width),
             enable_preview_tabs: other.enable_preview_tabs.or(self.enable_preview_tabs),

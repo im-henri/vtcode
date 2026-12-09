@@ -28,6 +28,13 @@ pub(super) fn single_line(text: Cow<'_, str>) -> Cow<'_, str> {
 /// Plan names for the whole strip so scrolling and reordering do not change
 /// which text identifies each tab.
 pub(super) fn shorten(titles: &[Title<'_>], width: usize) -> Vec<String> {
+    shorten_with_differences(titles, width).0
+}
+
+pub(super) fn shorten_with_differences(
+    titles: &[Title<'_>],
+    width: usize,
+) -> (Vec<String>, Vec<(usize, usize)>) {
     let mut candidates: FxHashMap<String, Vec<usize>> = FxHashMap::default();
     for (index, title) in titles.iter().enumerate() {
         candidates
@@ -76,9 +83,9 @@ pub(super) fn shorten(titles: &[Title<'_>], width: usize) -> Vec<String> {
 
     conflicts.sort_unstable_by_key(|&(index, _)| stable_order(index));
     let mut number = 1usize;
-    for (index, different_at) in conflicts {
+    for &(index, different_at) in &conflicts {
         let title = &titles[index];
-        let label = differing_part(title, different_at, width);
+        let label = differing_part(title, different_at, width, 0);
         labels[index] = if used.insert(label.clone()) {
             label
         } else {
@@ -103,7 +110,45 @@ pub(super) fn shorten(titles: &[Title<'_>], width: usize) -> Vec<String> {
             }
         };
     }
-    labels
+    (labels, conflicts)
+}
+
+pub(super) fn fit_title<'a>(
+    title: &'a Title<'_>,
+    compact: Cow<'a, str>,
+    difference: Option<usize>,
+    width: usize,
+) -> Cow<'a, str> {
+    let text = title.text.as_ref();
+    if text.width() <= width {
+        return Cow::Borrowed(text);
+    }
+    if width == compact.width() {
+        return compact;
+    }
+    if let Some(at) = difference.filter(|&at| at < text.len())
+        && width > 0
+    {
+        let left = leading_graphemes(text, (width - 1).div_ceil(2)).len();
+        let right = tail_start(text, (width - 1) / 2);
+        let word_end = text[at..]
+            .find(is_title_separator)
+            .map_or(text.len(), |separator| at + separator);
+        if at < right && (at >= left || word_end > left) {
+            // A wider label can still hide the one part that identifies the
+            // file. Keep that part visible through the resize.
+            let context = text[..at]
+                .rsplit(is_title_separator)
+                .next()
+                .unwrap_or_default()
+                .width();
+            return Cow::Owned(differing_part(title, at, width, context));
+        }
+    }
+    if width < compact.width() {
+        return Cow::Owned(abbreviate(title, width));
+    }
+    Cow::Owned(crate::ui_performance::clip_middle(text, width))
 }
 
 fn abbreviate(title: &Title<'_>, width: usize) -> String {
@@ -127,6 +172,10 @@ fn abbreviate(title: &Title<'_>, width: usize) -> String {
 
 fn is_word_separator(ch: char) -> bool {
     matches!(ch, '_' | '-' | ' ')
+}
+
+fn is_title_separator(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '_' | '-' | '.' | '/' | '\\' | '(' | ')')
 }
 
 fn tail_start(text: &str, width: usize) -> usize {
@@ -161,7 +210,7 @@ fn common_prefix_bytes(left: &str, right: &str) -> usize {
         .sum()
 }
 
-fn differing_part(title: &Title<'_>, at: usize, width: usize) -> String {
+fn differing_part(title: &Title<'_>, at: usize, width: usize, preferred_context: usize) -> String {
     let text = title.text.as_ref();
     if text.width() <= width || at >= text.len() {
         return abbreviate(title, width);
@@ -188,13 +237,15 @@ fn differing_part(title: &Title<'_>, at: usize, width: usize) -> String {
     let leading_ellipsis = at > 0 && available > changed;
     let room = available - usize::from(leading_ellipsis);
     let remaining = stem[at..].width();
-    let trailing_ellipsis = remaining > room && room > changed;
+    let preferred_context = preferred_context.min(room - changed);
+    let trailing_ellipsis = remaining > room - preferred_context && room > changed;
     let room = room - usize::from(trailing_ellipsis);
-    let context = if remaining <= room {
+    let natural_context = if remaining <= room {
         room - remaining
     } else {
         (room / 3).min(room - changed)
     };
+    let context = natural_context.max(preferred_context).min(room - changed);
     let mut start = tail_start(&stem[..at], context);
     // Drop a partial leading word when there is a visible word boundary.
     if title.filename

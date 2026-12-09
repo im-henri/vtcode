@@ -172,6 +172,15 @@ way, without requiring a language server.
 
 ## Layout
 
+Enable **Dock-Style Tabs** under **Settings → Workbench → Editor Management**
+(`"dockStyleTabs": true` in `settings.json`). Tabs are centered in the available
+space and use up to 32 columns each at rest. Hover to expand a title, softly
+highlight nearby tabs, and animate the hovered tab's lower edge. Scroll arrows
+appear when the tabs no longer fit at their compact
+width. Similar filenames keep their distinguishing text as the tabs resize.
+Pause on a tab to see its full title and path in a tooltip. Clipped titles show
+the tooltip sooner. This setting is off by default.
+
 **View → Auto-hide Sidebar** hides the sidebar until you move the pointer to
 its edge or the vertical Activity Bar in Left mode. Moving away after clicking
 the sidebar hides it and returns focus to the editor. Menus and active drags keep

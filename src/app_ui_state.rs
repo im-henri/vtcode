@@ -259,6 +259,9 @@ impl App {
         self.tab_tooltip_group = None;
         self.tab_tooltip_hover_start = None;
         self.tab_tooltip_shown = false;
+        if self.dock_style_tabs {
+            self.dock_tabs.get_mut().tooltip_title_fits = false;
+        }
     }
 
     pub(crate) fn reset_hover_states(&mut self) {

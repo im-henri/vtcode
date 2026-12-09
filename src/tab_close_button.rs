@@ -4,7 +4,7 @@ use ratatui::{Frame, layout::Rect};
 
 // Keep one cell between the label and the clickable × and its right padding.
 pub(super) const PADDING: &str = "   ";
-const WIDTH: usize = PADDING.len() - 1;
+pub(super) const WIDTH: usize = PADDING.len() - 1;
 
 #[derive(Clone, Copy)]
 pub(super) struct CloseButton {
@@ -13,9 +13,13 @@ pub(super) struct CloseButton {
 
 impl CloseButton {
     pub(super) fn for_tab(tab: &Tab, tab_width: usize) -> Option<Self> {
-        (!tab.pinned).then(|| Self {
-            start: tab_width - WIDTH,
-        })
+        (!tab.pinned).then(|| Self::trailing(tab_width))
+    }
+
+    pub(super) fn trailing(width: usize) -> Self {
+        Self {
+            start: width - WIDTH,
+        }
     }
 
     pub(super) fn rect(self, tab: Rect, clipped: usize) -> Rect {

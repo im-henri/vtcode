@@ -167,6 +167,14 @@ impl State {
         self.visible && self.active
     }
 
+    pub(super) fn in_flight(&self, app: &App, area: Rect, group: usize) -> bool {
+        enabled(app)
+            && (self.active || self.pending)
+            && self.scene.as_ref().is_some_and(|scene| {
+                scene.group == group && scene.bar == area && scene.scroll == scroll(app, group)
+            })
+    }
+
     pub(crate) fn advance(&mut self, now: Instant) {
         for track in &mut self.tracks {
             if track.motion.is_some_and(|motion| {

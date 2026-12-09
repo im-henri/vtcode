@@ -74,6 +74,7 @@ impl App {
                 "preview_tabs"
                 | "mouse_back_forward"
                 | "tab_bar"
+                | "dock_style_tabs"
                 | "compact_tab_names"
                 | "compact_tab_name_width" => "Editor Management",
                 _ => "Layout",

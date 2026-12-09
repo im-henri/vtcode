@@ -388,6 +388,9 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     );
     app.editor_gradient_area = None;
     app.animations.begin_frame();
+    if app.dock_style_tabs {
+        app.dock_tabs.get_mut().begin_frame();
+    }
     let animation_view = crate::diff_scope_source::animation_view_id(app);
     app.animations.set_active_view(animation_view);
     // Cosmetic frames can replay cached tab strips. Preserve their activity
