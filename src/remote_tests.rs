@@ -1,7 +1,7 @@
 use super::*;
 use ropey::Rope;
 use std::{
-    io::Write,
+    io::{Read, Write},
     net::{TcpListener, TcpStream},
     sync::{
         Arc,
@@ -933,7 +933,6 @@ pub(crate) fn connection_with_traffic(
         stream: TcpStream,
         hold: Arc<AtomicBool>,
         blocked: Arc<AtomicBool>,
-        received: Arc<AtomicUsize>,
     }
     impl Write for Output {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -944,12 +943,22 @@ pub(crate) fn connection_with_traffic(
                 }
                 self.blocked.store(false, Ordering::Release);
             }
-            let written = self.stream.write(bytes)?;
-            self.received.fetch_add(written, Ordering::Relaxed);
-            Ok(written)
+            self.stream.write(bytes)
         }
         fn flush(&mut self) -> io::Result<()> {
             self.stream.flush()
+        }
+    }
+    struct Incoming {
+        stream: TcpStream,
+        bytes: Arc<AtomicUsize>,
+    }
+    impl Read for Incoming {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            // Count the reply before the client can dispatch it to a waiting caller.
+            let count = self.stream.read(bytes)?;
+            self.bytes.fetch_add(count, Ordering::Relaxed);
+            Ok(count)
         }
     }
     struct Input {
@@ -980,7 +989,6 @@ pub(crate) fn connection_with_traffic(
                 stream: server,
                 hold,
                 blocked,
-                received,
             },
         );
         if let Err(error) = result {
@@ -988,7 +996,10 @@ pub(crate) fn connection_with_traffic(
         }
     });
     client::Client::connect(
-        stream.try_clone().unwrap(),
+        Incoming {
+            stream: stream.try_clone().unwrap(),
+            bytes: received,
+        },
         Input {
             stream,
             bytes: transferred,
