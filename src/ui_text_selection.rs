@@ -11,14 +11,14 @@ use unicode_width::UnicodeWidthStr;
 
 /// Keep endpoints in the source so scrolling and soft wraps don't affect copying.
 #[derive(Default)]
-pub(crate) struct Selection {
-    anchor: usize,
-    end: usize,
+pub(crate) struct Selection<T = usize> {
+    anchor: T,
+    end: T,
     pub(crate) dragging: bool,
 }
 
-impl Selection {
-    pub(crate) fn start(&mut self, offset: usize) {
+impl<T: Copy + Ord> Selection<T> {
+    pub(crate) fn start(&mut self, offset: T) {
         *self = Self {
             anchor: offset,
             end: offset,
@@ -26,15 +26,21 @@ impl Selection {
         };
     }
 
-    pub(crate) fn extend(&mut self, offset: usize) {
+    pub(crate) fn extend(&mut self, offset: T) {
         self.end = offset;
     }
 
-    pub(crate) fn range(&self) -> Option<Range<usize>> {
+    pub(crate) fn anchor(&self) -> T {
+        self.anchor
+    }
+
+    pub(crate) fn range(&self) -> Option<Range<T>> {
         let (a, b) = (self.anchor, self.end);
         (a != b).then_some(a.min(b)..a.max(b))
     }
+}
 
+impl Selection {
     pub(crate) fn text<'a>(&self, source: &'a str) -> Option<&'a str> {
         source.get(self.range()?)
     }

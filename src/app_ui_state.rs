@@ -214,7 +214,7 @@ impl App {
         self.commit_details.divider_drag = None;
         self.commit_details.scrollbar_drag = None;
         self.commit_details.review.horizontal_drag = None;
-        self.commit_details.message_selection.dragging = false;
+        self.commit_details.text.cancel_drag();
         self.chat.layout.dragging = None;
         self.chat.scroll_drag = None;
         self.dragging_tab = None;

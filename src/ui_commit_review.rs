@@ -1,5 +1,6 @@
 //! File cards in a single scrolling review. There are no nested vertical
 //! scroll regions: the native diff renderer paints only each visible slice.
+use super::text::FilePart;
 use super::*;
 use crate::{
     commit_review::{
@@ -422,7 +423,12 @@ fn draw_file_scrollbars(f: &mut Frame, app: &App, card: &Card) {
     }
 }
 
-pub(super) fn draw(f: &mut Frame, app: &mut App, view: &InspectorLayout) {
+pub(super) fn draw(
+    f: &mut Frame,
+    app: &mut App,
+    view: &InspectorLayout,
+    text_blocks: &mut Vec<TextBlock>,
+) {
     let area = view.files;
     app.commit_details.review.context_buttons.clear();
     if area.is_empty() {
@@ -453,6 +459,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, view: &InspectorLayout) {
             Paragraph::new(lines.into_iter().map(Line::from).collect::<Vec<_>>()).style(muted),
             area,
         );
+        text_blocks.push(TextBlock::capture(f, Section::Notice, [area]));
         app.commit_details.review.visible.clear();
         return;
     }
@@ -563,6 +570,19 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, view: &InspectorLayout) {
     for card in &mut visible {
         let file_selected = selected == Some(card.file);
         header(f, app, card, file_selected);
+        // The disclosure remains an immediate click target beside the text.
+        let gutter = card.header.width.min(3);
+        let labels = Rect::new(
+            card.header.x + gutter,
+            card.header.y,
+            card.header.width - gutter,
+            card.header.height,
+        );
+        text_blocks.push(TextBlock::capture(
+            f,
+            Section::File(card.file, FilePart::Header),
+            [labels],
+        ));
         if app.commit_details.review.collapsed.contains(&card.file) {
             continue;
         }
@@ -581,7 +601,17 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, view: &InspectorLayout) {
             } else {
                 crate::ui_diff_display::draw_inline_diff(f, app, card.body);
             }
+            let first_button = context_buttons.len();
             draw_context_buttons(f, app, card, &mut context_buttons);
+            if first_button < context_buttons.len() {
+                text_blocks.push(TextBlock::capture(
+                    f,
+                    Section::File(card.file, FilePart::Body),
+                    context_buttons[first_button..]
+                        .iter()
+                        .map(|button| button.area),
+                ));
+            }
             card.scrollbars = crate::commit_review::capture_scrollbars(
                 app,
                 mode == crate::app::DiffMode::SideBySide,
@@ -623,6 +653,11 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, view: &InspectorLayout) {
                 .style(muted),
                 card.body,
             );
+            text_blocks.push(TextBlock::capture(
+                f,
+                Section::File(card.file, FilePart::Body),
+                [card.body],
+            ));
         }
         if area.width > 2 {
             let border = app.colors.ui.readable_foreground(

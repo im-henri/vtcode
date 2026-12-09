@@ -1909,15 +1909,20 @@ fn remote_commit_details_and_hunks_are_exact_async_and_undoable() {
         .unwrap();
     let card = app.commit_details.review.visible[0];
     assert!(app.commit_details.review.collapsed.contains(&card.file));
-    crate::mouse::handle_mouse(
-        &mut app,
-        MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: card.open.x + 1,
-            row: card.open.y,
-            modifiers: KeyModifiers::NONE,
-        },
-    );
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        crate::mouse::handle_mouse(
+            &mut app,
+            MouseEvent {
+                kind,
+                column: card.open.x + 1,
+                row: card.open.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+    }
     app.wait_for_background(Duration::from_secs(10), |app| {
         app.active_diff_tab_id().is_some() && !app.is_commit_details_tab()
     });

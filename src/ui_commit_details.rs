@@ -15,9 +15,9 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     app::App,
-    commit_details::{CommitDetails, Divider, Focus, PaneSizes},
+    commit_details::{Divider, Focus, PaneSizes},
     ui_pickers::truncate_to_width,
-    ui_text_selection::{self, Selection},
+    ui_text_selection,
 };
 
 #[cfg(test)]
@@ -26,6 +26,12 @@ mod tests;
 
 #[path = "ui_commit_review.rs"]
 mod review;
+
+#[path = "ui_commit_details_text.rs"]
+mod text;
+
+pub(crate) use text::InspectorText;
+use text::{Section, TextBlock};
 
 const ACTIONS: [(usize, &str, &str); 5] = [
     (0, "‹ Newer", "‹"),
@@ -248,6 +254,9 @@ pub(crate) fn owns_key(app: &App, key: KeyEvent) -> bool {
     if !focused(app) {
         return false;
     }
+    if ui_text_selection::is_copy_key(key) && app.commit_details.text.selected_text().is_some() {
+        return true;
+    }
     if app.commit_details.focus == Focus::Diff && native_diff_ready(app) {
         return (key.modifiers.contains(KeyModifiers::ALT)
             && matches!(
@@ -447,15 +456,14 @@ fn copy_commit_value_with(app: &mut App, action: usize, copy: impl FnOnce(&str) 
     }
 }
 
-fn copy_message_selection(app: &mut App) -> bool {
-    let details = &app.commit_details;
-    let Some(text) = details.message_selection.text(&details.data.message) else {
+fn copy_selection(app: &mut App) -> bool {
+    let Some(text) = app.commit_details.text.selected_text() else {
         return false;
     };
     if crate::clipboard::set_text(text).is_ok() {
-        app.status_message = "Copied selected commit message text".into();
+        app.status_message = "Copied selected commit text".into();
     } else {
-        app.notify_error("Could not copy selected commit message text: clipboard unavailable");
+        app.notify_error("Could not copy selected commit text: clipboard unavailable");
     }
     true
 }
@@ -570,6 +578,9 @@ pub(crate) fn paste_context_count(app: &mut App, text: &str) {
 }
 
 pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
+    if ui_text_selection::is_copy_key(key) && copy_selection(app) {
+        return;
+    }
     let ctrl = key
         .modifiers
         .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER);
@@ -679,19 +690,14 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
             activate(app, if key.code == KeyCode::Char('[') { 6 } else { 7 })
         }
         KeyCode::Char('c' | 'C') if ctrl && focus != Focus::Filter => {
-            if focus != Focus::Message
-                || !ui_text_selection::is_copy_key(key)
-                || !copy_message_selection(app)
-            {
-                activate(
-                    app,
-                    if key.modifiers.contains(KeyModifiers::SHIFT) {
-                        3
-                    } else {
-                        2
-                    },
-                );
-            }
+            activate(
+                app,
+                if key.modifiers.contains(KeyModifiers::SHIFT) {
+                    3
+                } else {
+                    2
+                },
+            );
         }
         KeyCode::Char('f' | 'F') if ctrl => {
             app.commit_details.diff_expanded = false;
@@ -873,8 +879,8 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
     if app.commit_details.focus == Focus::Diff {
         app.request_commit_diff();
     }
-    if focus == Focus::Message && app.commit_details.focus != Focus::Message {
-        app.commit_details.message_selection = Selection::default();
+    if app.commit_details.focus != focus || key.code == KeyCode::Esc {
+        app.commit_details.text.clear_selection();
     }
 }
 
@@ -1034,41 +1040,6 @@ fn drag_scrollbar(app: &mut App, view: &InspectorLayout, row: u16) {
     }
 }
 
-fn message_byte_at(
-    details: &CommitDetails,
-    area: Rect,
-    mouse: MouseEvent,
-    clamp: bool,
-) -> Option<usize> {
-    let y = mouse
-        .row
-        .saturating_sub(area.y)
-        .min(area.height.saturating_sub(1));
-    let index = details.message_scroll + usize::from(y);
-    let rows = &details.message_hit;
-    if let Some(Some(range)) = rows.get(index) {
-        return Some(ui_text_selection::byte_at(
-            &details.data.message,
-            range,
-            area,
-            mouse,
-        ));
-    }
-    if !clamp {
-        return None;
-    }
-    // A drag crossing author or parent information continues at the nearest
-    // preceding message boundary, without including the intervening metadata.
-    let (above, below) = rows.split_at(index.min(rows.len()));
-    above
-        .iter()
-        .rev()
-        .flatten()
-        .next()
-        .map(|range| range.end)
-        .or_else(|| below.iter().flatten().next().map(|range| range.start))
-}
-
 pub(crate) fn captured_scrollbar_mouse(app: &mut App, mouse: MouseEvent) -> bool {
     let Some(drag) = app.commit_details.review.horizontal_drag else {
         return false;
@@ -1122,34 +1093,43 @@ pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
         return false;
     }
     let view = current_layout(app);
-    if app.commit_details.message_selection.dragging
+    if app.commit_details.text.dragging()
         && matches!(
             mouse.kind,
             MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
         )
     {
-        let active =
-            focused(app) && app.commit_details.focus == Focus::Message && !view.overview.is_empty();
-        let details = &mut app.commit_details;
-        if !active {
-            details.message_selection.dragging = false;
+        if !focused(app) {
+            app.commit_details.text.cancel_drag();
             return false;
         }
-        let release = mouse.kind == MouseEventKind::Up(MouseButton::Left);
-        if !release {
-            if mouse.row < view.overview.y {
-                details.message_scroll = details.message_scroll.saturating_sub(1);
-            } else if mouse.row >= view.overview.bottom() {
-                let max = details
-                    .message_rows
-                    .saturating_sub(usize::from(view.overview.height));
-                details.message_scroll = (details.message_scroll + 1).min(max);
+        let above = mouse.row.saturating_add(1) == view.overview.y;
+        let edge = if !view.overview.is_empty()
+            && (above || mouse.row == view.overview.bottom())
+            && app.commit_details.text.dragging_overview_edge(mouse)
+        {
+            let details = &mut app.commit_details;
+            if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
+                details.message_scroll = if above {
+                    details.message_scroll.saturating_sub(1)
+                } else {
+                    let max = details
+                        .message_rows
+                        .saturating_sub(usize::from(view.overview.height));
+                    (details.message_scroll + 1).min(max)
+                };
             }
+            Some(if above {
+                view.overview.y
+            } else {
+                view.overview.bottom() - 1
+            })
+        } else {
+            None
+        };
+        if let Some(press) = app.commit_details.text.drag(mouse, edge) {
+            click(app, press.x, press.y);
         }
-        if let Some(end) = message_byte_at(details, view.overview, mouse, true) {
-            details.message_selection.extend(end);
-        }
-        details.message_selection.dragging = !release;
         return true;
     }
     let captured =
@@ -1172,6 +1152,9 @@ pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
         return false;
     };
     let point = (mouse.column, mouse.row).into();
+    if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+        app.commit_details.text.clear_selection();
+    }
     // A file scrollbar pans even when this card or editor group is inactive.
     if !captured
         && mouse.kind == MouseEventKind::Down(MouseButton::Left)
@@ -1250,6 +1233,15 @@ pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
         && !mouse.modifiers.contains(KeyModifiers::SHIFT)
     {
         scroll(app, mouse.kind, mouse.column, mouse.row);
+        return true;
+    }
+    if !captured
+        && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+        && app.commit_details.text.press(mouse)
+    {
+        if view.overview.contains(point) {
+            app.commit_details.focus = Focus::Message;
+        }
         return true;
     }
     if !captured
@@ -1336,14 +1328,7 @@ pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
                 }
                 return true;
             }
-            app.commit_details.message_selection = Selection::default();
             click(app, mouse.column, mouse.row);
-            if view.overview.contains(point)
-                && let Some(offset) =
-                    message_byte_at(&app.commit_details, view.overview, mouse, false)
-            {
-                app.commit_details.message_selection.start(offset);
-            }
         }
         MouseEventKind::Drag(MouseButton::Left) => {
             app.commit_details.last_divider_click = None;
@@ -1535,42 +1520,24 @@ pub(crate) fn draw_in_area(f: &mut Frame, app: &mut App, area: Rect) {
         row(f, view.feedback, text, strong.fg(foreground));
     }
 
-    let width = view.overview.width.saturating_sub(1) as usize;
+    let header_area = Rect::new(
+        view.body.x,
+        view.area.y,
+        view.body.width,
+        view.body.y.saturating_sub(view.area.y),
+    );
+    let mut text_blocks = vec![TextBlock::capture(f, Section::Header, [header_area])];
+    let mut overview_text = TextBlock::new(Section::Overview);
+    let width = view.overview.width.saturating_sub(1);
     let mut overview = Vec::new();
-    let mut message_hit = Vec::new();
-    let unselected = Selection::default();
-    let selection = if details.focus == Focus::Message {
-        &details.message_selection
-    } else {
-        &unselected
-    };
-    let selection_style = if selection.range().is_some() {
-        app.colors.ui.input_selection_style(bg)
-    } else {
-        Style::default()
-    };
     let message = &details.data.message;
     let (subject, body) = message.split_once('\n').unwrap_or((message, ""));
-    if subject.is_empty() {
-        overview.extend(
-            wrapped("(no commit message)", width)
-                .into_iter()
-                .map(|line| Line::styled(line, strong)),
-        );
-    } else {
-        for row in wrapped_ranges(subject, width) {
-            overview.push(selection.line(message, &row, selection_style).style(strong));
-            message_hit.push(Some(row));
-        }
-    }
     let author = if details.data.email.is_empty() {
         details.data.author.clone()
     } else {
         format!("{} <{}>", details.data.author, details.data.email)
     };
-    for line in wrapped(&format!("{author} · {}", details.data.time_ago), width) {
-        overview.push(Line::from(Span::styled(line, base)));
-    }
+    let author = format!("{author} · {}", details.data.time_ago);
     let mut metadata = details.data.date.clone();
     if !details.loading && details.error.is_none() {
         let parent = match details.data.parents.as_slice() {
@@ -1587,37 +1554,35 @@ pub(crate) fn draw_in_area(f: &mut Frame, app: &mut App, area: Rect) {
         }
         metadata.push_str(&parent);
     }
-    for line in wrapped(&metadata, width) {
-        overview.push(Line::from(Span::styled(line, subtle)));
+    let subject = if subject.is_empty() {
+        "(no commit message)"
+    } else {
+        subject
+    };
+    for (text, style) in [(subject, strong), (&author, base), (&metadata, subtle)] {
+        overview_text.wrap(text, width, style, &mut overview);
     }
     let mut refs = Line::default();
     for reference in &details.data.references {
         let badge = Span::styled(
             format!(
                 " {} ",
-                truncate_to_width(&reference.name, width.saturating_sub(2))
+                truncate_to_width(&reference.name, usize::from(width.saturating_sub(2)))
             ),
             app.colors.ui.graph_reference_style(reference.remote, bg),
         );
-        if refs.width() + badge.width() + 1 > width && !refs.spans.is_empty() {
-            overview.push(refs);
-            refs = Line::default();
+        if refs.width() + badge.width() + 1 > usize::from(width) && !refs.spans.is_empty() {
+            overview_text.styled_row(std::mem::take(&mut refs), &mut overview);
         }
         refs.spans.push(badge);
         refs.spans.push(Span::styled(" ", base));
     }
     if !refs.spans.is_empty() {
-        overview.push(refs);
+        overview_text.styled_row(refs, &mut overview);
     }
     if !body.trim().is_empty() {
-        overview.push(Line::from(""));
-        message_hit.resize(overview.len(), None);
-        let offset = subject.len() + 1 + body.len() - body.trim_start().len();
-        for row in wrapped_ranges(body.trim(), width) {
-            let bytes = offset + row.start..offset + row.end;
-            overview.push(selection.line(message, &bytes, selection_style).style(base));
-            message_hit.push(Some(bytes));
-        }
+        overview_text.wrap("", width, base, &mut overview);
+        overview_text.wrap(body.trim(), width, base, &mut overview);
     }
     let message_rows = overview.len();
     let visible_rows = usize::from(view.overview.height);
@@ -1628,11 +1593,19 @@ pub(crate) fn draw_in_area(f: &mut Frame, app: &mut App, area: Rect) {
         .into_iter()
         .skip(message_scroll)
         .take(visible_rows)
+        .enumerate()
+        .map(|(index, (line, bytes))| {
+            overview_text.row(
+                Rect::new(view.overview.x, view.overview.y + index as u16, width, 1),
+                bytes,
+            );
+            line
+        })
         .collect();
     f.render_widget(Paragraph::new(lines).style(base), view.overview);
+    text_blocks.push(overview_text);
     app.commit_details.message_rows = message_rows;
     app.commit_details.message_scroll = message_scroll;
-    app.commit_details.message_hit = message_hit;
     let details = &app.commit_details;
     let filtered = details.filtered_files();
     let added: usize = details.data.files.iter().map(|f| f.added).sum();
@@ -1786,7 +1759,35 @@ pub(crate) fn draw_in_area(f: &mut Frame, app: &mut App, area: Rect) {
         );
     }
     review::draw_controls(f, app, &view);
-    review::draw(f, app, &view);
+    let placeholder = if app.commit_details.query.is_empty() && !filter_focused {
+        filter_area
+    } else {
+        Rect::default()
+    };
+    let clear_label = if show_clear {
+        view.filter_clear
+    } else {
+        Rect::default()
+    };
+    let heading_gutter = view.heading.width.min(2);
+    let heading_labels = Rect::new(
+        view.heading.x + heading_gutter,
+        view.heading.y,
+        view.heading.width - heading_gutter,
+        view.heading.height,
+    );
+    text_blocks.push(TextBlock::capture(
+        f,
+        Section::Controls,
+        [
+            heading_labels,
+            placeholder,
+            clear_label,
+            view.diff_toggle,
+            view.patch_heading,
+        ],
+    ));
+    review::draw(f, app, &view, &mut text_blocks);
     let details = &app.commit_details;
     for focus in [Focus::Message] {
         let (area, count, offset) = scrollbar_pane(app, &view, focus);
@@ -1811,4 +1812,7 @@ pub(crate) fn draw_in_area(f: &mut Frame, app: &mut App, area: Rect) {
             .render(f);
         }
     }
+    app.commit_details
+        .text
+        .draw(f, text_blocks, app.colors.ui.input_selection_style(bg));
 }

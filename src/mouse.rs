@@ -55,7 +55,7 @@ fn handle_mouse_workbench(app: &mut App, mouse: event::MouseEvent) {
     if matches!(mouse.kind, MouseEventKind::Down(_)) {
         app.mouse_press_serial = app.mouse_press_serial.wrapping_add(1);
         app.chat.cache.cancel_selection_drag();
-        app.commit_details.message_selection.dragging = false;
+        app.commit_details.text.cancel_drag();
         app.commit_details.review.horizontal_drag = None;
     }
     if app.drag_chat_selection(mouse) {

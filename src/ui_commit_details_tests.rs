@@ -2216,7 +2216,7 @@ fn commit_inspector_wraps_unicode_without_splitting_graphemes() {
 }
 
 #[test]
-fn commit_inspector_copies_a_rendered_message_selection_through_the_keyboard_route() {
+fn commit_inspector_copies_the_visible_overview_through_the_keyboard_route() {
     let _clipboard = crate::clipboard::test_terminal_clipboard();
     let mut app = fixture();
     let selection = format!(
@@ -2229,7 +2229,7 @@ fn commit_inspector_copies_a_rendered_message_selection_through_the_keyboard_rou
     terminal.draw(|f| draw(f, &mut app)).unwrap();
     let area = current_layout(&app).overview;
     let author_row = area.y + 1;
-    let end_row = app.commit_details.message_hit.len() as u16 - 1 + area.y;
+    let end_row = app.commit_details.message_rows as u16 - 1 + area.y;
     assert!(end_row < area.bottom());
     assert!(end_row > author_row + 5, "the body must wrap");
     let start = area.x + "Subject ".len() as u16;
@@ -2247,7 +2247,7 @@ fn commit_inspector_copies_a_rendered_message_selection_through_the_keyboard_rou
     terminal.draw(|f| draw(f, &mut app)).unwrap();
     assert_eq!(app.commit_details.focus, Focus::Message);
     assert_ne!(terminal.backend().buffer()[(start, area.y)].bg, normal);
-    assert_eq!(
+    assert_ne!(
         terminal.backend().buffer()[(area.x, author_row)].bg,
         author_bg
     );
@@ -2259,15 +2259,49 @@ fn commit_inspector_copies_a_rendered_message_selection_through_the_keyboard_rou
         );
         crate::clipboard::get_text().unwrap()
     };
-    assert_eq!(copy(&mut app, KeyModifiers::SUPER), selection);
+    assert_eq!(
+        copy(&mut app, KeyModifiers::SUPER),
+        format!(
+            "東京 e\u{301} 👩‍💻\nAlex Morgan <alex@example.com> · 2h ago\n08 Oct 2026, 14:32 +03:00 · Parent 28bc450\n main   origin/main\n\n{}end of paragraph\n\nFinal",
+            "long words ".repeat(10)
+        )
+    );
     assert_eq!(
         copy(&mut app, KeyModifiers::CONTROL | KeyModifiers::SHIFT),
         message
     );
-    crate::mouse::handle_mouse(
-        &mut app,
-        mouse_at(MouseEventKind::Down(MouseButton::Left), area.x, author_row),
-    );
+    for (row, prefix, text) in [
+        (author_row, "", "Alex Morgan <alex@example.com>"),
+        (author_row + 1, "", "08 Oct 2026, 14:32 +03:00"),
+        (
+            author_row + 1,
+            "08 Oct 2026, 14:32 +03:00 · Parent ",
+            "28bc450",
+        ),
+        (author_row + 2, " main   ", "origin/main"),
+    ] {
+        let x = area.x + prefix.width() as u16;
+        for (kind, column) in [
+            (MouseEventKind::Down(MouseButton::Left), x),
+            (
+                MouseEventKind::Drag(MouseButton::Left),
+                x + text.width() as u16,
+            ),
+            (
+                MouseEventKind::Up(MouseButton::Left),
+                x + text.width() as u16,
+            ),
+        ] {
+            crate::mouse::handle_mouse(&mut app, mouse_at(kind, column, row));
+        }
+        assert_eq!(copy(&mut app, KeyModifiers::CONTROL), text);
+    }
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        crate::mouse::handle_mouse(&mut app, mouse_at(kind, area.x, author_row));
+    }
     assert_eq!(
         copy(&mut app, KeyModifiers::CONTROL),
         app.commit_details.data.hash
@@ -2292,6 +2326,54 @@ fn commit_inspector_copies_a_rendered_message_selection_through_the_keyboard_rou
         crate::mouse::handle_mouse(&mut app, mouse_at(kind, x, y));
     }
     assert_eq!(copy(&mut app, KeyModifiers::CONTROL), "Final");
+}
+
+#[test]
+fn commit_inspector_copies_file_labels_and_toolbar_text_without_activating_them() {
+    let _clipboard = crate::clipboard::test_terminal_clipboard();
+    let mut app = review_fixture(2);
+    let path = "src/東京/e\u{301}.rs";
+    app.commit_details.data.files[0].path = path.into();
+    app.commit_details.review.collapsed.extend([0, 1]);
+    let mut terminal = Terminal::new(TestBackend::new(155, 42)).unwrap();
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let view = current_layout(&app);
+    let card = app.commit_details.review.visible[0];
+
+    for (x, y, label) in [
+        (view.title.x, view.title.y, "Commit a4c8d21"),
+        (view.expand_all.x + 1, view.expand_all.y, "Expand all"),
+        (card.header.x + 5, card.header.y, path),
+        (
+            card.open_current_file.x + 1,
+            card.open_current_file.y,
+            "Open current file",
+        ),
+    ] {
+        let end = x + label.width() as u16;
+        for (kind, column) in [
+            (MouseEventKind::Down(MouseButton::Left), x),
+            (MouseEventKind::Drag(MouseButton::Left), end),
+            (MouseEventKind::Up(MouseButton::Left), end),
+        ] {
+            crate::mouse::handle_mouse(&mut app, mouse_at(kind, column, y));
+        }
+        crate::input_keyboard::handle_keyboard_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        );
+        assert_eq!(crate::clipboard::get_text().unwrap(), label);
+        assert_eq!(app.commit_details.review.collapsed.len(), 2);
+        assert!(app.is_commit_details_tab());
+    }
+
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        crate::mouse::handle_mouse(&mut app, mouse_at(kind, card.header.x + 5, card.header.y));
+    }
+    assert!(!app.commit_details.review.collapsed.contains(&card.file));
 }
 
 #[test]
@@ -2731,14 +2813,12 @@ fn commit_inspector_survives_moving_to_a_group_and_focuses_from_its_own_content(
     app.tab_tooltip_tab = Some(0);
     app.tab_tooltip_hover_start = Some(std::time::Instant::now());
     app.tab_tooltip_shown = true;
-    crate::mouse::handle_mouse(
-        &mut app,
-        mouse_at(
-            MouseEventKind::Down(MouseButton::Left),
-            view.files.x + 3,
-            view.files.y + 1,
-        ),
-    );
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        crate::mouse::handle_mouse(&mut app, mouse_at(kind, view.files.x + 3, view.files.y + 1));
+    }
     assert_eq!(app.active_group, inspector_group);
     assert!(app.tab_tooltip_tab.is_none());
     assert!(app.tab_tooltip_hover_start.is_none());

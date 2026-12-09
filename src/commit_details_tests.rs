@@ -174,15 +174,20 @@ fn commit_inspector_open_diff_creates_a_persistent_snapshot_diff_tab() {
             .draw(|frame| crate::ui::draw(frame, &mut app))
             .unwrap();
         let button = app.commit_details.layout.as_ref().unwrap().buttons[4];
-        crate::mouse::handle_mouse(
-            &mut app,
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: button.x + 1,
-                row: button.y,
-                modifiers: KeyModifiers::NONE,
-            },
-        );
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            crate::mouse::handle_mouse(
+                &mut app,
+                MouseEvent {
+                    kind,
+                    column: button.x + 1,
+                    row: button.y,
+                    modifiers: KeyModifiers::NONE,
+                },
+            );
+        }
         app.wait_for_background(std::time::Duration::from_secs(5), |app| {
             !app.is_commit_details_tab()
         });
@@ -457,13 +462,23 @@ fn commit_inspector_card_action_opens_the_pinned_historical_diff() {
         .unwrap();
     let open = app.commit_details.review.visible[0].open;
     assert_eq!(app.tabs.len(), 1);
-    let click = MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: open.x + 1,
-        row: open.y,
-        modifiers: KeyModifiers::NONE,
+    let click_open_diff = |app: &mut App| {
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            crate::mouse::handle_mouse(
+                app,
+                MouseEvent {
+                    kind,
+                    column: open.x + 1,
+                    row: open.y,
+                    modifiers: KeyModifiers::NONE,
+                },
+            );
+        }
     };
-    crate::mouse::handle_mouse(&mut app, click);
+    click_open_diff(&mut app);
     assert!(app.commit_details.opening_diff.is_some());
     // A completed read must not open a tab after focus has moved elsewhere.
     app.active_pane = ActivePane::Explorer;
@@ -471,7 +486,7 @@ fn commit_inspector_card_action_opens_the_pinned_historical_diff() {
         app.commit_details.opening_diff.is_none()
     });
     assert_eq!(app.tabs.len(), 1);
-    crate::mouse::handle_mouse(&mut app, click);
+    click_open_diff(&mut app);
     app.wait_for_background(Duration::from_secs(5), |app| !app.is_commit_details_tab());
     assert!(app.commit_details.active);
     assert_eq!(app.tabs.len(), 2);
@@ -565,6 +580,13 @@ fn commit_inspector_opens_the_current_file_and_reveals_its_renamed_path() {
     };
 
     crate::mouse::handle_mouse(&mut app, click);
+    crate::mouse::handle_mouse(
+        &mut app,
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            ..click
+        },
+    );
     app.wait_for_background(Duration::from_secs(5), |app| {
         app.status_message.starts_with("Cannot open")
     });

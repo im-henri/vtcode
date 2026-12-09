@@ -1,9 +1,6 @@
 //! A pinned, asynchronous commit inspection session. Late results cannot replace
 //! a newer selection or cross a workspace boundary.
-use std::{
-    ops::Range,
-    path::{Component, Path, PathBuf},
-};
+use std::path::{Component, Path, PathBuf};
 
 use crate::app::{ActivePane, App, GitCommitReference, Tab, TabKind};
 use crate::background::{BackgroundResult, CancellationToken};
@@ -88,8 +85,7 @@ pub(crate) struct CommitDetails {
     pub selected: usize,
     pub message_scroll: usize,
     pub message_rows: usize,
-    pub message_hit: Vec<Option<Range<usize>>>,
-    pub message_selection: crate::ui_text_selection::Selection,
+    pub text: crate::ui_commit_details::InspectorText,
     pub query: String,
     pub query_cursor: usize,
     pub query_anchor: Option<usize>,
@@ -716,8 +712,7 @@ impl App {
                     .collapsed
                     .extend(self.commit_details.data.files.len()..data.files.len());
                 if self.commit_details.data.message != data.message {
-                    self.commit_details.message_hit.clear();
-                    self.commit_details.message_selection = Default::default();
+                    self.commit_details.text = Default::default();
                 }
                 self.commit_details.data = data;
             }
