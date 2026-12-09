@@ -36,7 +36,7 @@ fn click(app: &mut App, (column, row): (u16, u16)) {
 
 #[test]
 fn terminal_creation_menu_creates_one_session_at_startup_and_after_last_close() {
-    for command in ["new_terminal", "new_terminal_in_editor_tab"] {
+    for command in ["new_terminal", "new_terminal_in_sidebar"] {
         for closed_dock in [None, Some(TerminalDock::Right)] {
             for keyboard in [false, true] {
                 let mut app = App::test_new();
@@ -85,7 +85,7 @@ fn terminal_creation_menu_creates_one_session_at_startup_and_after_last_close() 
                 assert!(app.terminal_is_open(0));
                 assert_eq!(app.active_pane, ActivePane::Editor);
                 assert_eq!(app.settings_editor_search, "theme");
-                if command == "new_terminal" {
+                if command == "new_terminal_in_sidebar" {
                     assert!(app.show_terminal_sidebar && app.docked_terminal_has_focus());
                     assert_eq!(app.tabs.len(), tabs);
                     assert_eq!(app.tabs[app.active_tab].kind, TabKind::Settings);
@@ -110,24 +110,37 @@ fn terminal_creation_menu_creates_one_session_at_startup_and_after_last_close() 
                 );
                 assert_eq!(&*input.lock().unwrap(), b"x", "{command}");
                 assert_eq!(app.settings_editor_search, "theme");
+                if command == "new_terminal_in_sidebar" {
+                    let plus = app.terminal_sidebar_plus_area.unwrap();
+                    click(&mut app, (plus.x + 1, plus.y));
+                    assert_eq!(app.terminals.len(), 2);
+                    assert!(app.terminal_is_in_dock(1, TerminalDock::Right));
+                    assert!(app.docked_terminal_has_focus());
+                }
             }
         }
     }
 }
 
 #[test]
-fn new_terminal_in_editor_tab_uses_focused_split_and_preserves_dock_session() {
+fn new_terminal_shortcut_uses_focused_split_and_preserves_dock_session() {
     let mut app = App::test_new();
     app.tabs = vec![Tab::new_file(Editor::new()), Tab::new_file(Editor::new())];
     app.create_split_group(1);
     let group = app.active_group;
     let other = app.groups[0].tabs.len();
     app.open_settings_tab();
-    app.execute_palette_command("new_terminal");
+    app.execute_palette_command("new_terminal_in_sidebar");
     app.terminals[0].name = "Existing session".into();
     assert!(app.docked_terminal_has_focus());
 
-    app.execute_palette_command("new_terminal_in_editor_tab");
+    crate::input_keyboard::handle_keyboard_event(
+        &mut app,
+        KeyEvent::new(
+            KeyCode::Char('`'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ),
+    );
 
     assert_eq!(app.active_group, group);
     assert_eq!(app.groups[0].tabs.len(), other);
@@ -152,7 +165,7 @@ fn terminal_menu_actions_work_over_an_editor_terminal() {
     for command in [
         "toggle_terminal",
         "new_terminal",
-        "new_terminal_in_editor_tab",
+        "new_terminal_in_sidebar",
         "move_terminal_to_right",
     ] {
         for split in [false, true] {
@@ -239,7 +252,7 @@ fn terminal_menu_actions_work_over_an_editor_terminal() {
                     );
                     assert_eq!(app.active_group, group, "{context}");
                     match command {
-                        "toggle_terminal" | "new_terminal" => {
+                        "toggle_terminal" | "new_terminal_in_sidebar" => {
                             assert_eq!(app.terminals.len(), 2, "{context}");
                             assert_eq!(app.tabs.len(), tabs, "{context}");
                             assert!(app.terminal_is_in_editor(0), "{context}");
@@ -249,7 +262,7 @@ fn terminal_menu_actions_work_over_an_editor_terminal() {
                             );
                             assert_eq!(app.active_terminal, 1, "{context}");
                         }
-                        "new_terminal_in_editor_tab" => {
+                        "new_terminal" => {
                             assert_eq!(app.terminals.len(), 2, "{context}");
                             assert_eq!(app.tabs.len(), tabs + 1, "{context}");
                             assert!(

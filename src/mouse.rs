@@ -1216,11 +1216,7 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                         app.terminal_panel_focused = true;
                         app.dragging_terminal_tab = Some(index);
                     } else if app.terminal_sidebar_plus_area.is_some_and(in_rect) {
-                        app.new_terminal_tab_in(TerminalDock::Right);
-                        app.terminal_sidebar_revealed = true;
-                        app.show_terminal_sidebar = true;
-                        app.active_pane = ActivePane::Editor;
-                        app.terminal_panel_focused = true;
+                        app.execute_palette_command("new_terminal_in_sidebar");
                     } else if let Some(index) = app.active_terminal_in_dock(TerminalDock::Right) {
                         app.active_terminal = index;
                         app.active_pane = ActivePane::Editor;

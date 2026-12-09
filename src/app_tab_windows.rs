@@ -349,6 +349,7 @@ impl App {
             | "toggle_panel"
             | "show_notifications"
             | "toggle_problems"
+            | "new_terminal_in_sidebar"
             | "move_terminal_to_right"
             | "show_output" => {
                 self.notify("This view is available in the main window");

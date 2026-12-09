@@ -883,9 +883,9 @@ fn output_focus_keeps_keyboard_and_paste_out_of_editor_and_docked_terminals() {
         log.event("Test", "remote output");
         let mut app = app(log);
         app.execute_palette_command(if in_editor {
-            "new_terminal_in_editor_tab"
-        } else {
             "new_terminal"
+        } else {
+            "new_terminal_in_sidebar"
         });
         let index = app.active_terminal;
         let mut pty = crate::terminal::TerminalEmulator::test_with_output(40, 20, "shell output");

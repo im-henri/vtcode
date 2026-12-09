@@ -738,15 +738,13 @@ impl App {
                 self.extensions_load_selected();
             }
 
-            "new_terminal" => {
-                self.new_terminal_tab();
-                self.terminal_sidebar_revealed = true;
-                self.show_terminal_sidebar = true;
-                self.terminal_panel_focused = true;
-                self.active_pane = ActivePane::Editor;
-            }
-            "new_terminal_in_editor_tab" => {
+            "new_terminal" | "new_terminal_in_editor_tab" => {
                 self.new_terminal_in_editor_tab();
+            }
+            "new_terminal_in_sidebar" => {
+                let cwd = self.explorer.root.clone();
+                self.new_terminal_tab_at(&cwd);
+                self.active_pane = ActivePane::Editor;
             }
             "close_terminal" => {
                 self.close_terminal_tab();

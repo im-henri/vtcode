@@ -773,7 +773,7 @@ pub(crate) fn handle_editor_key(app: &mut App, code: KeyCode, modifiers: KeyModi
                 return;
             }
             KeyCode::Char('`') => {
-                // Ctrl+Shift+`: create a terminal in the default right dock.
+                // Ctrl+Shift+`: create a terminal in the editor.
                 app.execute_palette_command("new_terminal");
                 return;
             }

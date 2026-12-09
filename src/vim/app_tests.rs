@@ -495,6 +495,17 @@ fn full_frame_shows_mode_command_line_and_insert_caret() {
 }
 
 #[test]
+fn vim_new_terminal_commands_open_editor_tabs() {
+    for command in [":terminal<CR>", ":VT new_terminal_in_editor_tab<CR>"] {
+        let mut app = vim_app("abc");
+        keys(&mut app, command);
+        assert!(app.terminal_is_in_editor(0), "{command}");
+        assert_eq!(app.focused_terminal_index(), Some(0), "{command}");
+        assert!(!app.show_terminal_sidebar, "{command}");
+    }
+}
+
+#[test]
 fn ctrl_backslash_ctrl_n_leaves_a_focused_terminal() {
     let mut app = vim_app("abc");
     let mut pty = crate::terminal::TerminalEmulator::test_with_output(40, 20, "");

@@ -2862,6 +2862,7 @@ fn command(app: &mut App, id: &str) -> Result<(), String> {
             equalize_groups(app);
             Ok(())
         }
+        "new_terminal_in_editor_tab" => command(app, "new_terminal"),
         _ => {
             let ids = palette_ids_of(app);
             if !ids.iter().any(|c| c == id) && !id.starts_with("vim_") {

@@ -1769,7 +1769,7 @@ pub(crate) fn default_keybindings() -> Vec<KeyBinding> {
         ),
         make(
             "new_terminal",
-            "New Right Terminal",
+            "New Terminal",
             KeyModifiers::CONTROL | KeyModifiers::SHIFT,
             KeyCode::Char('`'),
         ),

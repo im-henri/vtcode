@@ -112,7 +112,10 @@ and `<C-S-Tab>` when a text field or shell has focus. To add a file tab,
 use `:tabe path` or find it with `<C-p>` and press Shift+Enter.
 
 **The bottom panel.** `:copen` opens Problems, and `<C-w>j` from the editor
-moves into the bottom panel. `:terminal` opens a terminal in the right dock.
+moves into the bottom panel.
+
+**Terminals.** `:terminal` opens a terminal in an editor tab. Choose **New Terminal
+in Sidebar** from the **Terminal** menu to open one in the right dock.
 Use `<C-w>h` to move left from the terminal or `<C-w>w` to cycle to the next pane.
 
 **Lost?** Look at the badge: it names the area that has the keyboard. Press

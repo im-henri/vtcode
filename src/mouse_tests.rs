@@ -138,7 +138,7 @@ fn new_terminal_menu_click_takes_priority_over_settings_search() {
             terminal
                 .draw(|frame| crate::ui::draw(frame, &mut app))
                 .unwrap();
-            let label = "New Terminal in Editor Tab";
+            let label = "New Terminal in Sidebar";
             let (column, row) = label_at(terminal.backend().buffer(), label, 1..10);
             let search = app.text_input_area(TextInputId::SettingsSearch).unwrap();
             let action = (column.max(search.x), row);
@@ -154,12 +154,13 @@ fn new_terminal_menu_click_takes_priority_over_settings_search() {
             );
             assert!(!app.menu_active && !app.menu_open);
             assert_eq!(app.focused_terminal_index(), Some(app.active_terminal));
-            assert_eq!(app.tabs[app.active_tab].kind, TabKind::Terminal);
+            assert_eq!(app.tabs[app.active_tab].kind, TabKind::Settings);
+            assert!(app.docked_terminal_has_focus());
             assert_eq!(app.settings_editor_search_cursor, 1);
             assert_eq!(app.settings_editor_search_selection_anchor, Some(4));
             assert!(app.text_input_drag.is_none());
 
-            // Verify the resulting editor terminal and keyboard routing without launching
+            // Verify the resulting docked terminal and keyboard routing without launching
             // the user's shell or executing any command on the host.
             let mut pty = crate::terminal::TerminalEmulator::test_with_output(40, 20, "");
             let input = pty.test_capture_input();
@@ -167,7 +168,7 @@ fn new_terminal_menu_click_takes_priority_over_settings_search() {
             terminal
                 .draw(|frame| crate::ui::draw(frame, &mut app))
                 .unwrap();
-            assert!(app.terminal_is_in_editor(app.active_terminal));
+            assert!(app.docked_terminal_has_focus());
             crate::input_keyboard::handle_keyboard_event(
                 &mut app,
                 event::KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),

@@ -763,9 +763,9 @@ impl App {
                 id: Cow::Borrowed("new_terminal"),
             },
             PaletteCommand {
-                name: "Terminal: New Terminal in Editor Tab".into(),
+                name: "Terminal: New Terminal in Sidebar".into(),
                 shortcut: String::new(),
-                id: Cow::Borrowed("new_terminal_in_editor_tab"),
+                id: Cow::Borrowed("new_terminal_in_sidebar"),
             },
             PaletteCommand {
                 name: "Terminal: Close Terminal".into(),
@@ -2080,11 +2080,7 @@ impl App {
             5 => vec![
                 // Terminal
                 ("New Terminal", "", "new_terminal"),
-                (
-                    "New Terminal in Editor Tab",
-                    "",
-                    "new_terminal_in_editor_tab",
-                ),
+                ("New Terminal in Sidebar", "", "new_terminal_in_sidebar"),
                 ("─", "", ""),
                 ("Rename Terminal…", "", "rename_terminal"),
                 ("Close Terminal", "", "close_terminal"),
