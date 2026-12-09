@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) type ExcludePatterns = std::collections::BTreeMap<String, serde_json::Value>;
 pub(crate) const DEFAULT_SEARCH_DEBOUNCE_MS: u64 = 300;
+pub(crate) const DEFAULT_COMPACT_TAB_NAME_WIDTH: u16 = 12;
 pub(crate) const MIN_MINIMAP_WIDTH: u16 = 5;
 pub(crate) const MAX_MINIMAP_WIDTH: u16 = 40;
 const MAX_SETTINGS_BYTES: u64 = 16 * 1024 * 1024;
@@ -201,6 +202,8 @@ pub struct Settings {
     pub show_tab_bar: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compact_tab_names: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compact_tab_name_width: Option<u16>,
     pub enable_preview_tabs: Option<bool>,
     #[serde(
         rename = "workbench.editor.mouseBackForwardToNavigate",
@@ -605,6 +608,7 @@ impl Settings {
             },
             show_tab_bar: other.show_tab_bar.or(self.show_tab_bar),
             compact_tab_names: other.compact_tab_names.or(self.compact_tab_names),
+            compact_tab_name_width: other.compact_tab_name_width.or(self.compact_tab_name_width),
             enable_preview_tabs: other.enable_preview_tabs.or(self.enable_preview_tabs),
             mouse_back_forward_to_navigate: other
                 .mouse_back_forward_to_navigate
@@ -821,6 +825,9 @@ impl Settings {
         }
         if let Some(ref mut v) = self.minimap_width {
             *v = (*v).clamp(MIN_MINIMAP_WIDTH, MAX_MINIMAP_WIDTH);
+        }
+        if let Some(ref mut v) = self.compact_tab_name_width {
+            *v = (*v).max(1);
         }
         if let Some(ref mut v) = self.sticky_scroll_max {
             *v = (*v).clamp(1, 5);

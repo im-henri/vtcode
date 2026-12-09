@@ -2261,10 +2261,18 @@ impl App {
     }
 
     pub(crate) fn set_compact_tab_names(&mut self, enabled: bool) {
-        if self.compact_tab_names == enabled {
+        self.set_compact_tab_labels(enabled, self.compact_tab_name_width);
+    }
+
+    pub(crate) fn set_compact_tab_labels(&mut self, enabled: bool, width: u16) {
+        let width = width.max(1);
+        let refresh =
+            self.compact_tab_names != enabled || (enabled && self.compact_tab_name_width != width);
+        self.compact_tab_names = enabled;
+        self.compact_tab_name_width = width;
+        if !refresh {
             return;
         }
-        self.compact_tab_names = enabled;
         self.clear_tab_tooltip();
         self.tab_animation_cache.get_mut().take();
         self.tab_strip_scroll = None;

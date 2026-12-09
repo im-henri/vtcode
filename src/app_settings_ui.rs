@@ -193,6 +193,7 @@ impl App {
             "animation_duration_ms" | "animation_fps" | "animation_intensity" => "number",
             "tab_size"
             | "minimap_width"
+            | "compact_tab_name_width"
             | "panel_height"
             | "auto_save_delay"
             | "lsp_diagnostic_delay_ms"
@@ -343,6 +344,7 @@ impl App {
             "status_bar" => "showStatusBar",
             "tab_bar" => "showTabBar",
             "compact_tab_names" => "compactTabNames",
+            "compact_tab_name_width" => "compactTabNameWidth",
             "preview_tabs" => "enablePreviewTabs",
             "mouse_back_forward" => "workbench.editor.mouseBackForwardToNavigate",
             "menu_bar" => "showMenuBar",
@@ -781,7 +783,10 @@ impl App {
             "status_bar" => "Show or hide the status bar at the bottom.",
             "tab_bar" => "Show or hide the tab bar at the top of the editor.",
             "compact_tab_names" => {
-                "Shorten tab labels and keep similar names distinct. Hover over a tab to see its full name. Off by default."
+                "Show the start of filenames and use distinguishing text when names are similar. Hover over a tab to see its full name. Off by default."
+            }
+            "compact_tab_name_width" => {
+                "Maximum width of a compact tab title in terminal columns, including any ellipsis."
             }
             "preview_tabs" => {
                 "Browse files in Explorer and workspace search using a reusable italic preview tab. Click an Explorer file again, double-click its tab, or edit it to keep it open."
@@ -1295,6 +1300,11 @@ impl App {
                 "Compact Tab Names".into(),
                 on_off(self.compact_tab_names),
                 "compact_tab_names".into(),
+            ),
+            (
+                "Compact Tab Name Width".into(),
+                self.compact_tab_name_width.to_string(),
+                "compact_tab_name_width".into(),
             ),
             (
                 "Preview Tabs".into(),

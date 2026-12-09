@@ -164,6 +164,47 @@ fn compact_tab_names_are_opt_in_and_respect_settings_scopes() {
 }
 
 #[test]
+fn compact_tab_name_width_persists_and_resets_to_the_inherited_value() {
+    let (_dir, mut app) = fixture();
+    let id = "compact_tab_name_width";
+    let default = crate::settings::DEFAULT_COMPACT_TAB_NAME_WIDTH;
+    assert_eq!(app.compact_tab_name_width, default);
+    assert_eq!(App::setting_field_kind(id), "number");
+    assert_eq!(App::settings_section_for_id(id), Some("Editor Management"));
+
+    app.settings_scope = SettingsScope::Global;
+    numeric(&mut app, id, "19");
+    assert_eq!(
+        saved(&app, SettingsScope::Global).compact_tab_name_width,
+        Some(19)
+    );
+    app.settings_scope = SettingsScope::Workspace;
+    numeric(&mut app, id, "6");
+    assert_eq!(app.compact_tab_name_width, 6);
+    assert!(app.settings_items().iter().any(|(label, value, key)| {
+        label == "Compact Tab Name Width" && value == "6" && key == id
+    }));
+
+    let mut restarted = App::test_new();
+    restarted.settings_global = saved(&app, SettingsScope::Global);
+    restarted.settings_workspace = saved(&app, SettingsScope::Workspace);
+    restarted.apply_effective_settings();
+    assert_eq!(restarted.compact_tab_name_width, 6);
+    assert!(app.reset_setting_in_selected_scope(id));
+    assert_eq!(app.compact_tab_name_width, 19);
+
+    app.settings_scope = SettingsScope::Global;
+    numeric(&mut app, id, "0");
+    assert_eq!(app.compact_tab_name_width, 1);
+    assert!(app.reset_setting_in_selected_scope(id));
+    assert_eq!(app.compact_tab_name_width, default);
+    restarted.settings_global = Settings::default();
+    restarted.settings_workspace = Settings::default();
+    restarted.apply_session_settings();
+    assert_eq!(restarted.compact_tab_name_width, default);
+}
+
+#[test]
 fn minimap_width_updates_the_effective_settings_layer_and_survives_reload() {
     for workspace_override in [false, true] {
         let (_dir, mut app) = fixture();

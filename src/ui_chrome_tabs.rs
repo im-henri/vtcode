@@ -280,7 +280,10 @@ impl TabLabels {
                     }
                 })
                 .collect();
-            Self::Compact(compact_tab_names::shorten(&titles))
+            Self::Compact(compact_tab_names::shorten(
+                &titles,
+                usize::from(app.compact_tab_name_width),
+            ))
         } else if whole_strip {
             Self::Normal(TabNameDuplicates::for_scroll(app, tabs, active))
         } else {

@@ -226,6 +226,7 @@ impl App {
             status_bar_items: self.status_bar_pins.clone(),
             show_tab_bar: Some(show_tab_bar),
             compact_tab_names: Some(self.compact_tab_names),
+            compact_tab_name_width: Some(self.compact_tab_name_width),
             enable_preview_tabs: Some(self.enable_preview_tabs),
             mouse_back_forward_to_navigate: Some(self.mouse_back_forward_to_navigate),
             show_menu_bar: Some(self.show_menu_bar),
@@ -640,8 +641,12 @@ impl App {
         if let Some(v) = s.show_tab_bar {
             self.show_tab_bar = v;
         }
-        if let Some(v) = s.compact_tab_names {
-            self.set_compact_tab_names(v);
+        if s.compact_tab_names.is_some() || s.compact_tab_name_width.is_some() {
+            self.set_compact_tab_labels(
+                s.compact_tab_names.unwrap_or(self.compact_tab_names),
+                s.compact_tab_name_width
+                    .unwrap_or(self.compact_tab_name_width),
+            );
         }
         if let Some(v) = s.enable_preview_tabs {
             self.set_preview_tabs_enabled(v);
@@ -1674,6 +1679,11 @@ impl App {
     pub(crate) fn apply_session_settings(&mut self) {
         let mut settings = self.settings_global.merge(&self.settings_workspace);
         settings.compact_tab_names = Some(settings.compact_tab_names.unwrap_or_default());
+        settings.compact_tab_name_width = Some(
+            settings
+                .compact_tab_name_width
+                .unwrap_or(crate::settings::DEFAULT_COMPACT_TAB_NAME_WIDTH),
+        );
         self.apply_settings(&settings);
         // Restoring a directory's layout is not a preference edit. Keep the
         // runtime baseline in sync so quitting cannot promote those saved

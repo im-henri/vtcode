@@ -691,6 +691,9 @@ impl App {
                 value.set_animation_effect_intensity(effect, raw.clamp(5, 100) as u8);
             }
             "tab_size" => value.tab_size = Some(raw.clamp(1, 8) as u8),
+            "compact_tab_name_width" => {
+                value.compact_tab_name_width = Some(raw.clamp(1, u64::from(u16::MAX)) as u16);
+            }
             "word_wrap_column" => {
                 value.word_wrap_column = Some(if raw == 0 {
                     0
