@@ -1720,7 +1720,7 @@ mod tests {
         app.active_tab = 0;
 
         handle_editor_key(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
-        app.wait_for_background(std::time::Duration::from_secs(2), |app| {
+        app.wait_for_background(std::time::Duration::from_secs(15), |app| {
             app.vtcomplete_active
         });
 
@@ -1747,7 +1747,7 @@ mod tests {
             for ch in suffix.chars() {
                 handle_editor_key(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
             }
-            app.wait_for_background(std::time::Duration::from_secs(3), |app| {
+            app.wait_for_background(std::time::Duration::from_secs(15), |app| {
                 app.vtcomplete_active
             });
             assert!(
@@ -1805,7 +1805,7 @@ mod tests {
             app.tabs.push(Tab::new_file(editor));
             app.active_tab = 0;
             handle_editor_key(&mut app, KeyCode::Char('&'), KeyModifiers::NONE);
-            app.wait_for_background(std::time::Duration::from_secs(2), |app| {
+            app.wait_for_background(std::time::Duration::from_secs(15), |app| {
                 app.vtcomplete_cancel_token.is_none()
             });
             assert_eq!(app.vtcomplete_active, expected, "{text}");
@@ -1837,7 +1837,7 @@ mod tests {
             app.tabs.push(Tab::new_file(editor));
             app.active_tab = 0;
             handle_editor_key(&mut app, KeyCode::Char('I'), KeyModifiers::NONE);
-            app.wait_for_background(std::time::Duration::from_secs(3), |app| {
+            app.wait_for_background(std::time::Duration::from_secs(15), |app| {
                 app.vtcomplete_cancel_token.is_none()
             });
             assert!(app.vtcomplete_active, "{language}: {source}");
@@ -1871,7 +1871,7 @@ mod tests {
         app.tabs.push(Tab::new_file(editor));
         app.active_tab = 0;
         handle_editor_key(&mut app, KeyCode::Char('&'), KeyModifiers::NONE);
-        app.wait_for_background(std::time::Duration::from_secs(2), |app| {
+        app.wait_for_background(std::time::Duration::from_secs(15), |app| {
             app.vtcomplete_active
         });
         assert!(

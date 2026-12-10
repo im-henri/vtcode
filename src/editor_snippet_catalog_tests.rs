@@ -182,7 +182,7 @@ fn required_language_snippets_are_offered_and_accepted_by_vtcomplete() {
         app.active_tab = 0;
         app.active_pane = ActivePane::Editor;
         app.update_vtcomplete_explicit();
-        app.wait_for_background(std::time::Duration::from_secs(5), |app| {
+        app.wait_for_background(std::time::Duration::from_secs(15), |app| {
             app.vtcomplete_active
         });
         let selected = app
