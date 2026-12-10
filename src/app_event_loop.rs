@@ -1900,7 +1900,9 @@ mod tests {
         use ratatui::{
             Terminal, TerminalOptions, Viewport, backend::CrosstermBackend, layout::Rect,
         };
-        let mut app = crate::app::App::test_new();
+        // Keep real worktree updates outside the idle-frame measurement.
+        let root = tempfile::tempdir().unwrap();
+        let mut app = crate::app::App::new(root.path().to_path_buf());
         app.tabs.push(crate::app::Tab::new_file(
             crate::editor::Editor::test_with_text(
                 &"let value = 1;
