@@ -880,6 +880,7 @@ fn extensionless_blame_diff_and_historical_file_inherit_selected_language() {
     let oid = commit_fixture_files(path.parent().unwrap(), &["script"], "update");
     let commit = crate::git_blame::Commit {
         hash: oid.to_string(),
+        parent_hash: None,
         path: "script".into(),
         author: String::new(),
         email: String::new(),

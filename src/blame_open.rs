@@ -29,6 +29,14 @@ struct BlamedLine {
 }
 
 impl BlamedLine {
+    fn location(&self, parent: bool) -> SnapshotLine {
+        SnapshotLine {
+            git_line: self.git_line,
+            subrow: git_subrow(&self.text, self.line),
+            parent,
+        }
+    }
+
     /// Git counts only LF line ends; add this line's offset within its Git row.
     fn line_in(&self, rope: &Rope) -> usize {
         (git_row_to_line(rope, self.git_line) + git_subrow(&self.text, self.line))
@@ -46,6 +54,7 @@ impl BlamedLine {
 enum Request {
     Comparison(BlamedLine),
     File(BlamedLine),
+    Parent(BlamedLine),
     Revision {
         revision: Arc<Revision>,
         line: usize,
@@ -65,6 +74,11 @@ impl Request {
             Self::Comparison(line) | Self::File(line) => {
                 (&line.commit.hash, &line.commit.path, line.working_file())
             }
+            Self::Parent(line) => (
+                line.commit.parent_hash.as_deref().expect("parent commit"),
+                &line.commit.path,
+                line.working_file(),
+            ),
             Self::Revision { revision, .. } => {
                 (&revision.hash, &revision.path, &revision.working_file)
             }
@@ -76,6 +90,14 @@ impl Request {
             Self::Comparison(line) | Self::File(line) => {
                 (&line.commit.hash, &line.commit.date, &line.commit.summary)
             }
+            Self::Parent(line) => {
+                let hash = &line.commit.hash;
+                return format!(
+                    "Parent of {} · {}",
+                    hash.get(..7).unwrap_or(hash),
+                    line.commit.summary
+                );
+            }
             Self::Revision { revision, .. } => (&revision.hash, &revision.date, &revision.summary),
         };
         format!("{} · {date} · {summary}", hash.get(..7).unwrap_or(hash))
@@ -86,7 +108,7 @@ impl Request {
     fn file(&self, app: &App) -> PathBuf {
         match self {
             Self::Revision { revision, .. } => revision.file_path(),
-            Self::Comparison(line) | Self::File(line) => {
+            Self::Comparison(line) | Self::File(line) | Self::Parent(line) => {
                 let path = &line.commit.path;
                 if let Some(remote) = &app.remote_workspace {
                     remote.view_root.join(path)
@@ -103,7 +125,10 @@ impl Request {
     fn shown_by(&self, app: &App, tab: &Tab) -> bool {
         let same = |(hash, path, working_file): (&str, &Path, &Path)| {
             let target = self.target();
-            hash == target.0 && path == target.1 && App::same_open_path(working_file, target.2)
+            // The parent can carry the same working file under its pre-rename path.
+            hash == target.0
+                && (path == target.1 || matches!(self, Self::Parent(_)))
+                && App::same_open_path(working_file, target.2)
         };
         if let Some(opening) = &tab.editor.blame.opening {
             return opening.request.comparison() == self.comparison()
@@ -222,6 +247,12 @@ pub(crate) fn open_line_file(app: &mut App, line: usize) {
     }
 }
 
+pub(crate) fn open_parent_file(app: &mut App, line: usize) {
+    if let Some(line) = blamed_line(app, line).filter(|line| line.commit.parent_hash.is_some()) {
+        open(app, Request::Parent(line));
+    }
+}
+
 pub(crate) fn open_revision(app: &mut App, revision: Arc<Revision>, map_source: bool) {
     if let Some(editor) = app.editor() {
         let request = Request::Revision {
@@ -300,8 +331,7 @@ fn reserve_tab(app: &mut App, request: &Request) -> Option<(u64, u64)> {
     None
 }
 
-/// Show the requested line in a tab that is already loaded, without reading
-/// Git again.
+/// Show the requested line in a tab that is already loaded.
 fn show_line(app: &mut App, request: &Request) {
     let Some(editor) = app.editor_mut() else {
         return;
@@ -315,7 +345,8 @@ fn show_line(app: &mut App, request: &Request) {
         } => {
             editor.set_cursor((*line).min(editor.rope.len_lines().saturating_sub(1)), 0);
         }
-        Request::Revision {
+        Request::Parent(BlamedLine { line, text, .. })
+        | Request::Revision {
             line,
             text: Some(text),
             ..
@@ -325,9 +356,37 @@ fn show_line(app: &mut App, request: &Request) {
                 (editor.cursor_line, editor.cursor_col),
             );
             let (text, target, line) = (text.clone(), editor.rope.clone(), *line);
+            // A working copy can have unrelated edits in the very same hunk.
+            // Only diff it directly when it is the blamed revision itself.
+            let lookup = match request {
+                Request::Parent(source)
+                    if !source
+                        .revision
+                        .as_ref()
+                        .is_some_and(|revision| revision.matches_commit_file(&source.commit)) =>
+                {
+                    editor
+                        .blame
+                        .revision
+                        .clone()
+                        .map(|revision| (source.clone(), revision))
+                }
+                _ => None,
+            };
+            let limit = app.large_file_threshold_mb.saturating_mul(1024 * 1024);
+            let remote = app.remote_workspace.clone();
             let sender = app.source_control_sender();
             app.background.spawn("blame-line", move || {
-                let line = map_line(&text, &target, line);
+                let mapped = lookup.and_then(|(source, revision)| {
+                    let location = source.location(true);
+                    match remote {
+                        Some(remote) => remote
+                            .blame_parent_line(&revision, &source.commit, location, limit)
+                            .ok(),
+                        None => parent_line(&revision, &source.commit, location, limit).ok(),
+                    }
+                });
+                let line = mapped.unwrap_or_else(|| map_line(&text, &target, line));
                 let _ = sender.send(BackgroundResult::BlameLine {
                     navigation_id,
                     cursor,
@@ -396,26 +455,33 @@ fn start(app: &mut App, navigation_id: u64, attempt: u64, request: Request) {
                     result,
                 }
             }
-            Request::File(source) => BackgroundResult::BlameSnapshot {
-                navigation_id,
-                attempt,
-                result: match remote {
+            Request::File(ref source) | Request::Parent(ref source) => {
+                let line = source.location(matches!(request, Request::Parent(_)));
+                let result = match remote {
                     Some(remote) => remote
                         .blame_line_snapshot(
                             &source.document,
                             &source.commit,
                             source.revision.as_deref(),
-                            source.git_line,
+                            line,
                             limit,
                         )
                         .map_err(|error| error.to_string()),
-                    None => commit_snapshot(&source, limit, sender.cancellation()),
+                    None => prepare_line_snapshot(
+                        &source.document,
+                        &source.commit,
+                        source.revision.as_deref(),
+                        line,
+                        limit,
+                        Some(sender.cancellation()),
+                    ),
+                };
+                BackgroundResult::BlameSnapshot {
+                    navigation_id,
+                    attempt,
+                    result,
                 }
-                .map(|mut snapshot| {
-                    snapshot.line = source.line_in(&snapshot.document.rope);
-                    snapshot
-                }),
-            },
+            }
             Request::Revision {
                 revision,
                 line,
@@ -444,28 +510,6 @@ fn start(app: &mut App, navigation_id: u64, attempt: u64, request: Request) {
         };
         let _ = sender.send(result);
     });
-}
-
-fn commit_snapshot(
-    source: &BlamedLine,
-    limit: u64,
-    cancel: &crate::background::CancellationToken,
-) -> Result<Snapshot, String> {
-    let repo = git2::Repository::discover(source.revision.as_ref().map_or_else(
-        || source.document.parent().unwrap_or(&source.document),
-        |revision| revision.workdir.as_path(),
-    ))
-    .map_err(|e| e.to_string())?;
-    let commit = repo
-        .find_commit(git2::Oid::from_str(&source.commit.hash).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    let revision = revision_for(
-        &repo,
-        &commit,
-        source.commit.path.clone(),
-        source.working_file().to_owned(),
-    )?;
-    prepare_snapshot_cancellable(revision, source.git_line, limit, Some(cancel))
 }
 
 fn waiting_tab(app: &mut App, navigation_id: u64, attempt: u64) -> Option<&mut Tab> {
@@ -763,6 +807,7 @@ impl App {
             revision: None,
             commit: Arc::new(Commit {
                 hash: history.hash.clone(),
+                parent_hash: None,
                 author: String::new(),
                 email: String::new(),
                 age: String::new(),

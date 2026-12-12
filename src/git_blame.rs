@@ -13,12 +13,13 @@ use std::{
 mod open;
 pub(crate) use open::{
     Opening, draw as draw_opening, finish_history, finish_line, finish_snapshot, interrupt,
-    open_line_file, open_previous, open_revision, retry, tab_title,
+    open_line_file, open_parent_file, open_previous, open_revision, retry, tab_title,
 };
 
 #[derive(Debug)]
 pub(crate) struct Commit {
     pub hash: String,
+    pub parent_hash: Option<String>,
     pub author: String,
     pub email: String,
     pub age: String,
@@ -278,6 +279,10 @@ pub(crate) fn prepare_cancellable(
                     .map_or_else(String::new, |text| clean(text, usize::MAX));
                 Arc::new(Commit {
                     hash: id.to_string(),
+                    parent_hash: info
+                        .as_ref()
+                        .and_then(|commit| commit.parent_ids().next())
+                        .map(|id| id.to_string()),
                     author: clean(signature.name().unwrap_or("Unknown"), 256),
                     email: clean(signature.email().unwrap_or(""), 256),
                     age: App::format_time_ago(now, timestamp),
@@ -444,6 +449,27 @@ pub(crate) fn revision_for(
     }))
 }
 
+/// Only a missing parent path needs a tree diff to look for a rename.
+fn renamed_from(
+    repo: &git2::Repository,
+    parent: &git2::Tree<'_>,
+    tree: &git2::Tree<'_>,
+    path: &std::path::Path,
+) -> Result<Option<PathBuf>, String> {
+    let mut changes = repo
+        .diff_tree_to_tree(Some(parent), Some(tree), None)
+        .map_err(|e| e.to_string())?;
+    changes
+        .find_similar(Some(git2::DiffFindOptions::new().renames(true)))
+        .map_err(|e| e.to_string())?;
+    Ok(changes
+        .deltas()
+        .find(|delta| {
+            delta.new_file().path() == Some(path) && delta.status() == git2::Delta::Renamed
+        })
+        .and_then(|delta| delta.old_file().path().map(std::path::Path::to_path_buf)))
+}
+
 /// Skip unrelated commits and merges that retain a parent's file version,
 /// without reading file contents. Renames and mode changes count as changes.
 fn previous_file_revision(
@@ -517,21 +543,7 @@ fn previous_file_revision(
         if let Some(parent_state) = parent_state {
             state = parent_state;
         } else {
-            // Only a missing parent path needs rename detection. Ordinary
-            // unrelated changes need just one tree-entry lookup per commit.
-            let mut changes = repo
-                .diff_tree_to_tree(Some(&parent_tree), Some(&tree), None)
-                .map_err(|e| e.to_string())?;
-            changes
-                .find_similar(Some(git2::DiffFindOptions::new().renames(true)))
-                .map_err(|e| e.to_string())?;
-            let old = changes
-                .deltas()
-                .find(|delta| {
-                    delta.new_file().path() == Some(&path) && delta.status() == git2::Delta::Renamed
-                })
-                .and_then(|delta| delta.old_file().path().map(std::path::Path::to_path_buf));
-            let Some(old) = old else {
+            let Some(old) = renamed_from(repo, &parent_tree, &tree, &path)? else {
                 return Ok(None);
             };
             let entry = parent_tree.get_path(&old).map_err(|e| e.to_string())?;
@@ -542,6 +554,101 @@ fn previous_file_revision(
         tree = parent_tree;
         earlier = true;
     }
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SnapshotLine {
+    pub git_line: usize,
+    pub subrow: usize,
+    pub parent: bool,
+}
+
+impl SnapshotLine {
+    fn in_file(&self, rope: &Rope) -> usize {
+        git_row_to_line(rope, self.git_line)
+            .saturating_add(self.subrow)
+            .min(rope.len_lines().saturating_sub(1))
+    }
+}
+
+/// When the parent tab is already open we only need the position. Reconstruct
+/// it from the two pinned blobs without running blame or transferring the file.
+pub(crate) fn parent_line(
+    target: &Revision,
+    info: &Commit,
+    line: SnapshotLine,
+    limit: u64,
+) -> Result<usize, String> {
+    let repo = git2::Repository::discover(&target.workdir).map_err(|e| e.to_string())?;
+    let read = |hash: &str, path: &std::path::Path| {
+        let commit = repo
+            .find_commit(git2::Oid::from_str(hash).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        let tree = commit.tree().map_err(|e| e.to_string())?;
+        tree_text(&repo, &tree, path, limit)?
+            .map(|text| Rope::from_str(&text))
+            .ok_or_else(|| "The file is absent from this revision.".to_string())
+    };
+    let original = read(&info.hash, &info.path)?;
+    let parent = read(&target.hash, &target.path)?;
+    Ok(map_line(&original, &parent, line.in_file(&original)))
+}
+
+/// Resolve the blamed commit first. Later commits and unsaved edits may have
+/// shifted the selected line, and the previous file change can predate its parent.
+pub(crate) fn prepare_line_snapshot(
+    file: &std::path::Path,
+    info: &Commit,
+    source: Option<&Revision>,
+    line: SnapshotLine,
+    limit: u64,
+    cancel: Option<&crate::background::CancellationToken>,
+) -> Result<Snapshot, String> {
+    let repo = git2::Repository::discover(source.map_or_else(
+        || file.parent().unwrap_or(file),
+        |revision| revision.workdir.as_path(),
+    ))
+    .map_err(|e| e.to_string())?;
+    let commit = repo
+        .find_commit(git2::Oid::from_str(&info.hash).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let working = source
+        .map_or(file, |revision| &revision.working_file)
+        .to_owned();
+    let (revision, committed) = if line.parent {
+        let parent = commit
+            .parent(0)
+            .map_err(|_| "The parent commit is unavailable. The repository may be shallow.")?;
+        let tree = commit.tree().map_err(|e| e.to_string())?;
+        let parent_tree = parent.tree().map_err(|e| e.to_string())?;
+        let path = match parent_tree.get_path(&info.path) {
+            Ok(_) => info.path.clone(),
+            Err(error) if error.code() == git2::ErrorCode::NotFound => {
+                renamed_from(&repo, &parent_tree, &tree, &info.path)?
+                    .ok_or("This file did not exist in the parent commit.")?
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        let text = tree_text(&repo, &tree, &info.path, limit)?
+            .ok_or("The file is absent from this commit.")?;
+        (
+            revision_for(&repo, &parent, path, working)?,
+            Some(Rope::from_str(&text)),
+        )
+    } else {
+        (
+            revision_for(&repo, &commit, info.path.clone(), working)?,
+            None,
+        )
+    };
+    let mut snapshot = prepare_snapshot_cancellable(revision, 0, limit, cancel)?;
+    let target = &snapshot.document.rope;
+    snapshot.line = if let Some(original) = committed {
+        map_line(&original, target, line.in_file(&original))
+    } else {
+        line.in_file(target)
+    };
+    Ok(snapshot)
 }
 
 pub(crate) fn prepare_snapshot(
@@ -735,12 +842,10 @@ fn map_line(source: &Rope, target: &Rope, line: usize) -> usize {
         .iter()
         .find(|op| op.old_range().contains(&line))
         .map_or(line, |op| {
-            op.new_range().start
-                + if op.tag() == similar::DiffTag::Equal {
-                    line - op.old_range().start
-                } else {
-                    0
-                }
+            // Keep the offset within a replaced block. A newly inserted line
+            // has no predecessor, so land at its insertion point.
+            let target = op.new_range();
+            target.start + (line - op.old_range().start).min(target.len().saturating_sub(1))
         });
     result.min(target.len_lines().saturating_sub(1))
 }

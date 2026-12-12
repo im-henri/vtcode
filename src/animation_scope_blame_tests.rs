@@ -10,6 +10,7 @@ fn install_inline_blame(app: &mut App) {
     let editor = &app.tabs[0].editor;
     let commit = Arc::new(crate::git_blame::Commit {
         hash: "123456789abcdef".into(),
+        parent_hash: None,
         author: "Henri".into(),
         email: "henri@example.test".into(),
         age: "7d ago".into(),

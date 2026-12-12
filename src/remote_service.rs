@@ -676,6 +676,13 @@ impl Service {
                 limit,
             } => blame::line_snapshot(&self.root, file, commit, source, line, limit)
                 .map(Reply::BlameSnapshot),
+            Command::BlameParentLine {
+                target,
+                commit,
+                line,
+                limit,
+            } => blame::parent_line(&self.root, target, commit, line, limit)
+                .map(Reply::BlameParentLine),
             Command::CommitDiff {
                 repo,
                 hash,
@@ -1668,6 +1675,7 @@ fn serve_service(
             | Command::BlameHistory { .. }
             | Command::BlameSnapshot { .. }
             | Command::BlameLineSnapshot { .. }
+            | Command::BlameParentLine { .. }
             | Command::HistoryStart { .. }
             | Command::HistoryNext { .. }
             | Command::HistoryClose { .. } => git.get()?,

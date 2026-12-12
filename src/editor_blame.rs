@@ -49,6 +49,7 @@ pub(crate) struct View {
     pub previous: Option<Rect>,
     pub open_commit: Option<Rect>,
     pub open_file: Option<Rect>,
+    pub open_parent: Option<Rect>,
     pub revision_previous: Option<Rect>,
     pub revision_commit: Option<Rect>,
     pub working_file: Option<Rect>,
@@ -76,6 +77,7 @@ impl View {
         self.copy = None;
         self.previous = None;
         self.open_file = None;
+        self.open_parent = None;
         self.panel = None;
         self.detail_content = None;
         self.detail_scrollbar = None;
@@ -596,6 +598,15 @@ fn tooltip(f: &mut Frame, app: &mut App) {
         })
     } else if editor
         .blame
+        .open_parent
+        .is_some_and(|area| area.contains(point))
+    {
+        Some(
+            "Open the file at this line's location before the commit. Merges use the first parent."
+                .into(),
+        )
+    } else if editor
+        .blame
         .diff_committed
         .is_some_and(|area| area.contains(point))
         || editor
@@ -631,7 +642,7 @@ fn tooltip(f: &mut Frame, app: &mut App) {
                     commit.author,
                     commit.hash.chars().take(7).collect::<String>()
                 )),
-                Line::raw("Click for details, Open Commit, Compare, Open File and Copy Hash."),
+                Line::raw("Click for details, Open Commit, Compare, Open File, Open Parent and Copy Hash."),
             ],
             &app.colors,
         )
@@ -709,7 +720,7 @@ fn detail_actions(app: &App, width: u16) -> Vec<DetailAction> {
     if width == 0 {
         return Vec::new();
     }
-    let current_file = app
+    let (current_file, has_parent) = app
         .editor()
         .and_then(|editor| {
             let document = git_blame::cached(app, editor)?;
@@ -717,12 +728,15 @@ fn detail_actions(app: &App, width: u16) -> Vec<DetailAction> {
             else {
                 return None;
             };
-            document
-                .revision
-                .as_ref()
-                .map(|revision| revision.matches_commit_file(commit))
+            Some((
+                document
+                    .revision
+                    .as_ref()
+                    .is_some_and(|revision| revision.matches_commit_file(commit)),
+                commit.parent_hash.is_some(),
+            ))
         })
-        .unwrap_or(false);
+        .unwrap_or_default();
     let mut areas = Vec::new();
     let (mut x, mut y) = (0, 0);
     for (label, enabled) in [
@@ -735,6 +749,14 @@ fn detail_actions(app: &App, width: u16) -> Vec<DetailAction> {
                 "Open File"
             },
             !current_file,
+        ),
+        (
+            if has_parent {
+                "Open Parent"
+            } else {
+                "No Parent"
+            },
+            has_parent,
         ),
         ("Copy Hash", true),
     ] {
@@ -855,6 +877,7 @@ fn details(
             0 => view.open_commit = hit,
             1 => view.previous = hit,
             2 => view.open_file = hit,
+            3 => view.open_parent = hit,
             _ => view.copy = hit,
         }
     }
@@ -1164,6 +1187,16 @@ pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
         {
             if let Some(line) = editor.blame.selected {
                 git_blame::open_line_file(app, line);
+            }
+            return true;
+        }
+        if editor
+            .blame
+            .open_parent
+            .is_some_and(|area| area.contains(point))
+        {
+            if let Some(line) = editor.blame.selected {
+                git_blame::open_parent_file(app, line);
             }
             return true;
         }

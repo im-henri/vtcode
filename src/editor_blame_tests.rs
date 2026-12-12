@@ -696,6 +696,23 @@ fn blame_previous_version_follows_a_rename_and_handles_an_initial_commit() {
             _ => None,
         })
         .unwrap();
+    let before = git_blame::prepare_line_snapshot(
+        &renamed,
+        info,
+        None,
+        git_blame::SnapshotLine {
+            git_line: 7,
+            subrow: 0,
+            parent: true,
+        },
+        1024 * 1024,
+        None,
+    )
+    .unwrap();
+    assert_eq!(before.revision.path, PathBuf::from("example.c"));
+    assert_eq!(before.revision.working_file, renamed);
+    assert_eq!(before.document.rope.to_string(), SOURCE);
+    assert_eq!(before.line, 7);
     let history = git_blame::prepare_history(renamed, info, 7, 1024 * 1024).unwrap();
     assert_eq!(&*history.diff.base_content, SOURCE);
     assert_eq!(history.contents.to_string(), after);
@@ -760,6 +777,111 @@ fn blame_comparison_loads_in_its_own_tab_without_taking_focus() {
     assert_eq!(app.compare_base_content.as_deref(), Some(""));
     assert!(app.should_render_diff_for_active_editor());
     assert!(app.pending_git_compare_path.is_none());
+}
+
+#[test]
+fn blame_open_parent_uses_the_blamed_commits_immediate_parent_and_original_line() {
+    let original = "start\nold first\nold second\nend\n";
+    let (root, path, _) = fixture(original);
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let parent = unrelated_commit(&repo, 1);
+    let changed = "start\nnew first\nnew second\nend\n";
+    let blamed = commit(&repo, changed, "Jamie Lee", "Replace two lines");
+    let current = format!("committed header\n{changed}");
+    commit(&repo, &current, "Jamie Lee", "Add header");
+    std::fs::write(&path, &current).unwrap();
+    let unsaved = current.replace("new first", "local addition\nnew first");
+    for remote_mode in [false, true] {
+        let mut app = loaded_app(&path, &unsaved);
+        if remote_mode {
+            let remote = crate::remote::workspace::Workspace::new(
+                crate::remote::tests::connection(root.path(), Arc::default(), Arc::default()),
+            );
+            let key = remote.target_key("example.c").unwrap();
+            let editor = app.editor_mut().unwrap();
+            editor.file_path = Some(key.clone());
+            let id = editor.navigation_id;
+            let document =
+                remote.prepare_blame(key, editor.rope.clone(), None, &app.source_control_cancel);
+            app.blame_documents.insert(id, Arc::new(document));
+            app.remote_workspace = Some(remote);
+        }
+        let editor = app.editor_mut().unwrap();
+        editor.modified = true;
+        editor.blame.enabled = true;
+        editor.blame.selected = Some(4);
+        editor.set_cursor(0, 0);
+        let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
+        render(&mut app, &mut terminal);
+        assert!(output(&terminal).contains("Open Parent"));
+        let open = app.editor().unwrap().blame.open_parent.unwrap();
+        pointer(&mut app, open, MouseEventKind::Down(MouseButton::Left));
+        assert_eq!(app.tabs.len(), 2);
+        assert!(app.editor().unwrap().bg_loading);
+        app.wait_for_background(Duration::from_secs(10), opened);
+        let editor = app.editor().unwrap();
+        assert!(editor.read_only && editor.blame.enabled);
+        assert_eq!(
+            editor.blame.revision.as_ref().unwrap().hash,
+            parent.to_string()
+        );
+        assert_eq!(editor.cursor_line, 2);
+        assert_eq!(
+            editor.rope.line(editor.cursor_line).to_string(),
+            "old second\n"
+        );
+        assert_eq!(app.tabs[0].editor.rope.to_string(), unsaved);
+        assert!(app.tabs[0].editor.modified);
+
+        // The extra local row touches this exact block. Reusing the tab
+        // should give the same result as mapping from the committed file.
+        app.active_tab = 0;
+        app.sync_diff_tab();
+        git_blame::open_parent_file(&mut app, 3);
+        app.wait_for_background(Duration::from_secs(10), |app| {
+            app.editor().unwrap().cursor_line == 1
+        });
+        assert_eq!(app.tabs.len(), 2);
+        app.editor_mut().unwrap().set_cursor(0, 0);
+
+        app.active_tab = 0;
+        app.sync_diff_tab();
+        git_blame::open_line_file(&mut app, 4);
+        app.wait_for_background(Duration::from_secs(10), opened);
+        assert_eq!(
+            app.editor().unwrap().blame.revision.as_ref().unwrap().hash,
+            blamed.to_string()
+        );
+        app.editor_mut().unwrap().blame.selected = Some(1);
+        render(&mut app, &mut terminal);
+        assert!(app.editor().unwrap().blame.open_file.is_none());
+        let open = app.editor().unwrap().blame.open_parent.unwrap();
+        pointer(&mut app, open, MouseEventKind::Down(MouseButton::Left));
+        app.wait_for_background(Duration::from_secs(10), |app| {
+            app.editor().unwrap().cursor_line == 1
+        });
+        assert_eq!(app.tabs.len(), 3);
+        assert_eq!(
+            app.editor().unwrap().blame.revision.as_ref().unwrap().hash,
+            parent.to_string()
+        );
+    }
+}
+
+#[test]
+fn blame_open_parent_explains_a_new_file_without_opening_the_committed_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = git2::Repository::init(root.path()).unwrap();
+    unrelated_commit(&repo, 1);
+    commit(&repo, SOURCE, "Alex Morgan", "Add example");
+    let mut app = loaded_app(&root.path().join("example.c"), SOURCE);
+    git_blame::open_parent_file(&mut app, 0);
+    app.wait_for_background(Duration::from_secs(10), |app| {
+        !app.editor().unwrap().bg_loading
+    });
+    let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
+    render(&mut app, &mut terminal);
+    assert!(output(&terminal).contains("This file did not exist in the parent commit."));
 }
 
 #[test]
@@ -1488,6 +1610,7 @@ fn blame_inspector_scroll_is_bounded_and_unicode_text_is_preserved() {
     if let git_blame::Line::Committed(commit) = &doc.lines[0] {
         doc.lines[0] = git_blame::Line::Committed(Arc::new(git_blame::Commit {
             hash: commit.hash.clone(),
+            parent_hash: commit.parent_hash.clone(),
             author: commit.author.clone(),
             age: commit.age.clone(),
             date: commit.date.clone(),
@@ -1618,11 +1741,16 @@ fn blame_inline_details_switch_commits_and_clear_actions_for_uncommitted_lines()
     pointer(&mut app, first, MouseEventKind::Down(MouseButton::Left));
     render(&mut app, &mut terminal);
     assert!(output(&terminal).contains(&original.to_string()));
+    assert!(output(&terminal).contains("No Parent"));
+    assert!(app.editor().unwrap().blame.open_parent.is_none());
+    git_blame::open_parent_file(&mut app, 1);
+    assert_eq!(app.tabs.len(), 1);
     let second = hit(&app, 8);
     pointer(&mut app, second, MouseEventKind::Down(MouseButton::Left));
     render(&mut app, &mut terminal);
     assert!(output(&terminal).contains(&newer.to_string()));
     assert!(output(&terminal).contains("Jamie Lee"));
+    assert!(app.editor().unwrap().blame.open_parent.is_some());
     assert_eq!(app.editor().unwrap().blame.detail_scroll, 0);
     let local = hit(&app, 0);
     pointer(&mut app, local, MouseEventKind::Down(MouseButton::Left));
@@ -1631,6 +1759,7 @@ fn blame_inline_details_switch_commits_and_clear_actions_for_uncommitted_lines()
     assert!(app.editor().unwrap().blame.panel.is_some());
     assert!(app.editor().unwrap().blame.previous.is_none());
     assert!(app.editor().unwrap().blame.open_file.is_none());
+    assert!(app.editor().unwrap().blame.open_parent.is_none());
     assert!(app.editor().unwrap().blame.open_commit.is_none());
     assert!(app.editor().unwrap().blame.copy.is_none());
     let close = app.editor().unwrap().blame.close.unwrap();

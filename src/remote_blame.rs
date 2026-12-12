@@ -65,6 +65,7 @@ fn relative_key(workspace: &workspace::Workspace, path: &RemotePath) -> io::Resu
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Commit {
     hash: String,
+    parent_hash: Option<String>,
     author: String,
     email: String,
     age: String,
@@ -78,6 +79,7 @@ impl Commit {
     fn resolve(self) -> io::Result<native::Commit> {
         Ok(native::Commit {
             hash: self.hash,
+            parent_hash: self.parent_hash,
             author: self.author,
             email: self.email,
             age: self.age,
@@ -186,6 +188,10 @@ pub(crate) fn snapshot(
         limit.min((MAX_PAYLOAD_BYTES / 4) as u64),
     )
     .map_err(io::Error::other)?;
+    encode_snapshot(root, snapshot)
+}
+
+fn encode_snapshot(root: &Path, snapshot: native::Snapshot) -> io::Result<Snapshot> {
     Ok(Snapshot {
         revision: Revision::from_native(root, &snapshot.revision)?,
         previous_revision: snapshot
@@ -207,27 +213,38 @@ pub(crate) fn line_snapshot(
     file: RemotePath,
     commit: Commit,
     source: Option<Revision>,
-    line: usize,
+    line: native::SnapshotLine,
     limit: u64,
 ) -> io::Result<Snapshot> {
     let path = file.resolve(root)?;
     let source = source.map(|source| source.resolve(root)).transpose()?;
-    let repo = git2::Repository::discover(source.as_ref().map_or_else(
-        || path.parent().unwrap_or(&path),
-        |revision| revision.workdir.as_path(),
-    ))
+    let snapshot = native::prepare_line_snapshot(
+        &path,
+        &commit.resolve()?,
+        source.as_deref(),
+        line,
+        limit.min((MAX_PAYLOAD_BYTES / 4) as u64),
+        None,
+    )
     .map_err(io::Error::other)?;
-    let commit = commit.resolve()?;
-    let info = repo
-        .find_commit(git2::Oid::from_str(&commit.hash).map_err(io::Error::other)?)
-        .map_err(io::Error::other)?;
-    let working_file = source
-        .as_ref()
-        .map_or(path.clone(), |revision| revision.working_file.clone());
-    let revision =
-        native::revision_for(&repo, &info, commit.path, working_file).map_err(io::Error::other)?;
-    snapshot(root, Revision::from_native(root, &revision)?, line, limit)
+    encode_snapshot(root, snapshot)
 }
+pub(crate) fn parent_line(
+    root: &Path,
+    target: Revision,
+    commit: Commit,
+    line: native::SnapshotLine,
+    limit: u64,
+) -> io::Result<usize> {
+    native::parent_line(
+        target.resolve(root)?.as_ref(),
+        &commit.resolve()?,
+        line,
+        limit.min((MAX_PAYLOAD_BYTES / 4) as u64),
+    )
+    .map_err(io::Error::other)
+}
+
 fn encode(root: &Path, document: native::Document) -> io::Result<Sources> {
     let mut commits = Vec::new();
     let mut indices = std::collections::HashMap::new();
@@ -241,6 +258,7 @@ fn encode(root: &Path, document: native::Document) -> io::Result<Sources> {
                 indices.insert(commit.hash.clone(), index);
                 commits.push(Commit {
                     hash: commit.hash.clone(),
+                    parent_hash: commit.parent_hash.clone(),
                     author: commit.author.clone(),
                     email: commit.email.clone(),
                     age: commit.age.clone(),
@@ -282,6 +300,7 @@ impl Sources {
             .map(|commit| {
                 Ok(Arc::new(native::Commit {
                     hash: commit.hash,
+                    parent_hash: commit.parent_hash,
                     author: commit.author,
                     email: commit.email,
                     age: commit.age,
@@ -346,6 +365,7 @@ impl workspace::Workspace {
     fn blame_commit(&self, commit: &native::Commit) -> io::Result<Commit> {
         Ok(Commit {
             hash: commit.hash.clone(),
+            parent_hash: commit.parent_hash.clone(),
             author: commit.author.clone(),
             email: commit.email.clone(),
             age: commit.age.clone(),
@@ -431,7 +451,7 @@ impl workspace::Workspace {
         path: &Path,
         commit: &native::Commit,
         source: Option<&native::Revision>,
-        line: usize,
+        line: native::SnapshotLine,
         limit: u64,
     ) -> io::Result<native::Snapshot> {
         let Reply::BlameSnapshot(snapshot) = self.client.call(Command::BlameLineSnapshot {
@@ -448,6 +468,25 @@ impl workspace::Workspace {
         };
         self.decode_snapshot(snapshot)
     }
+    pub(crate) fn blame_parent_line(
+        &self,
+        target: &native::Revision,
+        commit: &native::Commit,
+        line: native::SnapshotLine,
+        limit: u64,
+    ) -> io::Result<usize> {
+        let Reply::BlameParentLine(row) = self.client.call(Command::BlameParentLine {
+            target: self.blame_revision(target)?,
+            commit: self.blame_commit(commit)?,
+            line,
+            limit,
+        })?
+        else {
+            return Err(io::Error::other("Invalid parent line reply"));
+        };
+        Ok(row)
+    }
+
     pub(crate) fn prepare_blame(
         &self,
         path: PathBuf,

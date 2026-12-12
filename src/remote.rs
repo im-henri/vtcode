@@ -65,7 +65,7 @@ pub(crate) mod workspace;
 /// Client and server must speak the same protocol, but can be different
 /// VTCode versions. Raise this for every change to the wire format or to what
 /// a message means; the wire-type test catches only format changes made here.
-pub(crate) const VERSION: u32 = 34;
+pub(crate) const VERSION: u32 = 35;
 /// Per-message/queue memory budget, not a file size limit. Larger documents use
 /// remote_text's bounded pipeline instead of a document-sized JSON allocation.
 pub(crate) const MAX_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
@@ -553,7 +553,13 @@ pub(crate) enum Command {
         file: RemotePath,
         commit: blame::Commit,
         source: Option<blame::Revision>,
-        line: usize,
+        line: crate::git_blame::SnapshotLine,
+        limit: u64,
+    },
+    BlameParentLine {
+        target: blame::Revision,
+        commit: blame::Commit,
+        line: crate::git_blame::SnapshotLine,
         limit: u64,
     },
     Explorer(explorer::Query),
@@ -797,6 +803,7 @@ pub(crate) enum Reply {
     Blame(blame::Sources),
     BlameHistory(blame::History),
     BlameSnapshot(blame::Snapshot),
+    BlameParentLine(usize),
     Explorer(explorer::Tree),
     Files {
         version: u64,

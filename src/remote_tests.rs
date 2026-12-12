@@ -2278,7 +2278,17 @@ fn remote_blame_caches_committed_content_and_navigates_history_without_edit_traf
     assert_eq!(history.contents.to_string(), current);
     assert_eq!(history.diff.base_content.as_ref(), original);
     let snapshot = workspace
-        .blame_line_snapshot(&key, commit, None, 1, 1024 * 1024)
+        .blame_line_snapshot(
+            &key,
+            commit,
+            None,
+            crate::git_blame::SnapshotLine {
+                git_line: 1,
+                subrow: 0,
+                parent: false,
+            },
+            1024 * 1024,
+        )
         .unwrap();
     assert_eq!(snapshot.document.rope.to_string(), current);
     assert_eq!(snapshot.document.path, key);

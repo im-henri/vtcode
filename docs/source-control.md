@@ -8,6 +8,17 @@ Built-in Git support: staging, commits, branches, diffs, blame, history, rebases
 
 **Commit** and **Amend Commit** run the repository’s commit hooks on the workspace host, including over SSH. Hooks can stage files, edit the message, or reject the commit. If a hook rejects it, VTCode shows the hook’s error and keeps your draft open for another attempt. VTCode honors `core.hooksPath` and runs `post-commit` after success. An amend also passes the old and new commit IDs to `post-rewrite`.
 
+## Inspect a line before a commit
+
+In **Blame**, click a line’s annotation to see its commit details. **Open File**
+shows the file at that commit. **Open Parent** opens a read-only tab at the
+corresponding line in the commit’s immediate parent, following a rename when
+Git detects one. For a merge, it uses the first parent.
+
+If the commit added the line, the cursor lands near where it was inserted.
+An initial commit shows **No Parent**. If the file itself was added, the tab
+explains that the file didn’t exist yet.
+
 ## Review mode
 
 Click **Review** next to **Agent Chat**, or press `Ctrl+Shift+R`, to open a single review inspector. Click **Editor** to return to your tabs and splits.

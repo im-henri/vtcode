@@ -13,6 +13,7 @@ fn fixture(text: &str, message: &str) -> App {
     editor.word_wrap = false;
     let commit = Arc::new(git_blame::Commit {
         hash: "0123456789abcdef0123456789abcdef01234567".into(),
+        parent_hash: None,
         author: "Alex Morgan".into(),
         email: "alex@example.com".into(),
         age: "2d ago".into(),
