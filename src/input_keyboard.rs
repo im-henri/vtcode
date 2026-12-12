@@ -163,10 +163,17 @@ pub(crate) fn handle_keyboard_event_inner(app: &mut App, key: crossterm::event::
         return quit;
     }
 
-    // A focused numeric Settings field owns every key, including unmodified
-    // digits that users may have assigned as workbench shortcuts.
-    if app.settings_editor_has_focus() && app.settings_value_editing {
-        return input_dialogs::handle_settings_editor_key(app, key).unwrap_or(false);
+    // Let Settings fields consume text before configurable workbench shortcuts.
+    if app.settings_editor_has_focus()
+        && (app.settings_value_editing
+            || (app.shortcut_filter_focused()
+                && key.modifiers.difference(KeyModifiers::SHIFT).is_empty())
+            || (crate::ui_settings_shortcuts::page_active(app)
+                && key.modifiers == KeyModifiers::CONTROL
+                && matches!(key.code, KeyCode::Char('f' | 'F'))))
+        && let Some(quit) = input_dialogs::handle_settings_editor_key(app, key)
+    {
+        return quit;
     }
 
     // Resolve a pending chord before its second key can be consumed as a

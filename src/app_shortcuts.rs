@@ -383,6 +383,9 @@ impl App {
             }
         }
         self.settings_kb_editing = false;
+        if save && edit.settings && !self.shortcut_filter.query.is_empty() {
+            self.ensure_settings_selection_visible();
+        }
     }
 
     fn shortcut_editor_action(&mut self, mut edit: EditorState, action: EditAction) {

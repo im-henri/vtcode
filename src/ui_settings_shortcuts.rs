@@ -17,6 +17,15 @@ use unicode_width::UnicodeWidthStr;
 /// The Settings category that shows the shortcut table.
 pub(crate) const CATEGORY: usize = 5;
 
+#[derive(Default)]
+pub(crate) struct ShortcutFilter {
+    pub query: String,
+    pub cursor: usize,
+    pub anchor: Option<usize>,
+    pub focused: bool,
+    pub clear_area: Option<Rect>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Edit,
@@ -301,6 +310,19 @@ pub(crate) fn hit(app: &App, id: &str, value: &str, row: Rect, col: u16) -> Opti
 }
 
 impl App {
+    pub(crate) fn shortcut_filter_focused(&self) -> bool {
+        self.shortcut_filter.focused
+            && !self.settings_focus_categories
+            && !self.settings_focus_control
+            && page_active(self)
+    }
+
+    pub(crate) fn clear_shortcut_filter(&mut self) {
+        self.shortcut_filter = ShortcutFilter::default();
+        self.focus_text_input(crate::text_input::TextInputId::ShortcutFilter);
+        self.text_input_changed(crate::text_input::TextInputId::ShortcutFilter);
+    }
+
     pub(crate) fn run_shortcut_action(&mut self, index: usize, action: Action) {
         match action {
             Action::Edit => self.begin_shortcut_edit(index, true),

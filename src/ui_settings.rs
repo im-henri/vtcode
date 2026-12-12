@@ -310,6 +310,76 @@ pub(crate) fn draw_settings_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
+fn draw_search_field(f: &mut Frame, app: &mut App, area: Rect, id: TextInputId) -> Option<Rect> {
+    let bg = app.colors.bg_editor;
+    let shortcuts = id == TextInputId::ShortcutFilter;
+    let (text, cursor, anchor, placeholder) = if shortcuts {
+        let filter = &app.shortcut_filter;
+        (
+            &filter.query,
+            filter.cursor,
+            filter.anchor,
+            "Filter shortcuts by command or key (Ctrl+F)",
+        )
+    } else {
+        (
+            &app.settings_editor_search,
+            app.settings_editor_search_cursor,
+            app.settings_editor_search_selection_anchor,
+            "Search settings by name or description",
+        )
+    };
+    let clear_width = if !text.is_empty() && area.width >= 8 {
+        3
+    } else {
+        0
+    };
+    let field_area = Rect {
+        width: area.width - clear_width,
+        ..area
+    };
+    let focused = !app.settings_focus_categories
+        && !app.settings_focus_control
+        && !app.settings_value_editing
+        && !app.settings_dropdown_open
+        && app.shortcut_filter_focused() == shortcuts;
+    let style = settings_control_style(&app.colors, "text", bg, focused);
+    let field_bg = style.bg.unwrap_or(bg);
+    let field = InputField::new(text)
+        .viewport(app.text_input_viewport(id))
+        .theme_control(&app.colors, app.colors.ui.settings_control("text"), bg)
+        .prefix(" ", app.colors.ui.description_color(field_bg))
+        .placeholder_text(placeholder)
+        .bg(field_bg);
+    let field = if focused {
+        field
+            .cursor_marker("█")
+            .cursor_pos(cursor)
+            .selection_range(App::inline_selection_range(cursor, anchor))
+    } else {
+        field.cursor_marker("")
+    };
+    let hit_map = field.render(f, field_area);
+    underline_field(f, field_area, style);
+    app.register_text_input(id, hit_map);
+    if clear_width == 0 {
+        return None;
+    }
+    let clear = Rect::new(field_area.right(), area.y, clear_width, 1);
+    let hovered = clear.contains((app.mouse_col, app.mouse_row).into());
+    f.render_widget(
+        Paragraph::new(" × ").style(app.colors.ui.toolbar_style(
+            style.fg.unwrap_or(app.colors.ui.workbench_text_color(bg)),
+            field_bg,
+            hovered,
+            false,
+            false,
+        )),
+        clear,
+    );
+    Some(clear)
+}
+
 pub(crate) fn draw_settings_editor(f: &mut Frame, app: &mut App, area: Rect) {
     app.theme_management.delete_hits.clear();
     app.settings_dropdown_area = None;
@@ -322,6 +392,7 @@ pub(crate) fn draw_settings_editor(f: &mut Frame, app: &mut App, area: Rect) {
     app.settings_scope_areas = [None, None];
     app.settings_json_area = None;
     app.settings_clear_search_area = None;
+    app.shortcut_filter.clear_area = None;
     app.settings_category_area = None;
     app.settings_category_picker_area = None;
     app.settings_sidebar_area = None;
@@ -343,64 +414,12 @@ pub(crate) fn draw_settings_editor(f: &mut Frame, app: &mut App, area: Rect) {
     };
     let search_w = area.width.saturating_sub(horizontal_padding * 2);
     let search_x = area.x.saturating_add(horizontal_padding);
-    let searching = !app.settings_editor_search.is_empty();
-    let clear_width = if searching && search_w >= 8 { 3 } else { 0 };
-    let search_area = Rect::new(
-        search_x,
-        area.y.saturating_add(1),
-        search_w - clear_width,
-        1,
+    app.settings_clear_search_area = draw_search_field(
+        f,
+        app,
+        Rect::new(search_x, area.y.saturating_add(1), search_w, 1),
+        TextInputId::SettingsSearch,
     );
-    let search_style = settings_control_style(
-        &app.colors,
-        "text",
-        bg,
-        !app.settings_focus_categories
-            && !app.settings_focus_control
-            && !app.settings_value_editing
-            && !app.settings_dropdown_open,
-    );
-    let search_bg = search_style.bg.unwrap_or(bg);
-    let search_field = InputField::new(&app.settings_editor_search)
-        .viewport(app.text_input_viewport(TextInputId::SettingsSearch))
-        .theme_control(&app.colors, app.colors.ui.settings_control("text"), bg)
-        .prefix(" ", app.colors.ui.description_color(search_bg))
-        .placeholder_text("Search settings by name or description")
-        .bg(search_bg);
-    let search_field = if app.settings_focus_categories
-        || app.settings_focus_control
-        || app.settings_value_editing
-        || app.settings_dropdown_open
-    {
-        search_field.cursor_marker("")
-    } else {
-        search_field
-            .cursor_marker("█")
-            .cursor_pos(app.settings_editor_search_cursor)
-            .selection_range(App::inline_selection_range(
-                app.settings_editor_search_cursor,
-                app.settings_editor_search_selection_anchor,
-            ))
-    };
-    let hit_map = search_field.render(f, search_area);
-    underline_field(f, search_area, search_style);
-    app.register_text_input(TextInputId::SettingsSearch, hit_map);
-
-    if clear_width > 0 {
-        let clear_area = Rect::new(search_area.right(), search_area.y, clear_width, 1);
-        let hovered = clear_area.contains((app.mouse_col, app.mouse_row).into());
-        f.render_widget(
-            Paragraph::new(" × ").style(app.colors.ui.toolbar_style(
-                search_style.fg.unwrap_or(fg_text),
-                search_bg,
-                hovered,
-                false,
-                false,
-            )),
-            clear_area,
-        );
-        app.settings_clear_search_area = Some(clear_area);
-    }
 
     let scope_y = area.y.saturating_add(3);
     let global_label = " User ";
@@ -795,7 +814,7 @@ pub(crate) fn draw_settings_editor(f: &mut Frame, app: &mut App, area: Rect) {
                 2 => "Appearance and editor layout",
                 3 => "Code assistance, navigation, and search",
                 4 => "Saving, file types, and large files",
-                5 => "Double-click or press Enter to change a shortcut · Del removes it · search by key, e.g. ctrl+k",
+                5 => "Double-click or press Enter to change a shortcut · Delete to remove",
                 6 => "Configure your coding agents",
                 7 => "Motion and visual effects in the editor",
                 8 => "Language intelligence and diagnostics",
@@ -824,14 +843,17 @@ pub(crate) fn draw_settings_editor(f: &mut Frame, app: &mut App, area: Rect) {
             Rect::new(settings_area.x, settings_area.y + 2, settings_area.width, 1),
         );
     }
-    // The shortcut table's column header takes the spacer line under the rule.
-    let header_height = if spacious_header && !shortcut_table {
-        4
-    } else if spacious_header {
-        3
-    } else {
-        2
-    };
+    let header_height = if spacious_header { 4 } else { 2 };
+    if shortcut_table && settings_area.height >= header_height && heading_area.width > 0 {
+        let filter = Rect::new(
+            heading_x,
+            settings_area.y + header_height - 1,
+            heading_area.width.saturating_sub(1).max(1),
+            1,
+        );
+        app.shortcut_filter.clear_area =
+            draw_search_field(f, app, filter, TextInputId::ShortcutFilter);
+    }
     let introduction = match section {
         Some(VTCOMPLETE_SECTION) => {
             "Word suggestions use the active file as you type or press Ctrl+Space."
@@ -905,7 +927,9 @@ pub(crate) fn draw_settings_editor(f: &mut Frame, app: &mut App, area: Rect) {
     if filtered.is_empty() {
         app.settings_editor_scroll = 0;
         app.settings_reveal_selected = false;
-        let msg = if !searching_all_settings {
+        let msg = if shortcut_table {
+            "No matching shortcuts"
+        } else if !searching_all_settings {
             "No settings in this category"
         } else {
             "No settings found"

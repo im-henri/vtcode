@@ -948,6 +948,18 @@ impl App {
         self.settings_filtered_indices_with_items(category_idx, &self.settings_items())
     }
 
+    fn shortcut_matches(&self, id: &str, value: &str, query: &str) -> bool {
+        let Some(binding) = crate::ui_settings_shortcuts::binding_index(id)
+            .and_then(|index| self.keybindings.get(index))
+        else {
+            return false;
+        };
+        crate::app::contains_ignore_case(binding.label, query)
+            || crate::app::contains_ignore_case(value, query)
+            || crate::app::contains_ignore_case(binding.id, query)
+            || crate::app::contains_ignore_case(binding.when().text(), query)
+    }
+
     pub(crate) fn settings_filtered_indices_with_items(
         &self,
         category_idx: usize,
@@ -974,19 +986,7 @@ impl App {
                     let child = Self::settings_section_for_id(id).unwrap_or("");
                     let searchable_id = id.replace('_', " ");
                     crate::app::contains_ignore_case(label, query)
-                        || (id.starts_with("kb_")
-                            && (crate::app::contains_ignore_case(value, query)
-                                || id
-                                    .strip_prefix("kb_")
-                                    .and_then(|index| index.parse::<usize>().ok())
-                                    .and_then(|index| self.keybindings.get(index))
-                                    .is_some_and(|binding| {
-                                        crate::app::contains_ignore_case(binding.id, query)
-                                            || crate::app::contains_ignore_case(
-                                                binding.when().text(),
-                                                query,
-                                            )
-                                    })))
+                        || self.shortcut_matches(id, value, query)
                         || Self::setting_json_key(id)
                             .is_some_and(|key| crate::app::contains_ignore_case(key, query))
                         || crate::app::contains_ignore_case(Self::setting_description(id), query)
@@ -1012,6 +1012,20 @@ impl App {
         }
         if category_idx == SETTINGS_ALL_CATEGORY {
             return (0..items.len()).collect();
+        }
+        let filter = self.shortcut_filter.query.trim();
+        if category_idx == crate::ui_settings_shortcuts::CATEGORY && !filter.is_empty() {
+            return items
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, value, id))| {
+                    id.starts_with("kb_")
+                        && filter
+                            .split_whitespace()
+                            .all(|term| self.shortcut_matches(id, value, term))
+                })
+                .map(|(index, _)| index)
+                .collect();
         }
         let selected_section = self.settings_selected_section(category_idx);
         let is_common_category = category_idx == 0;
@@ -1075,6 +1089,7 @@ impl App {
         let filtered =
             self.settings_filtered_indices_with_items(self.settings_category_selected, &items);
         if filtered.is_empty() {
+            self.settings_selected = usize::MAX;
             self.settings_editor_scroll = 0;
             self.settings_reveal_selected = false;
             return;

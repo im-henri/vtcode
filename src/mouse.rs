@@ -1380,6 +1380,14 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                     return;
                 }
                 if app
+                    .shortcut_filter
+                    .clear_area
+                    .is_some_and(|area| area.contains((col, row).into()))
+                {
+                    app.clear_shortcut_filter();
+                    return;
+                }
+                if app
                     .settings_clear_search_area
                     .is_some_and(|area| area.contains((col, row).into()))
                 {
@@ -1387,9 +1395,7 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                     app.settings_editor_search_cursor = 0;
                     app.settings_editor_search_selection_anchor = None;
                     app.settings_editor_scroll = 0;
-                    app.settings_focus_categories = false;
-                    app.settings_focus_control = false;
-                    app.active_pane = ActivePane::Editor;
+                    app.focus_text_input(crate::text_input::TextInputId::SettingsSearch);
                     app.ensure_settings_selection_visible();
                     return;
                 }
@@ -1529,6 +1535,7 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                                 return;
                             }
                             app.settings_selected = orig_idx;
+                            app.shortcut_filter.focused = false;
                             app.settings_focus_control = true;
                             if relative_row == 0
                                 && !id.starts_with("kb_")

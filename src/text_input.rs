@@ -43,6 +43,7 @@ pub(crate) enum TextInputId {
     TerminalRename,
     TerminalFind(u64),
     SettingsSearch,
+    ShortcutFilter,
     SettingsValue,
     AgentSetting(usize),
     LspSetting(usize),
@@ -916,6 +917,11 @@ impl App {
                 &mut self.settings_editor_search_cursor,
                 &mut self.settings_editor_search_selection_anchor,
             ),
+            TextInputId::ShortcutFilter => (
+                &mut self.shortcut_filter.query,
+                &mut self.shortcut_filter.cursor,
+                &mut self.shortcut_filter.anchor,
+            ),
             TextInputId::SettingsValue => (
                 &mut self.settings_value_buffer,
                 &mut self.settings_value_cursor,
@@ -1036,7 +1042,8 @@ impl App {
                 self.active_pane = crate::app::ActivePane::Explorer;
                 self.explorer.find.focus = crate::explorer_find::Focus::Path;
             }
-            TextInputId::SettingsSearch => {
+            TextInputId::SettingsSearch | TextInputId::ShortcutFilter => {
+                self.shortcut_filter.focused = id == TextInputId::ShortcutFilter;
                 self.settings_focus_categories = false;
                 self.settings_focus_control = false;
                 self.active_pane = crate::app::ActivePane::Editor;
@@ -1195,7 +1202,11 @@ impl App {
             && !self.settings_kb_editing
             && !self.settings_dropdown_open
         {
-            return Some(TextInputId::SettingsSearch);
+            return Some(if self.shortcut_filter_focused() {
+                TextInputId::ShortcutFilter
+            } else {
+                TextInputId::SettingsSearch
+            });
         }
         if self.source_control_has_focus()
             && self.source_control_input_mode
@@ -1264,6 +1275,9 @@ impl App {
                 TextInputId::RenameSymbol => self.rename.symbol_active,
                 TextInputId::TerminalRename => self.terminal_rename.target.is_some(),
                 TextInputId::SettingsSearch => self.settings_editor_active,
+                TextInputId::ShortcutFilter => {
+                    self.settings_editor_active && crate::ui_settings_shortcuts::page_active(self)
+                }
                 TextInputId::SettingsValue => self.settings_value_editing,
                 TextInputId::AgentSetting(_) => {
                     self.agent_settings.active && self.agent_settings.draft.is_some()
@@ -1430,7 +1444,11 @@ impl App {
                 self.search_history.edited();
                 self.update_search();
             }
-            TextInputId::SettingsSearch => {
+            TextInputId::SettingsSearch | TextInputId::ShortcutFilter => {
+                if id == TextInputId::ShortcutFilter {
+                    self.settings_selected = usize::MAX;
+                    self.settings_shortcut_click = None;
+                }
                 self.settings_focus_control = false;
                 self.settings_editor_scroll = 0;
                 self.ensure_settings_selection_visible();
@@ -1607,6 +1625,7 @@ impl App {
                 !(self.show_explorer && self.sidebar_view == crate::app::SidebarView::Search)
             }
             TextInputId::SettingsSearch
+            | TextInputId::ShortcutFilter
             | TextInputId::OutputFind
             | TextInputId::ExplorerFind
             | TextInputId::ExplorerFindPath
@@ -1971,6 +1990,7 @@ mod tests {
         TextInputId::RenameSymbol,
         TextInputId::TerminalRename,
         TextInputId::SettingsSearch,
+        TextInputId::ShortcutFilter,
         TextInputId::SettingsValue,
         TextInputId::AgentSetting(0),
         TextInputId::LspSetting(0),
@@ -2088,6 +2108,10 @@ mod tests {
             TextInputId::TerminalRename => {
                 app.new_terminal_tab();
                 app.begin_terminal_rename(app.active_terminal);
+            }
+            TextInputId::ShortcutFilter => {
+                app.open_keyboard_shortcuts_settings();
+                app.focus_text_input(id);
             }
             TextInputId::SettingsSearch | TextInputId::SettingsValue => {
                 app.open_settings_tab();
@@ -2274,7 +2298,9 @@ mod tests {
                 TextInputId::TerminalRename => {
                     crate::ui_modal::draw(frame, app, crate::ui_modal::Kind::RenameTerminal)
                 }
-                TextInputId::SettingsSearch | TextInputId::SettingsValue => {
+                TextInputId::SettingsSearch
+                | TextInputId::ShortcutFilter
+                | TextInputId::SettingsValue => {
                     crate::ui_settings::draw_settings_editor(frame, app, area)
                 }
                 TextInputId::AgentSetting(_) => crate::ui_agent_settings::draw(frame, app),

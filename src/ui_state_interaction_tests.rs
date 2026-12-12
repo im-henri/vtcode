@@ -133,6 +133,106 @@ fn shortcut_table_uses_one_line_per_command_with_a_column_header() {
 }
 
 #[test]
+fn shortcut_filter_stays_above_the_table_and_edits_the_matching_command() {
+    use crate::text_input::TextInputId;
+    let mut app = fixture();
+    app.settings_editor_scroll = 60;
+    let terminal = draw(&mut app);
+    let (x, y) = find(&terminal, "Filter shortcuts");
+    assert!(y < find(&terminal, "Command").1);
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+    assert_eq!(
+        app.focused_text_input_id(),
+        Some(TextInputId::ShortcutFilter)
+    );
+    for ch in "sAvE all".chars() {
+        key(&mut app, KeyCode::Char(ch));
+    }
+    let terminal = draw(&mut app);
+    assert_eq!(app.settings_editor_scroll, 0);
+    assert_eq!(app.settings_editor_search, "");
+    assert_eq!(
+        app.text_input_area(TextInputId::ShortcutFilter).unwrap().y,
+        y
+    );
+    assert!(
+        screen(&terminal)
+            .iter()
+            .any(|row| row.contains("Save All") && row.contains("Ctrl+K"))
+    );
+    assert!(
+        !screen(&terminal)
+            .iter()
+            .any(|row| row.contains("Save As..."))
+    );
+    key(&mut app, KeyCode::Down);
+    assert_eq!(
+        app.keybindings[selected_binding(&app).unwrap()].id,
+        "save_all"
+    );
+    key(&mut app, KeyCode::Enter);
+    assert!(app.shortcut_editor.is_some());
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.shortcut_filter.query, "sAvE all");
+    let clear = app.shortcut_filter.clear_area.unwrap();
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        clear.x + 1,
+        clear.y,
+    );
+    assert!(app.shortcut_filter.query.is_empty());
+    assert!(
+        screen(&draw(&mut app))
+            .iter()
+            .any(|row| row.contains("Save As..."))
+    );
+}
+
+#[test]
+fn shortcut_filter_handles_key_combinations_ids_no_results_and_global_search() {
+    use crate::text_input::TextInputId;
+    let mut app = fixture();
+    draw(&mut app);
+    for query in ["ctrl+shift+s save", "save_as", "nonexistent-shortcut"] {
+        crate::input_keyboard::handle_keyboard_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
+        );
+        assert_eq!(
+            app.focused_text_input_id(),
+            Some(TextInputId::ShortcutFilter)
+        );
+        assert!(app.paste_into_focused_text_input(query));
+        if query != "nonexistent-shortcut" {
+            assert_eq!(
+                app.keybindings[selected_binding(&app).unwrap()].id,
+                "save_as"
+            );
+        }
+    }
+    let terminal = draw(&mut app);
+    find(&terminal, "No matching shortcuts");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.shortcut_editor.is_none());
+    key(&mut app, KeyCode::Esc);
+    assert!(app.shortcut_filter.query.is_empty());
+    assert!(app.settings_editor_has_focus());
+    let global = app.text_input_area(TextInputId::SettingsSearch).unwrap();
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        global.x + 1,
+        global.y,
+    );
+    assert!(app.paste_into_focused_text_input("Tab Size"));
+    let terminal = draw(&mut app);
+    find(&terminal, "Search Results");
+    assert!(app.text_input_area(TextInputId::ShortcutFilter).is_none());
+}
+
+#[test]
 fn single_click_selects_and_double_click_or_key_cap_edits() {
     let mut app = fixture();
     let terminal = draw(&mut app);

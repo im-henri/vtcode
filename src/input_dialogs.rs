@@ -661,7 +661,25 @@ pub(crate) fn handle_settings_editor_key(app: &mut App, key: KeyEvent) -> Option
         app.open_settings_category_dropdown();
         return Some(false);
     }
+    let shortcuts = crate::ui_settings_shortcuts::page_active(app);
+    let filtering = app.shortcut_filter_focused();
     match key.code {
+        KeyCode::Char('f' | 'F') if shortcuts && key.modifiers == KeyModifiers::CONTROL => {
+            app.focus_text_input(TextInputId::ShortcutFilter);
+            app.shortcut_filter.cursor = app.shortcut_filter.query.len();
+            app.shortcut_filter.anchor = (app.shortcut_filter.cursor > 0).then_some(0);
+        }
+        KeyCode::Esc if shortcuts && !app.shortcut_filter.query.is_empty() => {
+            app.clear_shortcut_filter();
+        }
+        KeyCode::Down | KeyCode::Enter | KeyCode::Esc if filtering => {
+            app.ensure_settings_selection_visible();
+            if app.settings_selected != usize::MAX {
+                app.settings_focus_control = true;
+                app.shortcut_filter.focused = false;
+            }
+        }
+        KeyCode::Up if filtering => {}
         KeyCode::Esc => {
             // Close the settings tab
             if let Some(idx) = app
@@ -676,22 +694,28 @@ pub(crate) fn handle_settings_editor_key(app: &mut App, key: KeyEvent) -> Option
         KeyCode::Tab | KeyCode::BackTab => {
             let current = if app.settings_focus_categories {
                 1
-            } else if app.settings_focus_control {
+            } else if filtering {
                 2
+            } else if app.settings_focus_control {
+                3
             } else {
                 0
             };
             let reverse =
                 key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT);
-            let mut next = (current + if reverse { 2 } else { 1 }) % 3;
-            if next == 1
-                && app.settings_category_area.is_none()
-                && app.settings_category_picker_area.is_none()
-            {
-                next = if reverse { 0 } else { 2 };
+            // Search, category tree (or picker), optional shortcut filter, list.
+            let categories =
+                app.settings_category_area.is_some() || app.settings_category_picker_area.is_some();
+            let mut next = current;
+            loop {
+                next = (next + if reverse { 3 } else { 1 }) % 4;
+                if (next != 1 || categories) && (next != 2 || shortcuts) {
+                    break;
+                }
             }
             app.settings_focus_categories = next == 1;
-            app.settings_focus_control = next == 2;
+            app.shortcut_filter.focused = next == 2;
+            app.settings_focus_control = next == 3;
             if app.settings_focus_categories {
                 app.reveal_settings_category();
             }
@@ -790,6 +814,7 @@ pub(crate) fn handle_settings_editor_key(app: &mut App, key: KeyEvent) -> Option
         {
             // On a focused shortcut row (not the search field), Delete removes it.
             app.unassign_keybinding_in_selected_scope(index);
+            app.ensure_settings_selection_visible();
         }
         KeyCode::Char(' ') if app.settings_focus_control => {
             let items = app.settings_items();
@@ -800,15 +825,19 @@ pub(crate) fn handle_settings_editor_key(app: &mut App, key: KeyEvent) -> Option
             }
         }
         _ => {
-            let result =
-                app.edit_text_input(TextInputId::SettingsSearch, key.code, key.modifiers, None);
+            let id = if shortcuts
+                && (filtering || app.settings_focus_control || app.settings_focus_categories)
+            {
+                TextInputId::ShortcutFilter
+            } else {
+                TextInputId::SettingsSearch
+            };
+            let result = app.edit_text_input(id, key.code, key.modifiers, None);
             if result.consumed {
-                app.settings_focus_categories = false;
-                app.settings_focus_control = false;
+                app.focus_text_input(id);
             }
             if result.changed {
-                app.settings_editor_scroll = 0;
-                app.ensure_settings_selection_visible();
+                app.text_input_changed(id);
             }
         }
     }

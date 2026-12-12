@@ -180,6 +180,7 @@ impl App {
         self.settings_editor_search.clear();
         self.settings_editor_search_cursor = 0;
         self.settings_editor_search_selection_anchor = None;
+        self.shortcut_filter = Default::default();
         self.settings_editor_scroll = 0;
         self.settings_selected = usize::MAX;
         self.ensure_settings_selection_visible();
