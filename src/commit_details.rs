@@ -61,14 +61,6 @@ pub(crate) enum FileVersion {
 
 impl FileVersion {
     pub const ALL: [Self; 3] = [Self::Current, Self::Commit, Self::Parent];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Current => "Current file",
-            Self::Commit => "Commit file",
-            Self::Parent => "Commit Parent file",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

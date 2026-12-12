@@ -562,7 +562,7 @@ fn commit_inspector_opens_the_current_file_and_reveals_its_renamed_path() {
     let button = card.file_button(FileVersion::Current);
     let diff_button = card.open;
     assert_eq!(button.y, card.header.y);
-    assert_eq!(button.width, 14);
+    assert_eq!(button.width, 9);
     assert!(
         app.commit_details
             .layout
@@ -575,7 +575,7 @@ fn commit_inspector_opens_the_current_file_and_reveals_its_renamed_path() {
     let label: String = (button.x..button.right())
         .map(|x| terminal.backend().buffer()[(x, button.y)].symbol())
         .collect();
-    assert_eq!(label, " Current file ");
+    assert_eq!(label, " Current ");
     let tooltip_visible = |terminal: &Terminal<TestBackend>| {
         terminal
             .backend()
@@ -719,12 +719,16 @@ fn commit_inspector_opens_both_sides_of_a_rename_at_the_selected_commit() {
         .draw(|frame| crate::ui::draw(frame, &mut app))
         .unwrap();
     let card = app.commit_details.review.visible[0];
-    for version in FileVersion::ALL {
+    for (version, expected) in [
+        (FileVersion::Current, " Current "),
+        (FileVersion::Commit, " Commit "),
+        (FileVersion::Parent, " Parent "),
+    ] {
         let button = card.file_button(version);
         let label: String = (button.x..button.right())
             .map(|x| terminal.backend().buffer()[(x, button.y)].symbol())
             .collect();
-        assert_eq!(label.trim(), version.label());
+        assert_eq!(label, expected);
     }
     let button = card.file_button(FileVersion::Commit);
     for kind in [

@@ -2381,7 +2381,7 @@ fn commit_inspector_copies_file_labels_and_toolbar_text_without_activating_them(
         (
             card.file_button(FileVersion::Current).x + 1,
             card.header.y,
-            "Current file",
+            "Current",
         ),
     ] {
         let end = x + label.width() as u16;

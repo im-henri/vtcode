@@ -12,7 +12,6 @@ const FILE_ACTION_WIDTH: u16 = 3;
 
 fn file_button_label(version: FileVersion, width: u16) -> &'static str {
     match (width, version) {
-        (90.., _) => version.label(),
         (55.., FileVersion::Current) => "Current",
         (55.., FileVersion::Commit) => "Commit",
         (55.., FileVersion::Parent) => "Parent",

@@ -10,9 +10,9 @@ Built-in Git support: staging, commits, branches, diffs, blame, history, rebases
 
 ## Open a file from Commit details
 
-Each changed file has three buttons beside the diff arrow. **Current file**
-opens the working copy, including unsaved edits. **Commit file** opens the
-selected commit’s version. **Commit Parent file** opens the version before
+Each changed file has three buttons beside the diff arrow. **Current**
+opens the working copy, including unsaved edits. **Commit** opens the
+selected commit’s version. **Parent** opens the version before
 that commit, using the old name after a rename and the first parent for a merge.
 
 Both historical versions open in read-only tabs. A deleted file has no commit
