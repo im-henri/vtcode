@@ -456,7 +456,8 @@ enum Download {
 
 /// A downloaded and checked release for the server.
 struct Ready {
-    folder: tempfile::TempDir,
+    // Keep the downloaded archive alive through the SSH upload on every OS.
+    _folder: tempfile::TempDir,
     archive: std::path::PathBuf,
     release: Release,
     package: Package,
@@ -479,7 +480,7 @@ impl Ready {
     #[cfg(windows)]
     fn write_payload(&self) -> Result<std::path::PathBuf, String> {
         use std::io::Write;
-        let path = self.folder.path().join("payload");
+        let path = self._folder.path().join("payload");
         let mut file = std::io::BufWriter::new(
             std::fs::File::create(&path).map_err(|error| error.to_string())?,
         );
@@ -531,7 +532,7 @@ fn download(
     })?;
     Ok(Download::Ready(Box::new(Ready {
         root: apply::archive_root(&release, &target),
-        folder,
+        _folder: folder,
         archive,
         release,
         package,

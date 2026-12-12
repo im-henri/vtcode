@@ -6,8 +6,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::app::{ActivePane, App, SidebarView, Tab, TabKind};
 use crate::editor::Editor;
 
-fn base() -> App {
-    let mut app = App::test_new();
+// Paired iterators compare Vim and plain workbenches. Move only pointers
+// through zip and chain so debug builds fit the default test thread stack.
+fn base() -> Box<App> {
+    let mut app = Box::new(App::test_new());
     app.tabs = vec![Tab::new_file(Editor::test_with_text("abc\n"))];
     app.active_tab = 0;
     app.active_pane = ActivePane::Editor;
@@ -32,7 +34,7 @@ fn draw(app: &mut App) {
     terminal.draw(|f| crate::ui::draw(f, app)).unwrap();
 }
 
-fn with_tab(kind: TabKind) -> App {
+fn with_tab(kind: TabKind) -> Box<App> {
     let mut app = base();
     let mut tab = Tab::new_file(Editor::new());
     tab.kind = kind;
@@ -42,7 +44,7 @@ fn with_tab(kind: TabKind) -> App {
     app
 }
 
-fn views() -> Vec<(&'static str, App)> {
+fn views() -> Vec<(&'static str, Box<App>)> {
     let mut out = vec![("editor", base())];
     for (name, kind) in [
         ("commit details", TabKind::CommitDetails),
@@ -301,7 +303,7 @@ fn ctrl_w_moves_out_of_views_without_a_buffer() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
-fn graph_app(from_tab: bool) -> App {
+fn graph_app(from_tab: bool) -> Box<App> {
     let mut app = base();
     app.source_control_enabled = true;
     app.git_log = (0..3)
@@ -381,7 +383,7 @@ fn commit_details_opened_from_the_graph_take_colon_and_the_palette() {
 
 /// More places the keyboard can be: terminals, the agent chat, Search,
 /// the Output panel and the commit message box.
-fn more_views() -> Vec<(&'static str, App)> {
+fn more_views() -> Vec<(&'static str, Box<App>)> {
     let mut out = Vec::new();
     {
         let mut app = base();
@@ -605,7 +607,7 @@ fn a_diff_tab_moves_with_vim_keys_like_the_arrows() {
 
 /// Views reached less often: other tab kinds, Settings and Commit Details
 /// with the keyboard off their default field, and a split.
-fn rare_views() -> Vec<(&'static str, App, bool)> {
+fn rare_views() -> Vec<(&'static str, Box<App>, bool)> {
     // (name, app, ':' should open the command line)
     let mut out = Vec::new();
     for (name, kind) in [
@@ -691,7 +693,7 @@ fn colon_and_shortcuts_in_rare_views() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-fn chat_tab_app() -> App {
+fn chat_tab_app() -> Box<App> {
     use vtcode::acp::{Session, protocol as p};
     let mut app = base();
     app.chat.initialized = Some(p::InitializeResponse::new(vtcode::acp::ProtocolVersion::V1));
@@ -917,7 +919,7 @@ fn popups_take_keys_as_without_vim_mode() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-fn terminal_tab_app(vim: bool) -> (App, std::sync::Arc<std::sync::Mutex<Vec<u8>>>) {
+fn terminal_tab_app(vim: bool) -> (Box<App>, std::sync::Arc<std::sync::Mutex<Vec<u8>>>) {
     let mut app = base();
     let mut pty = crate::terminal::TerminalEmulator::test_with_output(40, 20, "");
     let input = pty.test_capture_input();
@@ -1138,7 +1140,7 @@ fn every_default_shortcut_matches_plain_mode_in_every_view() {
 }
 
 fn shortcut_parity(bindings: &[(&'static str, KeyModifiers, KeyCode)]) -> (usize, Vec<String>) {
-    type Views = fn() -> Vec<(&'static str, App)>;
+    type Views = fn() -> Vec<(&'static str, Box<App>)>;
     let sets: [Views; 3] = [views, more_views, || {
         rare_views().into_iter().map(|(n, a, _)| (n, a)).collect()
     }];
@@ -1184,7 +1186,7 @@ fn shortcut_parity(bindings: &[(&'static str, KeyModifiers, KeyCode)]) -> (usize
     (checked, failed)
 }
 
-fn hunk_peek_app(vim: bool) -> App {
+fn hunk_peek_app(vim: bool) -> Box<App> {
     let mut app = base();
     let saved: String = (0..120).map(|i| format!("old {i}\n")).collect();
     let current: String = (0..120).map(|i| format!("new {i}\n")).collect();
