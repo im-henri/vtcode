@@ -1844,6 +1844,7 @@ pub(crate) fn draw_inline_diff(f: &mut Frame, app: &mut App, area: Rect) {
     let scroll = app.diff_inline_scroll.row;
     let horizontal_scroll = app.diff_inline_scroll.column;
     let available = usize::from(text_width);
+    let cursor = app.diff_scope_cursor();
 
     let mut contrast = crate::ui_colors::TextContrastCache::new(&app.colors.ui);
     let added_word = DiffWordPaint::themed(&app.colors, true);
@@ -1918,40 +1919,27 @@ pub(crate) fn draw_inline_diff(f: &mut Frame, app: &mut App, area: Rect) {
         } else {
             aligned_row.right_move
         };
-        let (old_marker, new_marker, bg, word_paint, gutter_fg) = match (cached_row.kind, move_id) {
-            (_, Some(id)) => {
-                let label = move_label(original, id);
-                let (old, new) = if original {
-                    (Cow::Borrowed(""), Cow::Owned(label))
-                } else {
-                    (Cow::Owned(label), Cow::Borrowed(""))
-                };
-                let bg = moved_background(&app.colors, app.colors.bg_editor, id);
-                (old, new, bg, None, app.colors.fg_text)
-            }
-            ('-', None) => (
-                "".into(),
-                "-".into(),
-                app.colors.bg_diff_removed,
-                Some(removed_word),
-                app.colors.fg_diff_removed,
-            ),
-            ('+', None) => (
-                "+".into(),
-                "".into(),
-                app.colors.bg_diff_added,
-                Some(added_word),
-                app.colors.fg_diff_added,
-            ),
-            _ => (
-                "".into(),
-                "".into(),
-                app.colors.bg_editor,
+        let (bg, word_paint) = match (cached_row.kind, move_id) {
+            (_, Some(id)) => (
+                moved_background(&app.colors, app.colors.bg_editor, id),
                 None,
-                app.colors.fg_text,
             ),
+            ('-', None) => (app.colors.bg_diff_removed, Some(removed_word)),
+            ('+', None) => (app.colors.bg_diff_added, Some(added_word)),
+            _ => (app.colors.bg_editor, None),
         };
-        let gutter_style = Style::default().fg(gutter_fg).bg(bg);
+        // A deletion can own the caret even when the target editor still
+        // points at the replacement line with the same number.
+        let active = match cursor {
+            Some((true, (line, _))) => old_ln == Some(line),
+            Some((false, (line, _))) => new_ln == Some(line),
+            None => false,
+        };
+        let number_style = Style::default().bg(bg).fg(if active {
+            app.colors.ui.fg_line_number_active
+        } else {
+            app.colors.ui.fg_line_number
+        });
         let fg = app
             .colors
             .ui
@@ -1962,33 +1950,41 @@ pub(crate) fn draw_inline_diff(f: &mut Frame, app: &mut App, area: Rect) {
         if display.continuation != 0 {
             row_spans.push(Span::styled(
                 crate::helpers::spaces(full_gutter_width),
-                gutter_style,
+                number_style,
             ));
-        } else if let Some(id) = move_id {
-            for (line, marker) in [(old_ln, old_marker), (new_ln, new_marker)] {
-                let (label, style) = match line {
-                    Some(line) => (format!("{:>number_width$} ", line + 1), gutter_style),
-                    None => {
+        } else if let (Some(old), Some(new)) = (old_ln, new_ln) {
+            row_spans.push(Span::styled(
+                format!("{:>number_width$} {:>number_width$} ", old + 1, new + 1),
+                number_style,
+            ));
+        } else {
+            for line in [old_ln, new_ln] {
+                let (label, style) = match (line, move_id) {
+                    (Some(line), _) => (format!("{:>number_width$} ", line + 1), number_style),
+                    (None, Some(id)) => {
+                        let marker = move_label(original, id);
                         let accent = move_color(&app.colors, id);
                         let badge_bg = crate::app_theme::lerp_color(bg, accent, 0.27);
-                        let style = gutter_style
+                        let style = Style::default()
                             .fg(accent)
                             .bg(badge_bg)
                             .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
                         (format!("{marker:>number_width$} "), style)
                     }
+                    (None, None) => {
+                        let color = if original {
+                            app.colors.fg_diff_removed
+                        } else {
+                            app.colors.fg_diff_added
+                        };
+                        (
+                            format!("{:>number_width$} ", cached_row.kind),
+                            Style::default().fg(color).bg(bg),
+                        )
+                    }
                 };
                 row_spans.push(Span::styled(label, style));
             }
-        } else {
-            let mut line_head = String::with_capacity(full_gutter_width);
-            for (line, marker) in [(old_ln, old_marker), (new_ln, new_marker)] {
-                let _ = match line {
-                    Some(line) => write!(line_head, "{:>number_width$} ", line + 1),
-                    None => write!(line_head, "{marker:>number_width$} "),
-                };
-            }
-            row_spans.push(Span::styled(line_head, gutter_style));
         }
         let window = || {
             display.window(
@@ -2420,6 +2416,17 @@ mod tests {
             for (number, original, modified) in [("1", 1, 10), ("2", 6, 9)] {
                 for (arrow, from_original) in [("→", true), ("←", false)] {
                     let (x, y) = badge_at(terminal.backend().buffer(), arrow, number).unwrap();
+                    if mode == DiffMode::Inline {
+                        let new_x = app.code_area.unwrap().x - 2;
+                        let number_x = if from_original {
+                            new_x - app.gutter_width / 2
+                        } else {
+                            new_x
+                        };
+                        let buffer = terminal.backend().buffer();
+                        assert_eq!(buffer[(number_x, y)].fg, app.colors.ui.fg_line_number);
+                        assert!(buffer[(x, y)].modifier.contains(Modifier::UNDERLINED));
+                    }
                     let (id, side) = app.diff_move_at(x, y).unwrap();
                     assert_eq!(id.to_string(), number);
                     assert_eq!(side, from_original);

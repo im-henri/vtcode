@@ -138,6 +138,50 @@ fn drag(app: &mut App, first: (u16, u16), last: (u16, u16)) {
 }
 
 #[test]
+fn inline_diff_line_numbers_follow_the_theme_and_the_focused_revision() {
+    let mut app = comparison(
+        "first\nold\nlast",
+        "first\nnew\nlast",
+        DiffMode::Inline,
+        false,
+    );
+    let mut theme = crate::app_theme_loader::builtin_theme("dark")
+        .unwrap()
+        .clone();
+    theme
+        .workbench_colors
+        .insert("editorLineNumber.foreground".into(), "#9080d0".into());
+    theme
+        .workbench_colors
+        .insert("editorLineNumber.activeForeground".into(), "#ffd080".into());
+    app.colors = theme.to_theme_colors();
+    let normal = Color::Rgb(0x90, 0x80, 0xd0);
+    let active = Color::Rgb(0xff, 0xd0, 0x80);
+
+    let buffer = render(&mut app, 80, 10);
+    let code = app.code_area.unwrap();
+    let new_x = code.x - 2;
+    let old_x = new_x - app.gutter_width / 2;
+    let removed = source_origin(&app, 1, true);
+    let added = source_origin(&app, 1, false);
+    for x in [old_x, new_x] {
+        assert_eq!(buffer[(x, code.y)].fg, active);
+        assert_eq!(buffer[(x, added.1 + 1)].fg, normal);
+    }
+    assert_eq!(buffer[(old_x, removed.1)].fg, normal);
+    assert_eq!(buffer[(new_x, added.1)].fg, normal);
+
+    for (at, old, new) in [(added, normal, active), (removed, active, normal)] {
+        drag(&mut app, at, at);
+        let buffer = render(&mut app, 80, 10);
+        assert_eq!(buffer[(old_x, removed.1)].fg, old);
+        assert_eq!(buffer[(new_x, added.1)].fg, new);
+        assert_eq!(buffer[(new_x, removed.1)].fg, app.colors.fg_diff_removed);
+        assert_eq!(buffer[(old_x, added.1)].fg, app.colors.fg_diff_added);
+    }
+}
+
+#[test]
 fn find_prefills_the_selected_diff_text_in_both_layouts() {
     let base = "first\nold café phrase suffix\nlast";
     let target = "first\nnew café phrase suffix\nlast";
