@@ -403,7 +403,7 @@ impl Action {
     }
 }
 
-pub(crate) fn action_at(app: &App, col: u16, row: u16) -> Option<Action> {
+pub(crate) fn action_at(app: &App, col: u16, row: u16) -> Option<(Rect, Action)> {
     if !app.in_change_review() {
         return None;
     }
@@ -411,11 +411,12 @@ pub(crate) fn action_at(app: &App, col: u16, row: u16) -> Option<Action> {
         .as_ref()?
         .actions
         .iter()
-        .find_map(|&(area, action)| area.contains((col, row).into()).then_some(action))
+        .find(|(area, _)| area.contains((col, row).into()))
+        .copied()
 }
 
 pub(crate) fn click_action_at(app: &mut App, col: u16, row: u16) -> bool {
-    let Some(action) = action_at(app, col, row) else {
+    let Some((_, action)) = action_at(app, col, row) else {
         return false;
     };
     app.clear_drag_states();

@@ -36,6 +36,38 @@ fn git_hunk_target(editor: &crate::editor::Editor, forward: bool) -> Option<usiz
 }
 
 impl App {
+    /// Both arrows describe the same current change. Keep the last reached
+    /// number in unchanged context and show the first one above the first hunk.
+    pub(crate) fn diff_hunk_position(&self) -> Option<(usize, usize)> {
+        let editor = self.editor()?;
+        let hunks = &self.diff_render_cache.hunks;
+        if self.should_render_diff_for_active_editor() && !hunks.is_empty() {
+            let reached = hunks.partition_point(|hunk| hunk.target_start <= editor.cursor_line);
+            return Some((reached.max(1), hunks.len()));
+        }
+
+        // Regular editor arrows navigate runs of the same Git marker.
+        // Use the sparse gutter data so unchanged lines cost nothing on hover.
+        let mut previous = None;
+        let mut reached = 0;
+        let mut total = 0;
+        let len = editor.line_count();
+        for &(line, _) in editor.git_change_lines() {
+            if line >= len {
+                break;
+            }
+            let marker = editor.git_marker_at(line);
+            if marker != ' ' && previous != Some((line, marker)) {
+                total += 1;
+                if line <= editor.cursor_line {
+                    reached = total;
+                }
+            }
+            previous = Some((line + 1, marker));
+        }
+        (total > 0).then_some((reached.max(1), total))
+    }
+
     /// Dispatch view / layout / display-toggle commands.
     pub(crate) fn execute_view_command(&mut self, id: &str) -> bool {
         match id {

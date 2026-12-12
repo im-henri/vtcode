@@ -2467,6 +2467,48 @@ fn mouse_at(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
 }
 
 #[test]
+fn commit_change_buttons_show_the_selected_files_current_hunk() {
+    let mut app = fixture();
+    app.commit_details.data.files.truncate(1);
+    set_diff(
+        &mut app,
+        "before\nsame\nremoved\nend\n",
+        "after\nsame\nend\n",
+    );
+    let mut terminal = Terminal::new(TestBackend::new(155, 40)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::draw(frame, &mut app))
+        .unwrap();
+    let view = current_layout(&app);
+    for (button, label) in [
+        (view.hunk_next, "Next Change · 1/2"),
+        (view.hunk_previous, "Previous Change · 2/2"),
+    ] {
+        let x = button.x + 1;
+        crate::mouse::handle_mouse(&mut app, mouse_at(MouseEventKind::Moved, x, button.y));
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains(label), "missing {label}");
+        crate::mouse::handle_mouse(
+            &mut app,
+            mouse_at(MouseEventKind::Down(MouseButton::Left), x, button.y),
+        );
+        crate::mouse::handle_mouse(
+            &mut app,
+            mouse_at(MouseEventKind::Up(MouseButton::Left), x, button.y),
+        );
+    }
+}
+
+#[test]
 fn commit_inspector_dividers_resize_both_layouts_without_losing_selection() {
     for width in [80, 150] {
         let mut app = fixture();

@@ -1165,6 +1165,8 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     } else {
         current_copy_feedback.filter(|_| focus.is_none() || focus == copy_button)
     };
+    let navigation =
+        focus.is_some_and(|i| matches!(actions[i].1, "Next Change" | "Previous Change"));
     let mut detail = if let Some(action) = quick_hovered {
         let label = if Some(action.button) == copy_button {
             "Copy Old Lines"
@@ -1197,7 +1199,14 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
                     peek.hunks.len()
                 )
             },
-            |i| format!("  {}", actions[i].1),
+            |i| {
+                let label = actions[i].1;
+                if navigation {
+                    format!("  {label} · {}/{}", peek.selected + 1, peek.hunks.len())
+                } else {
+                    format!("  {label}")
+                }
+            },
         )
     };
     if focus.is_none()
@@ -1223,6 +1232,11 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
             format!(" {}", feedback.message()),
             feedback.style(title_style, title_bg, &colors),
         )
+    } else if navigation && filename.width() + detail.width() + 1 > title_area.width as usize {
+        if detail.width() > title_area.width as usize {
+            detail = format!(" {}/{}", peek.selected + 1, peek.hunks.len());
+        }
+        Line::styled(detail, title_style.fg(title_dim))
     } else {
         Line::from(vec![
             Span::styled(
@@ -2200,6 +2214,17 @@ mod tests {
             ]
         );
         let next = button_rect(&app, peek.layout.unwrap().panel, 1, buttons(&app));
+        app.mouse_col = next.x + 1;
+        app.mouse_row = next.y;
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let title: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(title.contains("Next Change · 1/2"));
         click(&mut app, next.x + 1, next.y, 110, 32);
         assert_eq!(app.hunk_peek.as_ref().unwrap().selected, 1);
         assert_eq!(app.hunk_popup_line, 6);

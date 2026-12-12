@@ -233,9 +233,10 @@ fn leaving_navigation_for_editor_clears_hover_and_tooltip() {
 #[test]
 fn change_arrow_tooltips_follow_the_pointer_and_clear_over_the_editor() {
     let mut app = App::test_new();
-    let mut editor = crate::editor::Editor::test_with_text("first\nmodified\nlast\n");
+    let mut editor = crate::editor::Editor::test_with_text("a\nb\nc\nd\ne\nf\ng\n");
     editor.file_path = Some("changes.txt".into());
-    editor.set_git_line_status(vec![' ', 'M', ' ', ' ']);
+    editor.set_git_line_status(vec!['M', 'M', ' ', 'M', 'M', ' ', 'D']);
+    editor.set_cursor(4, 0);
     app.tabs = vec![Tab::new_file(editor)];
     let mut terminal = Terminal::new(TestBackend::new(120, 25)).unwrap();
     let draw = |terminal: &mut Terminal<TestBackend>, app: &mut App| {
@@ -251,13 +252,19 @@ fn change_arrow_tooltips_follow_the_pointer_and_clear_over_the_editor() {
         mouse(&mut app, MouseEventKind::Moved, area.x + 1, area.y);
         draw(&mut terminal, &mut app);
         let screen = text(terminal.backend().buffer());
-        assert!(screen.contains(label));
+        assert!(screen.contains(&format!("{label} · 2/3")));
         assert!(!screen.contains(other));
+    }
+    for (area, expected) in [(next, "3/3"), (next, "1/3"), (previous, "3/3")] {
+        mouse(&mut app, MouseEventKind::Moved, area.x + 1, area.y);
+        click(&mut app, area.x + 1, area.y);
+        draw(&mut terminal, &mut app);
+        assert!(text(terminal.backend().buffer()).contains(&format!("Change · {expected}")));
     }
     let code = app.code_area.unwrap();
     app.mouse_hover_changed = false;
     mouse(&mut app, MouseEventKind::Moved, code.x + 2, code.y + 2);
     assert!(app.mouse_hover_changed);
     draw(&mut terminal, &mut app);
-    assert!(!text(terminal.backend().buffer()).contains("Next Change"));
+    assert!(!text(terminal.backend().buffer()).contains("Change ·"));
 }

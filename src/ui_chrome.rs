@@ -588,6 +588,20 @@ pub(crate) fn navigation_button_at(app: &App, col: u16, row: u16) -> Option<(Rec
         .map(|(index, area)| (area, index == 1))
 }
 
+fn change_button_at(app: &App) -> Option<(Rect, bool)> {
+    use crate::ui_review_mode::Action;
+    let (col, row) = (app.mouse_col, app.mouse_row);
+    if let Some((area, action)) = crate::ui_review_mode::action_at(app, col, row) {
+        return match action {
+            Action::PreviousHunk => Some((area, false)),
+            Action::NextHunk => Some((area, true)),
+            _ => None,
+        };
+    }
+    crate::ui_chrome_tabs::diff_navigation_button_at(app, col, row)
+        .or_else(|| crate::ui_commit_details::hunk_button_at(app, (col, row).into()))
+}
+
 pub(crate) fn draw_navigation_tooltip(f: &mut Frame, app: &App) {
     if app.palette.active
         || app.menu_active
@@ -611,9 +625,8 @@ pub(crate) fn draw_navigation_tooltip(f: &mut Frame, app: &App) {
         .render(f, area.x, area.y);
         return;
     }
-    let (area, label, command) = if let Some((area, forward)) =
-        crate::ui_chrome_tabs::diff_navigation_button_at(app, app.mouse_col, app.mouse_row)
-    {
+    let change = change_button_at(app);
+    let (area, label, command) = if let Some((area, forward)) = change {
         if forward {
             (area, "Next Change", "next_diff_hunk")
         } else {
@@ -639,11 +652,15 @@ pub(crate) fn draw_navigation_tooltip(f: &mut Frame, app: &App) {
         }
     };
     let shortcut = app.shortcut_for_command(command);
-    let text = if shortcut.is_empty() {
-        label.to_string()
-    } else {
-        format!("{label} ({shortcut})")
-    };
+    let mut text = label.to_owned();
+    if change.is_some()
+        && let Some((current, total)) = app.diff_hunk_position()
+    {
+        text.push_str(&format!(" · {current}/{total}"));
+    }
+    if !shortcut.is_empty() {
+        text.push_str(&format!(" ({shortcut})"));
+    }
     crate::ui_widgets::Tooltip::hover(vec![Line::raw(text)], &app.colors)
         .prefer_below()
         .render(f, area.x, area.y);

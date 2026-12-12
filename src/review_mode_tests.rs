@@ -386,6 +386,34 @@ fn review_mode_expands_one_gap_from_either_end_or_all_at_once() {
     assert!(visible(&app, 0));
     press(&mut app, &mut terminal, 36, "+10 ↓");
     assert!(visible(&app, 93) && !visible(&app, 94));
+
+    // Expanded context must not change the count, even after the hunks meet.
+    for (action, label) in [
+        (Action::NextHunk, "Next Change · 1/2"),
+        (Action::PreviousHunk, "Previous Change · 2/2"),
+    ] {
+        let (button, _) = app
+            .review_mode
+            .as_ref()
+            .unwrap()
+            .actions
+            .iter()
+            .find(|(_, candidate)| *candidate == action)
+            .copied()
+            .unwrap();
+        app.mouse_col = button.x + 1;
+        app.mouse_row = button.y;
+        draw(&mut terminal, &mut app);
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains(label), "missing {label}");
+        click_action(&mut app, action);
+    }
 }
 
 fn mixed_review_changes(root: &Path) -> String {

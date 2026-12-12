@@ -1080,6 +1080,17 @@ pub(crate) fn captured_scrollbar_mouse(app: &mut App, mouse: MouseEvent) -> bool
     true
 }
 
+pub(crate) fn hunk_button_at(app: &App, point: Position) -> Option<(Rect, bool)> {
+    let view = app.commit_details.layout.as_ref()?;
+    if !app.commit_details.visible || !app.is_commit_details_tab() || obscured(app) {
+        return None;
+    }
+    [(view.hunk_previous, false), (view.hunk_next, true)]
+        .into_iter()
+        .find(|(area, _)| area.contains(point))
+        .filter(|_| enabled(app, 6))
+}
+
 pub(crate) fn draw_tooltip(f: &mut Frame, app: &App) {
     if !app.commit_details.visible || obscured(app) {
         return;
@@ -1102,6 +1113,9 @@ pub(crate) fn draw_tooltip(f: &mut Frame, app: &App) {
 
 pub(crate) fn hover_changed(app: &App, previous: Position) -> bool {
     let point = (app.mouse_col, app.mouse_row).into();
+    if hunk_button_at(app, point) != hunk_button_at(app, previous) {
+        return true;
+    }
     app.commit_details.visible
         && !obscured(app)
         && app.commit_details.review.visible.iter().any(|card| {
