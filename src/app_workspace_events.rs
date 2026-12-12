@@ -29,6 +29,24 @@ impl App {
             self.custom_sidebar.invalidate();
             self.lsp_document_links_last_version = u64::MAX;
             self.lsp_document_links.clear();
+            // A port declaration or project membership can change while the
+            // active document and its visible range remain identical.
+            if self
+                .lsp_manager
+                .inlay_hint_request
+                .as_ref()
+                .is_some_and(|request| {
+                    self.lsp_manager
+                        .clients
+                        .get(request.client_idx)
+                        .is_some_and(|client| {
+                            self.lsp_manager.wasm_servers.contains_key(&client.language)
+                        })
+                })
+            {
+                self.lsp_manager.cancel_inlay_hint_request();
+                self.lsp_inlay_hints.clear();
+            }
             has_visual_changes = true;
         }
         if rescan

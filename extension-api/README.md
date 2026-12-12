@@ -103,6 +103,18 @@ impl LanguageServer for Notes {
   100,000 entries, depth 32, 8,192 files, 32 MiB total and 8 MiB per file.
   A worker has a 256 MiB memory limit and metered calls. Responses are limited
   to 2 MiB. Keep large results bounded.
+- A provider with `workspaceFiles` and sidebar views can opt into a native
+  source selector by adding `"sourceScope": { "fileListPatterns": ["*.f"] }`
+  to `languageServer`. The current source folder and its descendants form
+  the initial scope. The header shows the selected folder or list and file
+  count. Users can widen the folder, explicitly select a nearby list, or
+  refresh. The host never selects a list by finding its filename.
+  Up to eight `*.suffix` patterns are supported. Lists are UTF-8 files of at
+  most 1 MiB with one source path per line. All normal workspace access and
+  source size limits apply. List files are not sent to the language worker
+  as source documents. On scope changes the guest receives `didClose` for
+  departing sources and updates for incoming ones, including unsaved edits.
+  Omitting `sourceScope` preserves workspace-wide indexing.
 - VTCode coalesces shared Rope snapshots between requests, computes changes
   off the UI thread, and skips cancelled queries before entering Wasm.
   Reuse parsed data across requests. Avoid rebuilding a workspace on an edit.

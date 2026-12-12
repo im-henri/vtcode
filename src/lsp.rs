@@ -180,6 +180,7 @@ struct JsonRpcNotification {
 enum LspOutbound {
     /// Local extension worker only. None requests a bounded rescan after overflow.
     WorkspaceFiles(Option<Vec<PathBuf>>),
+    WorkspaceScope(PathBuf, wasm::Choice),
     Json(String),
     SyncKind(TextDocumentSyncKind),
     DidOpen {
@@ -1127,6 +1128,7 @@ pub(crate) struct LspManager {
     pub configs: Vec<LspServerConfig>,
     pub(crate) wasm_servers: HashMap<String, wasm::Provider>,
     pub(crate) sidebar_replies: HashMap<String, (i64, Vec<crate::extension_sidebar::Row>)>,
+    pub(crate) wasm_scopes: HashMap<String, Arc<wasm::ScopeInfo>>,
     pub(crate) file_associations: Arc<crate::file_associations::Associations>,
     pub(crate) startup_errors: HashMap<String, String>,
     /// Workspace root
@@ -1353,6 +1355,7 @@ impl LspManager {
             configs: Vec::new(),
             wasm_servers: HashMap::new(),
             sidebar_replies: HashMap::new(),
+            wasm_scopes: HashMap::new(),
             file_associations: Arc::default(),
             startup_errors: HashMap::new(),
             workspace_root,
@@ -1527,6 +1530,7 @@ impl LspManager {
                     &config,
                     provider,
                     &self.workspace_root,
+                    path,
                     self.wake.clone(),
                 ),
                 (Some(_), Some(_)) => return None,

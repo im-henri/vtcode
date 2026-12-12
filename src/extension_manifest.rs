@@ -76,6 +76,16 @@ pub(crate) struct LanguageServer {
     pub file_patterns: Vec<String>,
     #[serde(default)]
     pub workspace_files: bool,
+    /// Opt in to the sidebar's folder and source list selector.
+    #[serde(default)]
+    pub source_scope: Option<SourceScope>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SourceScope {
+    #[serde(default)]
+    pub file_list_patterns: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]

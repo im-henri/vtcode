@@ -64,6 +64,7 @@ pub(crate) enum LspEvent {
     /// Server exited or error
     ServerError(()),
     WasmError(String),
+    WasmScope(std::sync::Arc<crate::lsp::wasm::ScopeInfo>),
     HoverRows {
         id: i64,
         rows: Vec<crate::extension_sidebar::Row>,
@@ -370,6 +371,10 @@ impl LspManager {
                 }
                 LspEvent::Sidebar { method, id, rows } => {
                     self.sidebar_replies.insert(method, (id, rows));
+                }
+                LspEvent::WasmScope(info) => {
+                    self.wasm_scopes
+                        .insert(self.clients[client_idx].language.clone(), info);
                 }
                 LspEvent::WasmError(message) => {
                     self.startup_errors

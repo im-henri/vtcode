@@ -160,6 +160,22 @@ fn validate_manifest_source(
         }
     }
     if let Some(server) = &manifest.language_server {
+        if let Some(scope) = &server.source_scope
+            && (!server.workspace_files
+                || scope.file_list_patterns.len() > 8
+                || scope.file_list_patterns.iter().any(|pattern| {
+                    !pattern.strip_prefix("*.").is_some_and(|s| {
+                        !s.is_empty()
+                            && s.len() <= 16
+                            && s.bytes().all(|c| c.is_ascii_alphanumeric())
+                    })
+                }))
+        {
+            return Err(
+                "Source selection requires workspaceFiles and at most eight *.suffix list patterns"
+                    .into(),
+            );
+        }
         if manifest.lsp.is_some()
             || server.language.trim().is_empty()
             || server.file_patterns.is_empty()

@@ -61,6 +61,7 @@ impl Sender {
                     }
                     LspOutbound::Json(_)
                     | LspOutbound::WorkspaceFiles(_)
+                    | LspOutbound::WorkspaceScope(..)
                     | LspOutbound::DidClose { .. }
                     | LspOutbound::SyncKind(_) => break,
                     _ => {}

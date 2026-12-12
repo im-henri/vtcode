@@ -33,6 +33,8 @@ enum Action {
     FoldAll(bool),
     #[serde(skip)]
     Pin,
+    #[serde(skip)]
+    Sources(crate::lsp::wasm::Choice),
 }
 
 impl RowAction {
@@ -178,10 +180,68 @@ pub(crate) fn editor(app: &mut App, position: (usize, usize)) {
     }
 }
 
+pub(super) fn sources(app: &mut App, x: u16, y: u16) {
+    use crate::lsp::wasm::Choice;
+    let s = &app.custom_sidebar;
+    let (Some(info), Some(view)) = (&s.scope, s.views.get(s.current)) else {
+        return;
+    };
+    if s.pinned {
+        app.notify("Unpin the view to change sources");
+        return;
+    }
+    let mut menu = Menu {
+        document: document(app),
+        ..Default::default()
+    };
+    let mut items = Vec::new();
+    let root = &app.lsp_manager.workspace_root;
+    let mut options = info.options.clone();
+    if !options.contains(&info.active) {
+        options.insert(0, info.active.clone());
+    }
+    for choice in options {
+        let kind = match choice {
+            Choice::Folder(_) => "Folder",
+            Choice::List(_) => "List",
+        };
+        let path = choice.path();
+        let relative = path.strip_prefix(root).unwrap_or(path);
+        let label = if relative.as_os_str().is_empty() {
+            "Workspace".into()
+        } else {
+            relative.to_string_lossy().into_owned()
+        };
+        let selected = choice == info.active;
+        let mark = if selected { "✓" } else { " " };
+        let title = format!("{mark} {kind}  {}", symbol_label(&label, 56));
+        menu.push(
+            &mut items,
+            &view.owner,
+            &title,
+            if selected { "Refresh" } else { "" },
+            Action::Sources(choice),
+        );
+    }
+    app.custom_sidebar.menu = menu;
+    app.active_pane = ActivePane::Explorer;
+    app.context_menu_pos = (x, y);
+    app.context_menu_inner = None;
+    app.context_menu_scroll = 0;
+    app.context_menu_selected = 0;
+    app.context_menu_items = items;
+    app.context_menu_active = true;
+}
+
 pub(crate) fn sidebar(app: &mut App, x: u16, y: u16) {
     let Some(area) = app.explorer_area else {
         return;
     };
+    if app.custom_sidebar.scope.is_some() && y == area.y + app.custom_sidebar.first_row() as u16 - 2
+    {
+        sources(app, x, y);
+        return;
+    }
     let mut menu = Menu {
         document: document(app),
         ..Default::default()
@@ -483,6 +543,25 @@ pub(crate) fn execute(app: &mut App) {
             }
         }
         Action::Pin => app.custom_sidebar.toggle_pin(),
+        Action::Sources(choice) => {
+            let state = &app.custom_sidebar;
+            if let Some(view) = state.views.get(state.current).filter(|v| v.owner == owner)
+                && let Some(language) = &view.language
+                && let Some(info) = &state.scope
+                && (choice == info.active || info.options.contains(&choice))
+                && app
+                    .lsp_manager
+                    .select_wasm_scope(language, &info.file, choice)
+            {
+                app.custom_sidebar.invalidate();
+                app.lsp_inlay_hints.clear();
+                app.lsp_document_links.clear();
+                app.lsp_document_links_last_version = u64::MAX;
+                app.poll_custom_sidebar();
+            } else {
+                app.notify("Source selection changed. Open the menu again.");
+            }
+        }
         Action::Toggle(name) => app.custom_sidebar.toggle_section(name),
         Action::FoldAll(fold) => {
             let state = &mut app.custom_sidebar;

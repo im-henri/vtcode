@@ -94,6 +94,7 @@ struct View {
 #[derive(Default)]
 pub(crate) struct State {
     menu: menu::Menu,
+    scope: Option<std::sync::Arc<crate::lsp::wasm::ScopeInfo>>,
     trail: Trail,
     views: Vec<View>,
     groups: Vec<controls::Group>,
@@ -122,6 +123,7 @@ pub(crate) struct State {
 
 impl State {
     pub(crate) fn invalidate(&mut self) {
+        self.scope = None;
         self.pinned = false;
         self.filtering = false;
         self.before_filter = None;
@@ -433,6 +435,7 @@ impl App {
             return false;
         };
         let Some(language) = &view.language else {
+            state.scope = None;
             let Some(content) = self
                 .extension_manager
                 .records
@@ -514,9 +517,21 @@ impl App {
             return state.message("Indexing workspace…");
         };
         let doc = (editor.navigation_id, editor.content_version);
+        let scope = manager
+            .wasm_scopes
+            .get(language)
+            .filter(|info| info.file == path);
+        let scope_changed = match (&state.scope, scope) {
+            (Some(old), Some(new)) => !std::sync::Arc::ptr_eq(old, new),
+            (None, None) => false,
+            _ => true,
+        };
+        if scope_changed {
+            state.scope = scope.cloned();
+        }
         let cursor = (editor.cursor_line, editor.cursor_col);
         let changed = state.document != Some(doc);
-        let mut redraw = navigating;
+        let mut redraw = navigating || scope_changed;
         if changed || (view.inspect && state.cursor != Some(cursor)) {
             let Ok(uri) = lsp_types::Url::from_file_path(path) else {
                 return false;
@@ -620,6 +635,12 @@ pub(crate) fn key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
     // A stationary pointer must not override arrow-key or filter previews.
     s.keyboard_at = Some((app.mouse_col, app.mouse_row));
     match code {
+        KeyCode::Char('s' | 'S') if modifiers.contains(KeyModifiers::ALT) && s.scope.is_some() => {
+            if let Some(area) = app.explorer_area {
+                let y = area.y + s.first_row() as u16 - 2;
+                menu::sources(app, area.x + 1, y);
+            }
+        }
         KeyCode::Tab | KeyCode::BackTab => {
             s.next_view(code == KeyCode::BackTab || modifiers.contains(KeyModifiers::SHIFT))
         }
@@ -927,6 +948,7 @@ pub(crate) fn click(app: &mut App, col: u16, row: u16) {
         match Header::new(s, width).at(x, y) {
             Some(Control::Back) => s.navigate(Navigation::Back(1)),
             Some(Control::Pin) => s.toggle_pin(),
+            Some(Control::Sources) => menu::sources(app, col, row),
             Some(Control::View(i) | Control::Group(i)) => s.select_view(i),
             Some(Control::Filter) => s.filtering = true,
             Some(Control::Clear) => s.clear_filter(),
@@ -2218,6 +2240,40 @@ mod tests {
             .sync_document(&path, ed.content_version, ed.rope.clone());
         app.open_custom_views();
         wait(&mut app, |a| !a.custom_sidebar.outline.is_empty());
+        // This wrapper references a core in a separate sibling directory.
+        // The list beside it must be selected explicitly via the scope menu.
+        app.explorer_area = Some(Rect::new(0, 0, 48, 24));
+        let info = app.custom_sidebar.scope.as_ref().unwrap();
+        assert_eq!(
+            info.active,
+            crate::lsp::wasm::Choice::Folder(path.parent().unwrap().to_owned())
+        );
+        assert_eq!(info.count, 1);
+        let row = app.custom_sidebar.first_row() as u16 - 2;
+        click(&mut app, 4, row);
+        assert!(app.context_menu_active);
+        app.context_menu_selected = app
+            .context_menu_items
+            .iter()
+            .position(|item| item.label.contains("SYNTH_FILELIST.f"))
+            .unwrap();
+        app.context_menu_active = false;
+        menu::execute(&mut app);
+        wait(&mut app, |a| {
+            !a.custom_sidebar.outline.is_empty() && a.custom_sidebar.scope.is_some()
+        });
+        let info = app.custom_sidebar.scope.as_ref().unwrap();
+        assert!(matches!(info.active, crate::lsp::wasm::Choice::List(_)));
+        assert!(info.count > 70);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(48, 24)).unwrap();
+        term.draw(|f| draw(f, &mut app, f.area())).unwrap();
+        let bar: String = (0..48)
+            .map(|x| term.backend().buffer()[(x, row)].symbol())
+            .collect();
+        assert!(
+            bar.contains("List") && bar.contains("SYNTH_FILELIST.f"),
+            "{bar}"
+        );
         let first = text
             .lines()
             .position(|l| l.contains(".clock(clock), .reset(reset)"))
@@ -2439,6 +2495,177 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires VTCODE_RTL_DIR"]
+    fn rtl_scope_sources_wasm() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        // A misleading list beside the top level must have no effect by default.
+        let top = root.join("top.sv");
+        let child = root.join("child.sv");
+        let source = "module top; child u(.clk(clk)); endmodule";
+        std::fs::write(&top, source).unwrap();
+        std::fs::write(&child, "module child(input clk); endmodule").unwrap();
+        std::fs::write(root.join("FILELIST.f"), "top.sv\nmissing.sv\n").unwrap();
+        std::fs::write(root.join("other.f"), "child.sv\n").unwrap();
+        let dir = PathBuf::from(std::env::var_os("VTCODE_RTL_DIR").unwrap());
+        let (found, notices) = crate::extension_manifest::discover_extensions(&[dir]);
+        let mut app = App::test_new();
+        app.explorer.root = root.to_owned();
+        app.extension_manager.sync_discovered(found, notices);
+        app.refresh_palette_commands();
+        app.refresh_language_servers(false);
+        assert!(app.has_custom_views());
+        let mut ed = Editor::test_with_text(source);
+        ed.file_path = Some(top.clone());
+        app.lsp_manager
+            .sync_document(&top, ed.content_version, ed.rope.clone());
+        app.tabs = vec![Tab::new_file(ed)];
+        app.active_tab = 0;
+        app.explorer_area = Some(Rect::new(0, 0, 44, 22));
+        app.open_custom_views();
+        wait(&mut app, |a| {
+            a.custom_sidebar.scope.is_some() && !a.custom_sidebar.outline.is_empty()
+        });
+        let choose = |app: &mut App, label: &str| {
+            key(app, KeyCode::Char('s'), KeyModifiers::ALT);
+            assert!(app.context_menu_active);
+            app.context_menu_selected = app
+                .context_menu_items
+                .iter()
+                .position(|i| i.label.contains(label))
+                .unwrap();
+            app.context_menu_active = false;
+            menu::execute(app);
+            wait(app, |a| {
+                a.custom_sidebar.scope.is_some() && !a.custom_sidebar.outline.is_empty()
+            });
+        };
+        let hint_count = |app: &mut App| {
+            app.lsp_manager.inlay_hints_dirty = false;
+            assert!(app.lsp_manager.request_inlay_hints(&top, 0, 1));
+            wait(app, |a| a.lsp_manager.inlay_hints_dirty);
+            app.lsp_manager.inlay_hints.len()
+        };
+        assert_eq!(hint_count(&mut app), 1);
+        // An open source excluded by the list must not leak back into the guest.
+        app.lsp_manager.sync_document_owned(
+            &child,
+            1,
+            "module child(input [7:0] clk); endmodule".into(),
+        );
+        choose(&mut app, "FILELIST.f");
+        let scope = app.custom_sidebar.scope.as_ref().unwrap();
+        assert_eq!((scope.count, scope.skipped), (1, 1));
+        assert_eq!(hint_count(&mut app), 0);
+        choose(&mut app, "Workspace");
+        assert_eq!(hint_count(&mut app), 1);
+        let lsp_types::InlayHintLabel::String(label) = &app.lsp_manager.inlay_hints[0].label else {
+            panic!()
+        };
+        assert!(label.contains("8b"), "{label}");
+        choose(&mut app, "other.f");
+        let info = app.custom_sidebar.scope.as_ref().unwrap();
+        assert!(info.warning.is_some());
+        assert_eq!(
+            info.active,
+            crate::lsp::wasm::Choice::Folder(root.to_owned())
+        );
+        assert_eq!(hint_count(&mut app), 1);
+    }
+
+    #[test]
+    #[ignore = "requires VTCODE_RTL_DIR and the CPS example designs"]
+    fn rtl_project_port_hints() {
+        let root = std::env::var_os("VTCODE_CPS_WORKSPACE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scratch"));
+        let design = |name: &str| {
+            if root.join("cps_build").is_dir() {
+                root.join("cps_build").join(name).join("rtl").join(name)
+            } else {
+                root.join(name)
+            }
+        };
+        let nr = design("nr_vdsp");
+        let base = design("basecore_RV");
+        let top = nr.join("TOP_nr_vdsp.sv");
+        let other = base.join("TOP_basecore_RV.sv");
+        let dir = PathBuf::from(std::env::var_os("VTCODE_RTL_DIR").unwrap());
+        let (found, notices) = crate::extension_manifest::discover_extensions(&[dir]);
+        assert_eq!(found.len(), 1, "{notices:?}");
+        let mut app = App::test_new();
+        app.explorer.root = root.clone();
+        app.extension_manager.sync_discovered(found, notices);
+        app.refresh_language_servers(false);
+        let start = Instant::now();
+        let text = std::fs::read_to_string(&top).unwrap();
+        // Keep a different Decoder open with an unsaved width. Neither the
+        // order of pending opens nor the last edited tab should pick a design.
+        let child = base.join("control/Decoder.sv");
+        let edited = std::fs::read_to_string(&child)
+            .unwrap()
+            .replace("[31:0] core_instr_i", "[15:0] core_instr_i");
+        let base_text = std::fs::read_to_string(&other).unwrap();
+        for (path, source) in [(&top, &text), (&other, &base_text), (&child, &edited)] {
+            app.lsp_manager.sync_document_owned(path, 1, source.clone());
+        }
+        wait(&mut app, |a| {
+            a.lsp_manager.clients.iter().any(|c| c.initialized)
+        });
+        let hints = |app: &mut App, path: &std::path::Path, start: usize, end: usize| {
+            app.lsp_manager.inlay_hints_dirty = false;
+            assert!(
+                app.lsp_manager
+                    .request_inlay_hints(path, start as u32, end as u32)
+            );
+            wait(app, |a| a.lsp_manager.inlay_hints_dirty);
+            app.lsp_manager
+                .inlay_hints
+                .iter()
+                .map(|hint| {
+                    let lsp_types::InlayHintLabel::String(label) = &hint.label else {
+                        panic!()
+                    };
+                    (hint.position.line as usize + 1, label.clone())
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let ports = hints(&mut app, &top, 1775, 1810);
+        assert_eq!(
+            app.lsp_manager.wasm_scopes["rtl"].active,
+            crate::lsp::wasm::Choice::Folder(nr.clone())
+        );
+        println!("nr_vdsp ready after {:?}: {ports:?}", start.elapsed());
+        assert_eq!(ports.len(), 15, "{ports:?}");
+        assert_eq!(ports[&1783], "→ in · 21b");
+        assert_eq!(ports[&1800], "← out · 1b");
+        assert_eq!(ports[&1808], "← out · 32b");
+        let decoder = hints(&mut app, &top, 1032, 1066);
+        println!("Decoder: {decoder:?}");
+        assert_eq!(decoder.len(), 32);
+        assert_eq!(decoder[&1036], "→ in · 192b");
+        assert_eq!(decoder[&1040], "→ in · 1b");
+        assert_eq!(decoder[&1063], "← out · 348b");
+        assert!(decoder.values().all(|label| !label.contains(" vs ")));
+        let line = base_text
+            .lines()
+            .position(|l| l.contains(".core_instr_i("))
+            .unwrap();
+        let sibling = hints(&mut app, &other, line, line + 1);
+        assert_eq!(sibling[&(line + 1)], "→ in · 16b vs 32b");
+        assert_eq!(hints(&mut app, &top, 1032, 1066), decoder);
+        assert!(app.lsp_manager.request_definition(&top, 1032, 5));
+        wait(&mut app, |a| !a.lsp_manager.definition_locations.is_empty());
+        assert_eq!(
+            app.lsp_manager.definition_locations[0]
+                .uri
+                .to_file_path()
+                .unwrap(),
+            nr.join("control/Decoder.sv")
+        );
+    }
+
+    #[test]
     #[ignore = "requires VTCODE_RTL_DIR and scratch/nr_vdsp"]
     fn rtl_sidebar_wasm_memory() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scratch/nr_vdsp");
@@ -2488,7 +2715,14 @@ mod tests {
             app.colors = crate::app_theme::EditorTheme::Dark.colors();
             term.draw(|f| draw(f, &mut app, f.area())).unwrap();
             let buf = term.backend().buffer();
-            let focus_line = (0..width).map(|x| buf[(x, 5)].symbol()).collect::<String>();
+            let first = app.custom_sidebar.first_row() as u16;
+            let line = |y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>();
+            let source = line(first - 2);
+            assert!(
+                source.contains("Folder") && source.contains("module") && source.contains('▾'),
+                "{source}"
+            );
+            let focus_line = line(first + 1);
             assert!(
                 focus_line.contains("P0Offset") && focus_line.contains("7 bits"),
                 "{focus_line}"

@@ -55,7 +55,7 @@ impl LspWriter {
     ) -> serde_json::Result<bool> {
         buffer.clear();
         match message {
-            LspOutbound::WorkspaceFiles(_) => return Ok(false),
+            LspOutbound::WorkspaceFiles(_) | LspOutbound::WorkspaceScope(..) => return Ok(false),
             LspOutbound::Json(json) => buffer.extend_from_slice(json.as_bytes()),
             LspOutbound::SyncKind(kind) => {
                 self.incremental = kind == TextDocumentSyncKind::INCREMENTAL;
