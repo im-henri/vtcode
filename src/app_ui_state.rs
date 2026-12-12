@@ -3,6 +3,7 @@ use std::path::Path;
 #[cfg(test)]
 use crate::app::compute_file_diff;
 use crate::app::{ActivePane, App, DiffMode, NotifyLevel, SidebarView};
+use crate::app_settings_ui::SHORTCUT_GROUPS;
 
 pub(crate) const BINARY_DIFF_MESSAGE: &str = "Diff is unavailable for binary files.";
 
@@ -504,142 +505,48 @@ impl App {
     /// Rebuild the cached keybinding settings entries (label/value/id).
     /// Call once after keybindings are loaded or modified.
     pub(crate) fn rebuild_keybinding_settings_cache(&mut self) {
-        const GROUPS: [(&str, &str, &str); 10] = [
-            ("File", "── File ──", "heading_kb_file"),
-            ("Editor", "── Editor ──", "heading_kb_editor"),
-            ("Search", "── Search ──", "heading_kb_search"),
-            ("Navigation", "── Navigation ──", "heading_kb_navigation"),
-            ("View", "── View ──", "heading_kb_view"),
-            (
-                "File Explorer",
-                "── File Explorer ──",
-                "heading_kb_file_explorer",
-            ),
-            (
-                "Source Control",
-                "── Source Control ──",
-                "heading_kb_source_control",
-            ),
-            ("Extensions", "── Extensions ──", "heading_kb_extensions"),
-            ("Terminal", "── Terminal ──", "heading_kb_terminal"),
-            ("General", "── General ──", "heading_kb_general"),
-        ];
-        let binding_group = |id: &str| -> &'static str {
-            match id {
-                "save" | "new_file" | "close_tab" => "File",
-                "find" | "find_replace" | "find_next" | "find_prev" | "global_search" => "Search",
-                "go_to_line" | "go_to_definition" | "find_references" | "next_tab" | "prev_tab"
-                | "next_tab_page" | "prev_tab_page" => "Navigation",
-                "toggle_explorer" => "File Explorer",
-                "toggle_panel" | "toggle_menu_bar" | "show_shortcuts" => "View",
-                "toggle_terminal" => "Terminal",
-                "source_control" => "Source Control",
-                "extensions" => "Extensions",
-                "palette" | "quick_open" => "General",
-                _ => "Editor",
-            }
-        };
-        let command_group = |name: &str, id: &str| -> &'static str {
-            if name.starts_with("File:") {
-                if name.contains("Open Folder") || name.contains("Open Parent") {
-                    "File Explorer"
-                } else {
-                    "File"
-                }
-            } else if name.starts_with("Edit:")
-                || name.starts_with("Selection:")
-                || name.starts_with("Fold:")
-                || name.starts_with("Transform:")
-                || name.starts_with("Bookmarks:")
-                || name.starts_with("Editor:")
-            {
-                "Editor"
-            } else if name.starts_with("Search:") {
-                "Search"
-            } else if name.starts_with("View:") {
-                if name.contains("Explorer") || name.contains("Sidebar") {
-                    "File Explorer"
-                } else {
-                    "View"
-                }
-            } else if name.starts_with("Git:") {
-                "Source Control"
-            } else if name.starts_with("Terminal:") {
-                "Terminal"
-            } else if name.starts_with("Extensions:") {
-                "Extensions"
-            } else if matches!(
-                id,
-                "goto_line"
-                    | "goto_symbol"
-                    | "goto_workspace_symbol"
-                    | "navigate_back"
-                    | "navigate_forward"
-                    | "go_to_definition"
-                    | "find_references"
-                    | "goto_last_edit"
-                    | "next_tab"
-                    | "prev_tab"
-                    | "next_tab_page"
-                    | "prev_tab_page"
-            ) {
-                "Navigation"
-            } else if matches!(
-                id,
-                "toggle_explorer" | "toggle_sidebar" | "collapse_explorer"
-            ) {
-                "File Explorer"
-            } else if id == "source_control" {
-                "Source Control"
-            } else if id == "extensions" {
-                "Extensions"
-            } else if matches!(
-                id,
-                "new_terminal"
-                    | "new_terminal_in_editor_tab"
-                    | "close_terminal"
-                    | "rename_terminal"
-                    | "toggle_terminal"
-                    | "detach_terminal_to_tab"
-                    | "move_terminal_to_right"
-            ) {
-                "Terminal"
-            } else {
-                "General"
-            }
-        };
-        let mut grouped: std::collections::BTreeMap<&'static str, Vec<(String, String, String)>> =
-            std::collections::BTreeMap::new();
-
-        self.keybinding_settings_cache.clear();
-        for (idx, kb) in self.keybindings.iter().enumerate() {
-            let group = if kb.built_in_handler {
-                command_group(kb.label, kb.id)
-            } else {
-                binding_group(kb.id)
-            };
-            let kb_id = format!("kb_{idx}");
-            let label = format!("Shortcut: {}", kb.label);
-            let value = kb.display();
-            grouped
-                .entry(group)
-                .or_default()
-                .push((label, value, kb_id));
+        let mut by_command = rustc_hash::FxHashMap::default();
+        for (index, binding) in self.keybindings.iter().enumerate() {
+            by_command
+                .entry(binding.id)
+                .or_insert_with(Vec::new)
+                .push(index);
         }
 
-        for (group, heading_label, heading_id) in GROUPS {
-            let Some(entries) = grouped.remove(group) else {
-                continue;
-            };
-            if entries.is_empty() {
-                continue;
+        self.keybinding_settings_cache.clear();
+        let mut append_group = |name: &str, indices: Vec<usize>| {
+            if indices.is_empty() {
+                return;
             }
+            let slug = name.to_ascii_lowercase().replace(' ', "_");
             self.keybinding_settings_cache.push((
-                heading_label.to_string(),
+                format!("── {name} ──"),
                 String::new(),
-                heading_id.to_string(),
+                format!("heading_kb_{slug}"),
             ));
-            self.keybinding_settings_cache.extend(entries);
+            for index in indices {
+                let binding = &self.keybindings[index];
+                self.keybinding_settings_cache.push((
+                    format!("Shortcut: {}", binding.label),
+                    binding.display(),
+                    format!("kb_{index}"),
+                ));
+            }
+        };
+        for &(name, commands) in SHORTCUT_GROUPS {
+            let indices = commands
+                .iter()
+                .filter_map(|&id| by_command.remove(id))
+                .flatten()
+                .collect();
+            append_group(name, indices);
+        }
+
+        // Keep any as-yet uncategorized bindings accessible in registration order.
+        if !by_command.is_empty() {
+            let mut remaining: Vec<_> = by_command.into_values().flatten().collect();
+            remaining.sort_unstable();
+            append_group("Other", remaining);
         }
         self.refresh_shortcut_hints();
     }
@@ -1825,6 +1732,60 @@ impl App {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn every_shortcut_command_has_one_explicit_group() {
+        let mut commands: std::collections::BTreeSet<_> = crate::app::default_keybindings()
+            .iter()
+            .map(|binding| binding.id)
+            .collect();
+        for &(name, ids) in SHORTCUT_GROUPS {
+            for &id in ids {
+                assert!(
+                    commands.remove(id),
+                    "duplicate or unknown command {id} in {name}"
+                );
+            }
+        }
+        assert!(commands.is_empty(), "uncategorized commands: {commands:?}");
+    }
+
+    #[test]
+    fn shortcut_settings_group_all_bindings_by_command_and_keep_their_indices() {
+        let mut app = App::test_new();
+        app.rebuild_keybinding_settings_cache();
+        let mut groups = vec![None; app.keybindings.len()];
+        let mut group = None;
+        for (label, value, id) in &app.keybinding_settings_cache {
+            if let Some(name) = id.strip_prefix("heading_kb_") {
+                group = Some(name);
+                continue;
+            }
+            let index = crate::ui_settings_shortcuts::binding_index(id).unwrap();
+            let binding = &app.keybindings[index];
+            assert_eq!(label, &format!("Shortcut: {}", binding.label));
+            assert_eq!(value, &binding.display());
+            assert!(groups[index].is_none(), "duplicate row {id}");
+            groups[index] = group;
+        }
+        for (index, binding) in app.keybindings.iter().enumerate() {
+            let group = groups[index].expect("missing shortcut or group");
+            let expected = match binding.id {
+                "new_terminal" | "toggle_terminal" => "terminal",
+                "toggle_explorer" | "show_explorer" | "workspace_next" => "file_explorer",
+                "fold" | "unfold" | "fold_level_9" => "folding",
+                "close_tab" | "move_tab_left" | "goto_tab_1" => "tabs",
+                "select_line" | "add_cursor_above" => "selection",
+                "go_to_implementation" | "next_diagnostic" => "navigation",
+                "format_document" | "code_action" => "code_assistance",
+                "toggle_review_mode" => "source_control",
+                "macro_start" => "macros",
+                "show_shortcuts" | "settings" => "general",
+                _ => continue,
+            };
+            assert_eq!(group, expected, "{}", binding.id);
+        }
+    }
 
     fn sample_global_search_result(id: usize) -> crate::app::GlobalSearchResult {
         crate::app::GlobalSearchResult {

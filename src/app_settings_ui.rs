@@ -26,6 +26,189 @@ pub(crate) const SETTINGS_ANIMATIONS_CATEGORY: usize = 7;
 pub(crate) const SETTINGS_AUTOCOMPLETE_CATEGORY: usize = 10;
 pub(crate) const SETTINGS_ALL_CATEGORY: usize = SETTINGS_CATEGORIES.len() - 1;
 
+// Display order only. Saved shortcuts refer to the original binding indices,
+// and one command can have several bindings with different labels or handlers.
+pub(crate) const SHORTCUT_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "File",
+        &[
+            "save",
+            "save_as",
+            "save_all",
+            "new_file",
+            "switch_header_source",
+            "quit",
+        ],
+    ),
+    (
+        "Tabs",
+        &[
+            "close_tab",
+            "reopen_closed",
+            "tab_close_saved",
+            "tab_close_all",
+            "close_group_tabs",
+            "tab_group_add",
+            "next_tab",
+            "next_tab_page",
+            "prev_tab",
+            "prev_tab_page",
+            "move_tab_left",
+            "move_tab_right",
+            "goto_tab_1",
+            "goto_tab_2",
+            "goto_tab_3",
+            "goto_tab_4",
+            "goto_tab_5",
+            "goto_tab_6",
+            "goto_tab_7",
+            "goto_tab_8",
+            "goto_tab_9",
+        ],
+    ),
+    (
+        "Editor",
+        &[
+            "undo",
+            "redo",
+            "copy",
+            "cut",
+            "paste",
+            "paste_plain",
+            "clipboard_history",
+            "insert_line_above",
+            "insert_line_below",
+            "duplicate_line_up",
+            "duplicate_line",
+            "move_line_up",
+            "move_line_down",
+            "delete_line",
+            "delete_to_line_start",
+            "delete_to_line_end",
+            "join_lines",
+            "indent_line",
+            "outdent_line",
+            "trim_trailing",
+            "toggle_case",
+            "toggle_comment",
+            "toggle_block_comment",
+            "add_line_comment",
+            "remove_line_comment",
+        ],
+    ),
+    (
+        "Selection",
+        &[
+            "select_all",
+            "select_line",
+            "expand_selection",
+            "shrink_selection",
+            "select_to_bracket",
+            "select_next_occurrence",
+            "skip_occurrence",
+            "select_all_occurrences",
+            "add_cursor_above",
+            "add_cursor_below",
+            "add_cursors_line_ends",
+            "cursor_undo",
+        ],
+    ),
+    (
+        "Code Assistance",
+        &[
+            "trigger_suggest",
+            "trigger_parameter_hints",
+            "vtcomplete_inline_request",
+            "vtcomplete_inline_accept_word",
+            "code_action",
+            "rename_symbol",
+            "format_document",
+            "format_selection",
+        ],
+    ),
+    (
+        "Folding",
+        &[
+            "fold",
+            "unfold",
+            "fold_all",
+            "unfold_all",
+            "fold_level_1",
+            "fold_level_2",
+            "fold_level_3",
+            "fold_level_4",
+            "fold_level_5",
+            "fold_level_6",
+            "fold_level_7",
+            "fold_level_8",
+            "fold_level_9",
+        ],
+    ),
+    ("Macros", &["macro_start", "macro_stop", "macro_replay"]),
+    (
+        "Search",
+        &[
+            "find",
+            "find_replace",
+            "find_next",
+            "find_prev",
+            "global_search",
+            "global_replace",
+        ],
+    ),
+    (
+        "Navigation",
+        &[
+            "navigate_back",
+            "navigate_forward",
+            "goto_last_edit",
+            "quick_open",
+            "go_to_line",
+            "goto_symbol",
+            "goto_workspace_symbol",
+            "go_to_definition",
+            "go_to_implementation",
+            "find_references",
+            "goto_bracket",
+            "paragraph_up",
+            "paragraph_down",
+            "next_diagnostic",
+            "prev_diagnostic",
+            "next_change",
+            "prev_change",
+            "toggle_bookmark",
+            "prev_bookmark",
+        ],
+    ),
+    (
+        "View",
+        &[
+            "toggle_menu_bar",
+            "toggle_word_wrap",
+            "toggle_zen",
+            "split_editor",
+            "desk_switch",
+            "toggle_problems",
+            "markdown_preview",
+            "acp_chat",
+        ],
+    ),
+    (
+        "File Explorer",
+        &[
+            "toggle_explorer",
+            "show_explorer",
+            "change_dir",
+            "workspace_next",
+            "workspace_previous",
+        ],
+    ),
+    ("Source Control", &["source_control", "toggle_review_mode"]),
+    ("Terminal", &["new_terminal", "toggle_terminal"]),
+    ("Extensions", &["extensions"]),
+    ("General", &["palette", "settings", "show_shortcuts"]),
+];
+
 /// Additional pages that show existing settings by ID.
 pub(crate) const ADDITIONAL_SETTING_PLACEMENTS: &[(&str, usize, &str)] = &[(
     "minimap_overview",
@@ -948,7 +1131,7 @@ impl App {
         self.settings_filtered_indices_with_items(category_idx, &self.settings_items())
     }
 
-    fn shortcut_matches(&self, id: &str, value: &str, query: &str) -> bool {
+    fn shortcut_matches(&self, id: &str, value: &str, query: &str, include_when: bool) -> bool {
         let Some(binding) = crate::ui_settings_shortcuts::binding_index(id)
             .and_then(|index| self.keybindings.get(index))
         else {
@@ -957,7 +1140,7 @@ impl App {
         crate::app::contains_ignore_case(binding.label, query)
             || crate::app::contains_ignore_case(value, query)
             || crate::app::contains_ignore_case(binding.id, query)
-            || crate::app::contains_ignore_case(binding.when().text(), query)
+            || (include_when && crate::app::contains_ignore_case(binding.when().text(), query))
     }
 
     pub(crate) fn settings_filtered_indices_with_items(
@@ -986,7 +1169,7 @@ impl App {
                     let child = Self::settings_section_for_id(id).unwrap_or("");
                     let searchable_id = id.replace('_', " ");
                     crate::app::contains_ignore_case(label, query)
-                        || self.shortcut_matches(id, value, query)
+                        || self.shortcut_matches(id, value, query, true)
                         || Self::setting_json_key(id)
                             .is_some_and(|key| crate::app::contains_ignore_case(key, query))
                         || crate::app::contains_ignore_case(Self::setting_description(id), query)
@@ -1015,14 +1198,30 @@ impl App {
         }
         let filter = self.shortcut_filter.query.trim();
         if category_idx == crate::ui_settings_shortcuts::CATEGORY && !filter.is_empty() {
+            // A group search like "terminal" would otherwise match every
+            // command with !terminalFocus. The full condition stays searchable.
+            let terms: Vec<_> = filter
+                .split_whitespace()
+                .map(|term| {
+                    let in_group_name = SHORTCUT_GROUPS
+                        .iter()
+                        .any(|(name, _)| crate::app::contains_ignore_case(name, term));
+                    (term, !in_group_name)
+                })
+                .collect();
+            let mut group = "";
             return items
                 .iter()
                 .enumerate()
-                .filter(|(_, (_, value, id))| {
+                .filter(|(_, (label, value, id))| {
+                    if id.starts_with("heading_kb_") {
+                        group = label.trim_matches(['─', ' ']);
+                    }
                     id.starts_with("kb_")
-                        && filter
-                            .split_whitespace()
-                            .all(|term| self.shortcut_matches(id, value, term))
+                        && terms.iter().all(|&(term, include_when)| {
+                            crate::app::contains_ignore_case(group, term)
+                                || self.shortcut_matches(id, value, term, include_when)
+                        })
                 })
                 .map(|(index, _)| index)
                 .collect();
@@ -2093,6 +2292,38 @@ mod tests {
         assert_eq!(App::settings_category_for_id("heading_shortcuts"), 5);
         assert_eq!(App::settings_category_for_id("heading_kb_editor"), 5);
         assert_eq!(App::settings_category_for_id("shortcut_ro_ctrl_c"), 5);
+    }
+
+    #[test]
+    fn shortcut_filter_combines_group_and_command_names() {
+        let mut app = App::test_new();
+        app.rebuild_keybinding_settings_cache();
+        let items = app.settings_items();
+        for (query, expected) in [
+            (
+                "code assistance format",
+                vec!["format_document", "format_selection"],
+            ),
+            ("FOLDING level 9", vec!["fold_level_9"]),
+            ("terminal", vec!["new_terminal", "toggle_terminal"]),
+            ("Terminal new", vec!["new_terminal"]),
+            ("terminalFocus new", vec!["new_file"]),
+        ] {
+            app.shortcut_filter.query = query.into();
+            let matches = app
+                .settings_filtered_indices_with_items(
+                    crate::ui_settings_shortcuts::CATEGORY,
+                    &items,
+                )
+                .into_iter()
+                .map(|index| {
+                    let binding =
+                        crate::ui_settings_shortcuts::binding_index(&items[index].2).unwrap();
+                    app.keybindings[binding].id
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(matches, expected, "{query}");
+        }
     }
 
     #[test]

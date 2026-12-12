@@ -319,7 +319,7 @@ fn draw_search_field(f: &mut Frame, app: &mut App, area: Rect, id: TextInputId) 
             &filter.query,
             filter.cursor,
             filter.anchor,
-            "Filter shortcuts by command or key (Ctrl+F)",
+            "Filter shortcuts by group, command or key (Ctrl+F)",
         )
     } else {
         (
