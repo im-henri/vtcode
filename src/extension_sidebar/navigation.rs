@@ -21,6 +21,7 @@ impl Navigation {
 }
 
 struct Step {
+    view: usize,
     token: String,
     filter: String,
     selected: usize,
@@ -33,6 +34,9 @@ pub(super) struct Trail {
     steps: Vec<Step>,
     pub(super) anchor: Option<(usize, serde_json::Value)>,
     pub(super) pending: bool,
+    pub(super) view_changed: bool,
+    restore: Option<(usize, usize)>,
+    viewports: std::collections::HashMap<usize, (usize, usize)>,
     pub(super) expanded: HashSet<String>,
     select_link: bool,
 }
@@ -44,6 +48,26 @@ impl Trail {
             ..Default::default()
         }
     }
+    pub(super) fn switch_view(
+        &mut self,
+        old: usize,
+        new: usize,
+        selected: usize,
+        scroll: usize,
+        id: &str,
+    ) {
+        self.viewports
+            .insert(old, self.restore.take().unwrap_or((selected, scroll)));
+        let position = self.viewports.remove(&new);
+        self.select_link = position.is_none();
+        if let Some((_, params)) = &mut self.anchor {
+            params["view"] = json!(id);
+        }
+        self.view_changed = true;
+        self.pending = true;
+        self.restore = position;
+    }
+
     pub(super) fn tokens(&self) -> serde_json::Value {
         json!(self.steps.iter().map(|s| &s.token).collect::<Vec<_>>())
     }
@@ -68,7 +92,11 @@ impl State {
                     self.status = "Path limit · Ctrl+Home to restart".into();
                     return;
                 }
+                self.trail.viewports.clear();
+                self.before_filter = None;
+                self.filtering = false;
                 self.trail.steps.push(Step {
+                    view: self.current,
                     token,
                     filter: std::mem::take(&mut self.filter),
                     selected: self.selected,
@@ -82,9 +110,21 @@ impl State {
             Navigation::Back(n) if n > 0 && n <= depth => {
                 let step = self.trail.steps.remove(depth - n);
                 self.trail.steps.truncate(depth - n);
-                self.selected = step.selected;
-                self.scroll = step.scroll;
-                self.filter = step.filter;
+                self.trail.viewports.clear();
+                self.before_filter = None;
+                self.filtering = false;
+                if self.current == step.view {
+                    self.selected = step.selected;
+                    self.scroll = step.scroll;
+                    self.filter = step.filter;
+                } else {
+                    self.selected = 0;
+                    self.scroll = 0;
+                    self.trail
+                        .viewports
+                        .insert(step.view, (step.selected, step.scroll));
+                    self.saved.entry(step.view).or_default().0 = step.filter;
+                }
                 self.trail.expanded = step.expanded;
             }
             _ => return,
@@ -192,6 +232,12 @@ impl State {
                         state.status.clear();
                     }
                 }
+                if i == 1
+                    && let Some((selected, scroll)) = state.trail.restore.take()
+                {
+                    state.selected = selected;
+                    state.scroll = scroll;
+                }
                 state.rebuild();
                 if i == 1
                     && std::mem::take(&mut state.trail.select_link)
@@ -216,11 +262,12 @@ impl State {
 
 // Previewing a graph location must not retarget the graph at that file.
 pub(super) fn open_source(app: &mut App, loc: &lsp_types::Location) {
-    let keep = app
-        .custom_sidebar
-        .inspect
-        .iter()
-        .any(|r| r.navigation.is_some());
+    let keep = app.custom_sidebar.trail.depth() > 0
+        || app
+            .custom_sidebar
+            .inspect
+            .iter()
+            .any(|r| r.navigation.is_some());
     if !jump(app, loc) {
         app.notify_error("Could not open this source location in the current workspace");
     } else if keep || app.custom_sidebar.source_first() {

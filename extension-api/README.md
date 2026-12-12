@@ -121,18 +121,22 @@ Click a tab or press Tab to switch views. A title such as `HDL · Trace` uses
 `Trace` as its tab label. Type to filter, use arrows to select, press Enter to
 jump or fold, and press Esc to clear or return to the editor. Click **Pin** or
 press Space with an empty filter to hold a language view while navigating.
-Unpin to resume updates. Switching views clears the pin.
+Unpin to resume updates. Switching tabs clears the pin unless both views
+share their navigation trail.
 
 To organize related views, give them a shared `group` and an optional
 one-line `description`. Groups and their tabs appear in manifest order.
 The primary row remembers the last selected view in each group. Hover a
 tab to preview its description. Click the description or type to filter.
+In grouped views each search word can match the section, label or detail.
+Clearing a search restores the selection and scroll position.
 Ungrouped manifests retain the single tab row when no groups are present.
 
 ```json
 "sidebarViews": [
   {"id":"outline","title":"Outline","group":"Browse","description":"Declarations in this file"},
-  {"id":"links","title":"Graph","group":"Explore","description":"Follow dependencies","sourceFirst":true}
+  {"id":"uses","title":"Uses","group":"Explore","description":"Reads and writes","shareTrail":true},
+  {"id":"links","title":"Graph","group":"Explore","description":"Follow dependencies","sourceFirst":true,"shareTrail":true}
 ]
 ```
 
@@ -155,6 +159,21 @@ A numeric `meter` from 0 to 100 adds a small bar when the sidebar is wide enough
   { "kind": "output", "label": "Outputs", "detail": "3", "meter": 25 }
 ]
 ```
+
+For a source preview in grouped views the host uses the open editor buffer,
+including unsaved text. To preview a location in an unopened file, include
+`sourceLine` in the serialized row. Send the original line with indentation
+and without its line ending. UTF-16 offsets in `location.range` determine the
+highlight. The host ignores snippets over 1,024 bytes or containing control
+characters other than tabs. Without source text it shows the label and detail.
+Previewing a row triggers no file reads or provider requests.
+
+A root `vtcode/inspect` row can offer a direct shortcut to another inspect
+view of the same provider. For example, return
+`{"label":"2 writes · 1 read","kind":"reference","openView":"uses"}` without
+a location, navigation or command. Clicking the row or pressing Enter opens
+the target with the same document, position and pin, and clears the target
+filter. The host supplies the button caption from the destination title.
 
 ### Interactive navigation
 
@@ -187,6 +206,14 @@ Ctrl+Home returns to the root. The host restores the prior selection and
 filter and supports 64 steps. Revalidate tokens after updates. The host
 never interprets tokens as commands, paths or URLs. A new cursor or document
 version starts a fresh trail when following the editor.
+
+To navigate between related tools without losing the current node, set
+`"shareTrail": true` on each participating inspect view in the same nonempty
+group. The views must belong to the same extension and language provider
+and accept the same `trail` and `expanded` tokens. Changing tabs requests
+the destination view with the original document and position, preserves
+the pin, and restores each tab’s selection and scroll position at that node.
+Each provider should revalidate tokens before resolving them.
 
 To expand a branch in place, set a unique `branch` string on an inspect row.
 Clicking its disclosure arrow or pressing Right requests the same trail with

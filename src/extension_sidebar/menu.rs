@@ -22,6 +22,8 @@ enum Action {
     #[serde(skip)]
     View(String, Option<Location>),
     #[serde(skip)]
+    Shortcut(usize, String),
+    #[serde(skip)]
     Branch(usize, String),
     #[serde(skip)]
     Follow(usize, Navigation),
@@ -229,6 +231,16 @@ pub(crate) fn sidebar(app: &mut App, x: u16, y: u16) {
                 );
             }
             let primary = state.row_target(idx, area.width as usize, None);
+            if let RowTarget::View(next) = primary {
+                let v = &state.views[next];
+                menu.push(
+                    &mut items,
+                    owner,
+                    &format!("Show {}", v.caption()),
+                    "Enter",
+                    Action::Shortcut(idx, v.id.clone()),
+                );
+            }
             if let Some(nav) = &row.navigation
                 && state.can_navigate(idx)
             {
@@ -441,6 +453,17 @@ pub(crate) fn execute(app: &mut App) {
             state.selected = 0;
             state.rebuild();
             app.open_custom_views();
+        }
+        Action::Shortcut(idx, id) => {
+            let s = &mut app.custom_sidebar;
+            if s.can_navigate(idx)
+                && let RowTarget::View(next) = s.row_target(idx, 0, None)
+                && s.views[next].owner == owner
+                && s.views[next].id == id
+            {
+                s.switch_view(next, true);
+                app.open_custom_views();
+            }
         }
         Action::Follow(idx, nav) => {
             let s = &mut app.custom_sidebar;

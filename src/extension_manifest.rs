@@ -89,6 +89,8 @@ pub(crate) struct SidebarView {
     pub description: String,
     #[serde(default)]
     pub source_first: bool,
+    #[serde(default)]
+    pub share_trail: bool,
     #[serde(default = "default_enabled")]
     pub inspect: bool,
 }

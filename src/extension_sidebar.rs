@@ -1,6 +1,7 @@
 mod controls;
 pub(crate) mod menu;
 mod navigation;
+mod preview;
 use controls::{Control, Header, RowTarget};
 use navigation::{Navigation, Trail};
 
@@ -14,6 +15,12 @@ pub(crate) fn decode(value: serde_json::Value) -> Vec<Row> {
         .filter_map(|item| {
             let mut row: Row = serde_json::from_value(item).ok()?;
             row.depth = row.depth.min(6);
+            row.source_line = row
+                .source_line
+                .filter(|s| s.len() <= 1024 && !s.chars().any(|c| c.is_control() && c != '\t'));
+            row.open_view = row.open_view.filter(|id| {
+                !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control)
+            });
             row.branch = row
                 .branch
                 .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control));
@@ -48,6 +55,10 @@ pub(crate) struct Row {
     #[serde(default)]
     depth: u8,
     pub location: Option<lsp_types::Location>,
+    #[serde(rename = "sourceLine", default)]
+    pub source_line: Option<String>,
+    #[serde(rename = "openView", default)]
+    open_view: Option<String>,
     pub command: Option<String>,
     #[serde(default)]
     pub actions: Vec<menu::RowAction>,
@@ -75,6 +86,7 @@ struct View {
     group: String,
     description: String,
     source_first: bool,
+    share_trail: bool,
     language: Option<String>,
     inspect: bool,
 }
@@ -99,6 +111,9 @@ pub(crate) struct State {
     folded: HashSet<String>,
     saved: std::collections::HashMap<usize, (String, HashSet<String>)>,
     matches: usize,
+    first_match: Option<usize>,
+    before_filter: Option<(usize, usize)>,
+    keyboard_at: Option<(u16, u16)>,
     visible: Vec<usize>,
     selected: usize,
     scroll: usize,
@@ -109,6 +124,7 @@ impl State {
     pub(crate) fn invalidate(&mut self) {
         self.pinned = false;
         self.filtering = false;
+        self.before_filter = None;
         self.trail = Trail::default();
         self.document = None;
         self.cursor = None;
@@ -135,8 +151,13 @@ impl State {
     }
 
     fn toggle_pin(&mut self) {
-        if self.document.is_some() && self.requests == [None; 2] {
+        if self.document.is_some() && self.requests == [None; 2] && !self.trail.pending {
             self.pinned = !self.pinned;
+            if !self.pinned && self.trail.depth() > 0 {
+                // A pinned graph can have a different focus even if the
+                // editor cursor never left the root.
+                self.cursor = None;
+            }
         }
     }
 
@@ -149,10 +170,24 @@ impl State {
         }
     }
 
+    fn clear_filter(&mut self) {
+        self.filtering = false;
+        self.filter.clear();
+        if let Some((selected, scroll)) = self.before_filter.take() {
+            self.selected = selected;
+            self.scroll = scroll;
+        }
+        self.rebuild();
+    }
+
     fn rebuild(&mut self) {
         self.visible.clear();
         self.matches = 0;
+        self.first_match = None;
         let needle = self.filter.to_lowercase();
+        let terms: Vec<_> = needle.split_whitespace().collect();
+        let mut group = String::new();
+        let grouped = self.grouped();
         let mut hidden = false;
         let mut heading = None;
         let mut parents = Vec::with_capacity(6);
@@ -160,6 +195,7 @@ impl State {
             if index == self.inspect.len() {
                 hidden = false;
                 heading = None;
+                group.clear();
                 parents.clear();
             }
             parents.truncate(usize::from(row.depth));
@@ -169,11 +205,20 @@ impl State {
                     self.visible.push(index);
                 } else {
                     heading = Some(index);
+                    group = row.label.to_lowercase();
                 }
             } else if !hidden
-                && (needle.is_empty()
-                    || row.label.to_lowercase().contains(&needle)
-                    || row.detail.to_lowercase().contains(&needle))
+                && (needle.is_empty() || {
+                    let name = row.label.to_lowercase();
+                    let detail = row.detail.to_lowercase();
+                    if grouped {
+                        terms.iter().all(|term| {
+                            name.contains(term) || detail.contains(term) || group.contains(term)
+                        })
+                    } else {
+                        name.contains(&needle) || detail.contains(&needle)
+                    }
+                })
             {
                 self.matches += 1;
                 if let Some(i) = heading.take() {
@@ -183,6 +228,9 @@ impl State {
                     if self.visible.last().is_none_or(|&prev| prev < parent) {
                         self.visible.push(parent);
                     }
+                }
+                if !needle.is_empty() {
+                    self.first_match.get_or_insert(self.visible.len());
                 }
                 self.visible.push(index);
             }
@@ -236,9 +284,28 @@ impl State {
     }
 
     fn select_view(&mut self, current: usize) {
+        self.switch_view(current, false);
+    }
+
+    fn switch_view(&mut self, current: usize, shortcut: bool) {
         if current == self.current {
             return;
         }
+        self.before_filter = None;
+        let previous = self.current;
+        let old = &self.views[previous];
+        let next = &self.views[current];
+        let linked = (shortcut
+            || (old.share_trail
+                && next.share_trail
+                && !old.group.is_empty()
+                && old.group == next.group))
+            && old.inspect
+            && next.inspect
+            && old.owner == next.owner
+            && old.language == next.language
+            && old.language.is_some()
+            && self.trail.anchor.is_some();
         self.saved.insert(
             self.current,
             (
@@ -251,7 +318,35 @@ impl State {
         }
         self.current = current;
         (self.filter, self.folded) = self.saved.remove(&current).unwrap_or_default();
-        self.invalidate();
+        if !linked {
+            self.invalidate();
+            return;
+        }
+        if shortcut {
+            // A direct link is for this exact cursor target, even if pinned.
+            // Avoid hiding its uses behind a search from an earlier visit.
+            self.filter.clear();
+            let anchor = self.trail.anchor.take();
+            self.trail = Trail::default();
+            self.trail.anchor = anchor;
+        }
+        // Keep only the route and viewport. Regenerate rows against the current
+        // index, even if a source jump has pinned the original editor position.
+        self.trail.switch_view(
+            previous,
+            current,
+            self.selected,
+            self.scroll,
+            &self.views[current].id,
+        );
+        self.selected = 0;
+        self.scroll = 0;
+        self.requests = [None; 2];
+        self.inspect.clear();
+        self.outline.clear();
+        self.visible.clear();
+        self.filtering = false;
+        self.status = "Loading…".into();
     }
 
     fn message(&mut self, message: &str) -> bool {
@@ -294,6 +389,7 @@ impl App {
                     group: view.group.trim().to_owned(),
                     description: view.description.trim().to_owned(),
                     source_first: view.source_first,
+                    share_trail: view.share_trail,
                     inspect: view.inspect,
                     language: record
                         .manifest
@@ -377,6 +473,11 @@ impl App {
                     .get_mut(idx)
                     .filter(|c| c.language == *language)
             {
+                if std::mem::take(&mut state.trail.view_changed) {
+                    state.requests[0] = client
+                        .send_request("vtcode/sidebar", Some(params.clone()))
+                        .ok();
+                }
                 params["trail"] = state.trail.tokens();
                 params["expanded"] = json!(state.trail.expanded);
                 state.requests[1] = client.send_request("vtcode/inspect", Some(params)).ok();
@@ -472,6 +573,7 @@ fn activate(app: &mut App, pointer: Option<(usize, usize)>, follow: bool) {
             let loc = row.location.clone().unwrap();
             navigation::open_source(app, &loc);
         }
+        RowTarget::View(next) => state.switch_view(next, true),
         RowTarget::Command => {
             let owner = state.views[state.current].owner.clone();
             let id = row.command.clone().unwrap();
@@ -515,6 +617,8 @@ fn jump(app: &mut App, loc: &lsp_types::Location) -> bool {
 
 pub(crate) fn key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
     let s = &mut app.custom_sidebar;
+    // A stationary pointer must not override arrow-key or filter previews.
+    s.keyboard_at = Some((app.mouse_col, app.mouse_row));
     match code {
         KeyCode::Tab | KeyCode::BackTab => {
             s.next_view(code == KeyCode::BackTab || modifiers.contains(KeyModifiers::SHIFT))
@@ -602,35 +706,31 @@ pub(crate) fn key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         _ => {
             match code {
                 KeyCode::Esc => {
-                    s.filtering = false;
-                    s.filter.clear();
+                    s.clear_filter();
+                    return;
                 }
                 KeyCode::Backspace => {
                     s.filter.pop();
+                    if s.filter.is_empty() {
+                        s.clear_filter();
+                        return;
+                    }
                 }
                 KeyCode::Char(c)
                     if (modifiers - KeyModifiers::SHIFT).is_empty()
                         && !c.is_control()
                         && s.filter.len() < 128 =>
                 {
+                    if s.filter.is_empty() {
+                        s.before_filter = Some((s.selected, s.scroll));
+                    }
                     s.filter.push(c)
                 }
                 _ => return,
             }
             s.rebuild();
             s.scroll = 0;
-            let needle = s.filter.to_lowercase();
-            s.selected = s
-                .visible
-                .iter()
-                .position(|&i| {
-                    let r = s.row(i);
-                    r.kind != "section"
-                        && (needle.is_empty()
-                            || r.label.to_lowercase().contains(&needle)
-                            || r.detail.to_lowercase().contains(&needle))
-                })
-                .unwrap_or(0);
+            s.selected = s.first_match.unwrap_or(0);
             s.skip_info(false);
             if s.height > 0 {
                 s.reveal();
@@ -808,6 +908,7 @@ pub(crate) fn click(app: &mut App, col: u16, row: u16) {
     };
     app.active_pane = ActivePane::Explorer;
     let s = &mut app.custom_sidebar;
+    s.keyboard_at = None;
     let Some(x) = col
         .checked_sub(area.x + u16::from(app.sidebar_right))
         .map(usize::from)
@@ -828,13 +929,7 @@ pub(crate) fn click(app: &mut App, col: u16, row: u16) {
             Some(Control::Pin) => s.toggle_pin(),
             Some(Control::View(i) | Control::Group(i)) => s.select_view(i),
             Some(Control::Filter) => s.filtering = true,
-            Some(Control::Clear) => {
-                s.filtering = false;
-                s.filter.clear();
-                s.selected = 0;
-                s.scroll = 0;
-                s.rebuild();
-            }
+            Some(Control::Clear) => s.clear_filter(),
             None => {}
         }
     } else {
@@ -927,7 +1022,9 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
     let state = &mut app.custom_sidebar;
     let multi = state.views.len() > 1;
     let grouped = state.grouped();
-    state.height = (area.height as usize).saturating_sub(first + 1 + usize::from(expanded_footer));
+    let preview_rows = preview::height(state, area);
+    state.height = (area.height as usize)
+        .saturating_sub(first + 1 + usize::from(expanded_footer) + preview_rows);
     state.scroll_by(0);
     if state.height == 0 {
         return;
@@ -953,11 +1050,26 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
         );
     }
     let needle = state.filter.to_ascii_lowercase();
+    let term_for = |text: &str| {
+        if grouped && needle.contains(' ') {
+            let lower = text.to_ascii_lowercase();
+            needle
+                .split_whitespace()
+                .filter(|term| lower.contains(term))
+                .max_by_key(|s| s.len())
+                .unwrap_or_default()
+        } else {
+            needle.as_str()
+        }
+    };
     let total = state.visible.len();
     let thumb = (state.height * state.height / total.max(1)).clamp(1, state.height);
     let top = state.scroll * (state.height - thumb) / total.saturating_sub(state.height).max(1);
     let (track, slider) = ui.scrollbar_colors(bg, false, false);
     let mut over_row = None;
+    if state.keyboard_at != Some((app.mouse_col, app.mouse_row)) {
+        state.keyboard_at = None;
+    }
     for (n, &i) in state
         .visible
         .iter()
@@ -970,9 +1082,9 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
             && focused
             && !(grouped && state.row_target(i, w, None) == RowTarget::Info);
         let target = rect(n + first);
-        let mouse = target
-            .contains((app.mouse_col, app.mouse_row).into())
-            .then(|| (app.mouse_col - target.x) as usize);
+        let mouse = (state.keyboard_at.is_none()
+            && target.contains((app.mouse_col, app.mouse_row).into()))
+        .then(|| (app.mouse_col - target.x) as usize);
         let action = state.row_target(i, w, mouse);
         if mouse.is_some() {
             over_row = Some((i, action));
@@ -1070,7 +1182,16 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
         {
             branch.push_str("  ");
         }
-        let link = state.action_label(i, w);
+        let link: std::borrow::Cow<'static, str> = if let RowTarget::View(next) = action {
+            let caption = state.views[next].caption();
+            if w >= caption.width() + row.label.width() + 8 {
+                format!(" {caption} › ").into()
+            } else {
+                " › ".into()
+            }
+        } else {
+            state.action_label(i, w).into()
+        };
         let arrow = if (grouped || state.source_first()) && row.location.is_some() && w >= 18 {
             " ↗"
         } else {
@@ -1120,17 +1241,19 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
             0
         };
         let meter_room = bar_width + usize::from(bar_width > 0);
+        let name_term = term_for(&row.label);
+        let detail_term = term_for(&detail);
         let name = filtered_label(
             &row.label,
             budget.saturating_sub(room + usize::from(room > 0) + meter_room),
-            &needle,
+            name_term,
         );
         let gap = budget.saturating_sub(room + name.width() + meter_room);
         let mut spans = vec![Span::styled(
             format!("{}{branch}{mark} ", if selected { "▏" } else { " " }),
             base.fg(color).add_modifier(bold),
         )];
-        matched(&mut spans, name, &needle, label, hit);
+        matched(&mut spans, name, name_term, label, hit);
         spans.push(Span::raw(" ".repeat(gap)));
         if let Some(percent) = meter {
             let filled = (usize::from(percent.min(100)) * bar_width).div_ceil(100);
@@ -1146,8 +1269,8 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
         }
         matched(
             &mut spans,
-            filtered_label(&detail, room, &needle),
-            &needle,
+            filtered_label(&detail, room, detail_term),
+            detail_term,
             small,
             hit,
         );
@@ -1160,7 +1283,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
             spans.push(Span::styled(arrow, arrow_style));
         }
         if !link.is_empty() {
-            let button = if hovered && action == RowTarget::Follow {
+            let button = if hovered && matches!(action, RowTarget::Follow | RowTarget::View(_)) {
                 ui.badge_style(surface)
             } else {
                 let fill = crate::app_theme::lerp_color(surface, accent(1, surface), 0.12);
@@ -1293,6 +1416,7 @@ mod tests {
                 group: String::new(),
                 description: String::new(),
                 source_first: false,
+                share_trail: false,
                 language: Some("rtl".into()),
                 inspect: true,
             })
@@ -1457,6 +1581,7 @@ mod tests {
                 provider: "Navigator".into(),
                 description: "Open source".into(),
                 source_first: name == "Graph",
+                share_trail: group == "Signals",
                 language: Some("demo".into()),
                 inspect: true,
             });
@@ -1495,6 +1620,25 @@ mod tests {
         assert!(line.ends_with("↗ Follow ›  "), "{line}");
         click(&mut app, 31, 4);
         assert_eq!(app.custom_sidebar.trail.depth(), 1);
+        let s = &mut app.custom_sidebar;
+        s.pinned = true;
+        s.select_view(2);
+        assert!(s.pinned && s.trail.depth() == 1);
+        assert_eq!(s.trail.anchor.as_ref().unwrap().1["view"], "Uses");
+        s.select_view(0);
+        assert!(!s.pinned && s.trail.anchor.is_none());
+        s.trail = Trail::anchor(0, &json!({"view":"Outline","position":{"line":32}}));
+        s.inspect = decode(json!([{"label":"3 reads","openView":"Uses"}]));
+        s.views[2].owner = "other".into();
+        assert!(s.row_target(0, 37, None) == RowTarget::Info);
+        s.views[2].owner = "demo".into();
+        s.pinned = true;
+        s.rebuild();
+        assert!(s.row_target(0, 37, None) == RowTarget::View(2));
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let s = &app.custom_sidebar;
+        assert!(s.pinned && s.current == 2);
+        assert_eq!(s.trail.anchor.as_ref().unwrap().1["position"]["line"], 32);
     }
 
     #[test]
@@ -1845,6 +1989,16 @@ mod tests {
                 .any(|r| r.label == "o_result" && r.depth == 2)
         );
         capture(&mut app, "branches");
+        let s = &app.custom_sidebar;
+        let pos = (s.selected, s.scroll);
+        let open = s.trail.expanded.clone();
+        click_view(&mut app, "flow");
+        settle(&mut app);
+        click_view(&mut app, "graph");
+        settle(&mut app);
+        let s = &app.custom_sidebar;
+        assert_eq!(s.trail.expanded, open);
+        assert_eq!((s.selected, s.scroll), pos);
         for ch in "[94]".chars() {
             key(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
         }
@@ -1942,6 +2096,22 @@ mod tests {
         follow(&mut app, "cps_actions[94]");
         follow(&mut app, "cps_actions_o[94]");
         capture(&mut app, "decoder");
+        let depth = app.custom_sidebar.trail.depth();
+        for view in ["trace", "flow", "graph"] {
+            click_view(&mut app, view);
+            settle(&mut app);
+            let s = &app.custom_sidebar;
+            assert_eq!(s.trail.depth(), depth);
+            assert!(
+                s.inspect.iter().any(|r| r.label == "cps_actions_o[94]"),
+                "lost bit in {view}"
+            );
+            assert!(
+                s.inspect.iter().any(|r| r.source_line.is_some()),
+                "missing source preview in {view}"
+            );
+            capture(&mut app, &format!("decoder-{view}"));
+        }
         assert!(
             app.custom_sidebar
                 .inspect
@@ -1973,6 +2143,17 @@ mod tests {
                 .unwrap()
                 .ends_with("M0_agen_fu.sv")
         );
+        for view in ["trace", "graph"] {
+            click_view(&mut app, view);
+            settle(&mut app);
+            assert!(app.custom_sidebar.pinned);
+            assert!(
+                app.custom_sidebar
+                    .inspect
+                    .iter()
+                    .any(|r| r.label == "o_result")
+            );
+        }
         click(&mut app, 3, 0);
         settle(&mut app);
         assert!(
@@ -2289,6 +2470,18 @@ mod tests {
                 && a.custom_sidebar.requests == [None; 2]
         });
         capture(&mut app, "memory");
+        let before = (app.custom_sidebar.selected, app.custom_sidebar.scroll);
+        for ch in "signals 7b offset".chars() {
+            key(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+        }
+        let s = &app.custom_sidebar;
+        assert!(s.matches > 0 && s.visible.iter().any(|&i| s.row(i).label == "P0Offset"));
+        capture(&mut app, "memory-filter");
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(
+            (app.custom_sidebar.selected, app.custom_sidebar.scroll),
+            before
+        );
         for (width, height) in [(26, 18), (61, 28)] {
             let mut term =
                 ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
@@ -2308,6 +2501,24 @@ mod tests {
                 );
             }
         }
+        let s = &app.custom_sidebar;
+        let shortcut = s
+            .visible
+            .iter()
+            .position(|&i| s.row(i).open_view.as_deref() == Some("trace"))
+            .unwrap();
+        assert_eq!(s.row(s.visible[shortcut]).label, "2 writes · 1 read");
+        let y = (s.first_row() + shortcut - s.scroll) as u16;
+        app.mouse_col = 8;
+        app.mouse_row = y;
+        capture(&mut app, "memory-shortcut");
+        click(&mut app, 8, y);
+        settle(&mut app);
+        let s = &app.custom_sidebar;
+        assert_eq!(s.views[s.current].id, "trace");
+        assert_eq!(app.editor().unwrap().cursor_line, 152);
+        assert!(app.active_pane == ActivePane::Explorer);
+        app.mouse_row = 0;
         for id in ["graph", "flow", "trace"] {
             click_view(&mut app, id);
             settle(&mut app);
@@ -2329,6 +2540,17 @@ mod tests {
         app.mouse_col = 8;
         app.mouse_row = y;
         capture(&mut app, "memory-open");
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(46, 22)).unwrap();
+        term.draw(|f| draw(f, &mut app, f.area())).unwrap();
+        let peek = |term: &ratatui::Terminal<ratatui::backend::TestBackend>| {
+            (0..45)
+                .map(|x| term.backend().buffer()[(x, 20)].symbol())
+                .collect::<String>()
+        };
+        assert!(peek(&term).contains("assign p0_offset_r = P0Offset;"));
+        key(&mut app, KeyCode::Home, KeyModifiers::NONE);
+        term.draw(|f| draw(f, &mut app, f.area())).unwrap();
+        assert!(peek(&term).contains("logic [6:0] P0Offset;"));
         click(&mut app, 8, y);
         assert_eq!(app.editor().unwrap().cursor_line, 412);
         assert!(app.active_pane == ActivePane::Editor);
@@ -2605,7 +2827,25 @@ mod tests {
                                 .any(|r| r.label.contains("Decoder.cps_actions_o"))
                         );
                     }
+                    if id == "trace" {
+                        let binding = state
+                            .visible
+                            .iter()
+                            .position(|&i| state.row(i).label == "cps_dpmng_stage_hold_mask_i")
+                            .unwrap();
+                        app.mouse_row = (state.first_row() + binding - state.scroll) as u16;
+                        app.mouse_col = 8;
+                    }
                     term.draw(|f| draw(f, &mut app, f.area())).unwrap();
+                    if id == "trace" {
+                        let preview = |y: u16| {
+                            (0..37)
+                                .map(|x| term.backend().buffer()[(x, y)].symbol())
+                                .collect::<String>()
+                        };
+                        assert!(preview(19).contains(".cps_dpmng_stage_hold_mask_i("));
+                        assert!(preview(20).contains("cps_dpmng_stage_hold_mask),"));
+                    }
                     if std::env::var_os("VTCODE_DUMP_VIEWS").is_some() {
                         let saved = app.colors;
                         for theme in [
@@ -2617,6 +2857,10 @@ mod tests {
                             dump(id, theme.syntax_theme_key(), term.backend().buffer());
                         }
                         app.colors = saved;
+                    }
+                    if id == "trace" {
+                        app.mouse_row = 0;
+                        app.mouse_col = 0;
                     }
                     let buffer = term.backend().buffer();
                     println!(

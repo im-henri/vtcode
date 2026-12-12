@@ -29,7 +29,7 @@ pub(super) fn groups(views: &[View]) -> Vec<Group> {
 }
 
 impl View {
-    fn caption(&self) -> &str {
+    pub(super) fn caption(&self) -> &str {
         self.title.rsplit(" · ").next().unwrap_or(&self.title)
     }
     fn group_caption(&self) -> &str {
@@ -284,7 +284,13 @@ impl Header {
             } else {
                 " ⌕ "
             };
-            let message = if search_hover { "Type to filter" } else { desc };
+            let message = if search_hover && s.grouped() {
+                "Filter by name, group or detail"
+            } else if search_hover {
+                "Type to filter"
+            } else {
+                desc
+            };
             let label = clip(message, w.saturating_sub(1 + button.width()));
             let gap = w.saturating_sub(label.width() + button.width() + 1);
             f.render_widget(
@@ -337,6 +343,7 @@ pub(super) enum RowTarget {
     Branch,
     Follow,
     Source,
+    View(usize),
     Command,
     Info,
 }
@@ -390,6 +397,21 @@ impl State {
             RowTarget::Source
         } else if r.command.is_some() {
             RowTarget::Command
+        } else if let Some(id) = &r.open_view
+            && self.can_navigate(idx)
+            && self.trail.depth() == 0
+            && let Some(view) = self.views.get(self.current)
+            && view.inspect
+            && view.language.is_some()
+            && let Some(next) = self.views.iter().position(|v| {
+                v.owner == view.owner
+                    && v.language == view.language
+                    && v.inspect
+                    && v.id == *id
+                    && v.id != view.id
+            })
+        {
+            RowTarget::View(next)
         } else {
             RowTarget::Info
         }
@@ -404,10 +426,20 @@ pub(super) fn footer(f: &mut Frame, app: &App, area: Rect, over: Option<(usize, 
     let room = w.saturating_sub(2);
     let muted = Style::default().bg(bg).fg(ui.description_color(bg));
     let accent = muted.fg(ui.readable_foreground(ui.chart_color(1, bg), bg, 4.5));
-    let selected = over.or_else(|| {
-        let &i = s.visible.get(s.selected)?;
-        (app.active_pane == ActivePane::Explorer).then(|| (i, s.row_target(i, w, None)))
-    });
+    let selected = over
+        .or_else(|| {
+            let &i = s.visible.get(s.selected)?;
+            (app.active_pane == ActivePane::Explorer).then(|| (i, s.row_target(i, w, None)))
+        })
+        .or_else(|| {
+            s.visible
+                .iter()
+                .skip(s.scroll)
+                .take(s.height)
+                .find(|&&i| s.row(i).kind == "focus" && s.row(i).location.is_some())
+                .map(|&i| (i, RowTarget::Source))
+        });
+    let peek_rows = preview::height(s, area);
     let mut desc = String::new();
     let mut help = if s.pinned {
         "Space  Resume following"
@@ -496,6 +528,15 @@ pub(super) fn footer(f: &mut Frame, app: &App, area: Rect, over: Option<(usize, 
                     "Enter  In sidebar only"
                 };
             }
+            RowTarget::View(next) => {
+                let name = s.views[next].caption();
+                desc = if let Some(focus) = s.inspect.iter().find(|r| r.kind == "focus") {
+                    format!("Show {name} for {}", focus.label)
+                } else {
+                    format!("Show {name}")
+                };
+                help = "Enter  In sidebar only";
+            }
             RowTarget::Command => {
                 desc = row.label.clone();
                 help = "Enter  Run command";
@@ -509,11 +550,16 @@ pub(super) fn footer(f: &mut Frame, app: &App, area: Rect, over: Option<(usize, 
     if !s.status.is_empty() {
         desc.clone_from(&s.status);
     } else if s.filtering || !s.filter.is_empty() {
-        if over.is_none() {
+        if desc.is_empty() {
             desc = format!("{} matches", s.matches);
         }
-        help = "Esc  Clear filter";
-    } else if area.contains((app.mouse_col, app.mouse_row).into())
+        help = if w >= 33 && matches!(selected, Some((_, RowTarget::Source))) {
+            "Enter  Open    Esc  Clear filter"
+        } else {
+            "Esc  Clear filter"
+        };
+    } else if s.keyboard_at.is_none()
+        && area.contains((app.mouse_col, app.mouse_row).into())
         && app.mouse_row == area.y
         && w >= 18
         && app.mouse_col >= area.right() - 8
@@ -526,6 +572,12 @@ pub(super) fn footer(f: &mut Frame, app: &App, area: Rect, over: Option<(usize, 
         }
         .into();
         help = "Space  Toggle pin";
+    } else if over.is_none() && app.active_pane != ActivePane::Explorer && selected.is_some() {
+        help = if s.pinned {
+            "Unpin to follow the editor"
+        } else {
+            "↗ Open source   ▸ Expand"
+        };
     } else if desc.is_empty() {
         desc = if s.pinned {
             "Pinned to this result".into()
@@ -535,9 +587,18 @@ pub(super) fn footer(f: &mut Frame, app: &App, area: Rect, over: Option<(usize, 
     }
     let line = |y| Rect::new(area.x, y, area.width, 1);
     if area.height >= 14 {
+        let source = selected.filter(|&(i, target)| {
+            target == RowTarget::Source && s.row(i).location.is_some() && s.status.is_empty()
+        });
+        let mut offset = 0;
+        if peek_rows > 0
+            && let Some((i, _)) = source
+        {
+            offset = preview::draw(f, app, area, i, peek_rows);
+        }
         f.render_widget(
             Paragraph::new(format!(" {}", symbol_label(&desc, room))).style(accent),
-            line(area.bottom() - 2),
+            line(area.bottom() - 2 - offset),
         );
     }
     f.render_widget(
