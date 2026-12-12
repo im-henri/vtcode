@@ -33,6 +33,8 @@ pub(crate) struct DeskLayout {
     pub search_replace: String,
     pub search_include: String,
     pub search_exclude: String,
+    #[serde(default)]
+    pub search_extensions: [Option<String>; 2],
 }
 
 impl DeskLayout {
@@ -79,6 +81,7 @@ impl DeskLayout {
         );
         swap(&mut self.search_include, &mut app.search_include_pattern);
         swap(&mut self.search_exclude, &mut app.search_exclude_pattern);
+        swap(&mut self.search_extensions, &mut app.search_extensions);
     }
 }
 
@@ -526,6 +529,7 @@ impl App {
             layout.search_replace = current.search_replace;
             layout.search_include = current.search_include;
             layout.search_exclude = current.search_exclude;
+            layout.search_extensions = current.search_extensions;
             self.apply_desk_layout(layout);
         }
     }
@@ -733,6 +737,7 @@ impl App {
             search_replace: self.global_search_replace_query.clone(),
             search_include: self.search_include_pattern.clone(),
             search_exclude: self.search_exclude_pattern.clone(),
+            search_extensions: self.search_extensions.clone(),
         }
     }
 
@@ -771,19 +776,14 @@ impl App {
         self.replace_cursor = self.replace_query.len();
         self.replace_selection_anchor = None;
         self.global_search_query = layout.search;
-        for field in 0..4 {
+        for field in 0..6 {
             self.global_search_field_history_mut(field).edited();
         }
         self.global_search_replace_query = layout.search_replace;
         self.search_include_pattern = layout.search_include;
         self.search_exclude_pattern = layout.search_exclude;
-        self.global_search_field_cursors = [
-            self.global_search_query.len(),
-            self.global_search_replace_query.len(),
-            self.search_include_pattern.len(),
-            self.search_exclude_pattern.len(),
-        ];
-        self.global_search_field_selection_anchors = [None; 4];
+        self.search_extensions = layout.search_extensions;
+        self.reset_global_search_cursors();
         self.global_search_active = self.show_explorer && self.sidebar_view == SidebarView::Search;
         if self.detached_window_id().is_some() {
             self.global_search_active = false;
@@ -957,6 +957,7 @@ impl App {
             layout.search_replace.clear();
             layout.search_include.clear();
             layout.search_exclude.clear();
+            layout.search_extensions = Default::default();
         }
         self.desks.items.push(Desk {
             id,

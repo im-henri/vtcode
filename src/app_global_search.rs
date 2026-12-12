@@ -526,8 +526,14 @@ impl App {
         let whole_word = self.global_search_whole_word;
         let is_regex = self.global_search_regex;
         let root = self.explorer.root.clone();
-        let include = self.search_include_pattern.clone();
-        let exclude = self.search_exclude_pattern.clone();
+        let include = crate::search_paths::combined_filter(
+            &self.search_include_pattern,
+            self.search_extensions[0].as_deref(),
+        );
+        let exclude = crate::search_paths::combined_filter(
+            &self.search_exclude_pattern,
+            self.search_extensions[1].as_deref(),
+        );
         let settings = self.settings_for_scope(crate::settings::SettingsScope::Workspace);
         let follow_links = settings.search_follow_symlinks.unwrap_or(true);
         let max_results = self.max_global_search_results;
@@ -1908,6 +1914,73 @@ mod tests {
 
         assert!(!app.bg_global_search_running);
         assert_eq!(app.global_search_results.len(), 3);
+    }
+
+    #[test]
+    fn workspace_search_intersects_paths_with_extensions_and_excludes_either() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        for file in [
+            "other/outside.rs",
+            "src/main.rs",
+            "src/nested/keep.ts",
+            "src/skip/test.rs",
+            "src/ignored.log",
+            "src/unrelated.txt",
+            "src/archive.log/keep.rs",
+            "src/lib.rs/skip.txt",
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "needle").unwrap();
+        }
+        let mut app = App::new(root.to_owned());
+        for file in [
+            "src/open.rs",
+            "other/open.rs",
+            "src/open.txt",
+            "src/open.log",
+        ] {
+            let mut editor = crate::editor::Editor::test_with_text("draft needle");
+            editor.file_path = Some(root.join(file));
+            app.tabs.push(crate::app::Tab::new_file(editor));
+        }
+        app.global_search_query = "needle".into();
+        app.search_include_pattern = "./src".into();
+        app.search_exclude_pattern = "./src/skip".into();
+        app.search_extensions = [Some("rs, .ts, *.log".into()), Some("log".into())];
+        for joined in [false, true] {
+            if joined {
+                for filter in crate::app_search_fields::Filter::ALL {
+                    app.toggle_search_filter(filter);
+                }
+            }
+            app.update_global_search();
+            app.wait_for_background(std::time::Duration::from_secs(5), |app| {
+                !app.bg_global_search_running
+            });
+            let mut found = app
+                .global_search_results
+                .iter()
+                .map(|hit| {
+                    hit.file_path
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                })
+                .collect::<Vec<_>>();
+            found.sort();
+            assert_eq!(
+                found,
+                [
+                    "src/archive.log/keep.rs",
+                    "src/main.rs",
+                    "src/nested/keep.ts",
+                    "src/open.rs"
+                ]
+            );
+        }
     }
 
     #[test]

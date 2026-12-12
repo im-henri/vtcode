@@ -82,7 +82,7 @@ and scroll position, including when opening it from the explorer or file picker.
 
 File search and workspace search each remember their last 50 queries per
 workspace, including after restarting VTCode. Workspace search also keeps separate
-histories for replacement text and the include/exclude paths. Use **↑/↓** in the
+histories for replacement text, paths, and file extensions. Use **↑/↓** in the
 Find field or any workspace search field to recall history; **Alt+↑/↓** navigates
 workspace search results.
 
@@ -118,6 +118,17 @@ Build output and other hidden files remain searchable unless an explicit pattern
 excludes them. `.gitignore`, `.ignore`, parent ignore files, and global Git ignore
 rules never filter these searches. The search view's include and exclude fields
 further narrow the results. Local and remote SSH workspaces use the same rules.
+
+Click **Split** (⊞ in a narrow sidebar) beside **files to include** or
+**files to exclude** to edit paths and file extensions on separate rows.
+Enter extensions separated by commas, such as `rs, toml`. The forms `.rs`
+and `*.rs` also work. Standalone extension globs move into the extensions
+field when you split. A scoped glob like `src/*.rs` stays in the paths field.
+
+With **paths to include** set to `./src` and **file extensions** set to `rs`,
+search finds only Rust files under `src`. Exclusions apply when either the
+path or the extension matches. Click **Join** (⊟) to return to a single field.
+The combined form `./src, ext:rs` keeps the extension restriction in effect.
 
 **Find and navigate:** quick file/symbol search, back/forward history, and find/replace across files. Explorer's **Find by Name…** filters filenames with substring, fuzzy, or regex matching. Right-click a folder to search only that folder and its descendants (or a file to search its containing folder). Edit the **In:** path (Alt+P) and press Enter to change folders; relative and absolute paths are supported. Clear the path or use **Workspace** (Alt+W) to search the workspace. **Find in Folder…** searches file contents.
 

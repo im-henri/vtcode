@@ -910,13 +910,7 @@ impl App {
                 self.global_search_stopped = false;
                 self.global_search_selected = 0;
                 self.global_search_scroll = 0;
-                self.global_search_field_cursors = [
-                    self.global_search_query.len(),
-                    self.global_search_replace_query.len(),
-                    self.search_include_pattern.len(),
-                    self.search_exclude_pattern.len(),
-                ];
-                self.global_search_field_selection_anchors = [None; 4];
+                self.reset_global_search_cursors();
                 self.focus_global_search();
             }
             "global_replace" => {

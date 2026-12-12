@@ -356,7 +356,11 @@ fn builder(
             };
             let included = in_scope
                 && !settings.excludes(&candidate, &workspace)
-                && !excludes.excludes_with_aliases(&candidate, &workspace, &path_aliases);
+                && !(if is_dir {
+                    excludes.excludes_path(&candidate, &workspace, &path_aliases)
+                } else {
+                    excludes.excludes_with_aliases(&candidate, &workspace, &path_aliases)
+                });
             if included
                 && entry.path_is_symlink()
                 && let Some(aliases) = &open_aliases

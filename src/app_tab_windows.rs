@@ -133,6 +133,7 @@ impl App {
         layout.search_replace.clear();
         layout.search_include.clear();
         layout.search_exclude.clear();
+        layout.search_extensions = Default::default();
         self.groups.push(pane);
         self.desks.items.push(Desk {
             id,

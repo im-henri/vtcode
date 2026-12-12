@@ -1023,7 +1023,7 @@ impl App {
             }
             TextInputId::GlobalSearch(field) => {
                 self.search_input_focused = false;
-                self.search_focus_field = field.min(3);
+                self.search_focus_field = field.min(5);
                 self.global_search_active = true;
                 self.global_search_results_focused = false;
                 self.active_pane = crate::app::ActivePane::Explorer;
@@ -1956,6 +1956,8 @@ mod tests {
         TextInputId::GlobalSearch(1),
         TextInputId::GlobalSearch(2),
         TextInputId::GlobalSearch(3),
+        TextInputId::GlobalSearch(4),
+        TextInputId::GlobalSearch(5),
         TextInputId::ExplorerFind,
         TextInputId::ExplorerFindPath,
         TextInputId::GitBranch,

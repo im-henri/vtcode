@@ -87,7 +87,6 @@ pub(crate) fn handle_global_search_key(app: &mut App, code: KeyCode, modifiers: 
     let ctrl = modifiers.contains(KeyModifiers::CONTROL);
     let alt = modifiers.contains(KeyModifiers::ALT);
     let sidebar_search = app.show_explorer && app.sidebar_view == crate::app::SidebarView::Search;
-    let replace_hidden = sidebar_search && !app.global_search_replace_visible;
     match code {
         KeyCode::Esc => {
             app.push_global_search_history();
@@ -107,34 +106,29 @@ pub(crate) fn handle_global_search_key(app: &mut App, code: KeyCode, modifiers: 
                 app.close_global_search();
             }
         }
-        KeyCode::Tab => {
-            if (!sidebar_search || app.search_focus_field == 3)
-                && !app.global_search_results.is_empty()
-            {
-                app.focus_global_search_results();
-                app.ensure_global_search_selection_visible();
-                app.reveal_global_search_selection();
-            } else if sidebar_search {
-                app.search_focus_field = (app.search_focus_field + 1) % 4;
-                if replace_hidden && app.search_focus_field == 1 {
-                    app.search_focus_field = 2;
-                }
-            }
-        }
-        KeyCode::BackTab => {
-            if sidebar_search {
-                app.search_focus_field = if app.search_focus_field == 0 {
-                    3
-                } else {
-                    app.search_focus_field - 1
-                };
-                if replace_hidden && app.search_focus_field == 1 {
-                    app.search_focus_field = 0;
-                }
+        KeyCode::Tab | KeyCode::BackTab => {
+            let reverse = code == KeyCode::BackTab || modifiers.contains(KeyModifiers::SHIFT);
+            let next = if !sidebar_search {
+                None
+            } else if reverse {
+                app.global_search_fields()
+                    .rev()
+                    .skip_while(|&field| field != app.search_focus_field)
+                    .nth(1)
+                    .or_else(|| app.global_search_fields().next_back())
+            } else {
+                app.global_search_fields()
+                    .skip_while(|&field| field != app.search_focus_field)
+                    .nth(1)
+            };
+            if let Some(field) = next {
+                app.search_focus_field = field;
             } else if !app.global_search_results.is_empty() {
                 app.focus_global_search_results();
                 app.ensure_global_search_selection_visible();
                 app.reveal_global_search_selection();
+            } else if sidebar_search {
+                app.search_focus_field = 0;
             }
         }
         KeyCode::Up if modifiers.is_empty() || modifiers == KeyModifiers::ALT => {
@@ -318,7 +312,7 @@ pub(crate) fn handle_global_search_results_key(
                 && app.show_explorer
                 && app.sidebar_view == crate::app::SidebarView::Search
             {
-                3
+                app.global_search_fields().next_back().unwrap_or(0)
             } else {
                 0
             };
@@ -691,13 +685,7 @@ pub(crate) fn handle_editor_key(app: &mut App, code: KeyCode, modifiers: KeyModi
                 app.global_search_selected = 0;
                 app.global_search_scroll = 0;
                 app.search_focus_field = 0;
-                app.global_search_field_cursors = [
-                    app.global_search_query.len(),
-                    app.global_search_replace_query.len(),
-                    app.search_include_pattern.len(),
-                    app.search_exclude_pattern.len(),
-                ];
-                app.global_search_field_selection_anchors = [None; 4];
+                app.reset_global_search_cursors();
                 return;
             }
             KeyCode::Char('h' | 'H') => {
@@ -719,13 +707,7 @@ pub(crate) fn handle_editor_key(app: &mut App, code: KeyCode, modifiers: KeyModi
                 app.global_search_selected = 0;
                 app.global_search_scroll = 0;
                 app.search_focus_field = 1;
-                app.global_search_field_cursors = [
-                    app.global_search_query.len(),
-                    app.global_search_replace_query.len(),
-                    app.search_include_pattern.len(),
-                    app.search_exclude_pattern.len(),
-                ];
-                app.global_search_field_selection_anchors = [None; 4];
+                app.reset_global_search_cursors();
                 return;
             }
             KeyCode::Char('e' | 'E') => {

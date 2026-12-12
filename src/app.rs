@@ -433,6 +433,7 @@ pub(crate) struct App {
     pub(crate) global_search_replace_history: crate::search_history::History,
     pub(crate) search_include_history: crate::search_history::History,
     pub(crate) search_exclude_history: crate::search_history::History,
+    pub(crate) search_extension_history: [crate::search_history::History; 2],
     pub global_search_error: Option<String>,
     pub global_search_replace_query: String,
     pub global_search_replace_visible: bool,
@@ -452,9 +453,11 @@ pub(crate) struct App {
     pub large_file_analysis_timeout_ms: u64,
     pub search_include_pattern: String,
     pub search_exclude_pattern: String,
-    pub search_focus_field: u8, // 0=query, 1=replace, 2=include, 3=exclude
-    pub global_search_field_cursors: [usize; 4], // byte cursors for query/replace/include/exclude
-    pub global_search_field_selection_anchors: [Option<usize>; 4], // byte selection anchors
+    /// Include and exclude extensions. None keeps the corresponding filter combined.
+    pub(crate) search_extensions: [Option<String>; 2],
+    pub search_focus_field: u8, // 0=query, 1=replace, 2/3=include/exclude, 4/5=extensions
+    pub global_search_field_cursors: [usize; 6],
+    pub global_search_field_selection_anchors: [Option<usize>; 6],
     pub hovered_global_search_close: bool,
     // Go to symbol (Ctrl+Shift+O)
     pub symbol_list_active: bool,
@@ -1560,6 +1563,7 @@ impl App {
             global_search_replace_history: Default::default(),
             search_include_history: Default::default(),
             search_exclude_history: Default::default(),
+            search_extension_history: Default::default(),
             global_search_error: None,
             global_search_replace_query: String::new(),
             global_search_replace_visible: true,
@@ -1577,9 +1581,10 @@ impl App {
             large_file_analysis_timeout_ms: crate::editor::DEFAULT_LARGE_FILE_ANALYSIS_TIMEOUT_MS,
             search_include_pattern: String::new(),
             search_exclude_pattern: String::new(),
+            search_extensions: Default::default(),
             search_focus_field: 0,
-            global_search_field_cursors: [0; 4],
-            global_search_field_selection_anchors: [None; 4],
+            global_search_field_cursors: [0; 6],
+            global_search_field_selection_anchors: [None; 6],
             hovered_global_search_close: false,
             symbol_list_active: false,
             symbol_list_query: String::new(),

@@ -1841,21 +1841,6 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                     // Handle search panel clicks
                     if app.sidebar_view == crate::app::SidebarView::Search {
                         app.active_pane = ActivePane::Explorer;
-                        let inner_y = exp_area.y;
-                        let inner_x = crate::ui_search_panel::search_form_left(exp_area);
-                        macro_rules! focus_search_field {
-                            ($field:expr, $label:expr) => {{
-                                app.focus_text_input(crate::text_input::TextInputId::GlobalSearch(
-                                    $field,
-                                ));
-                                let label_width = UnicodeWidthStr::width($label) as u16;
-                                let text_start = inner_x.saturating_add(label_width);
-                                app.global_search_set_field_cursor_char_index(
-                                    $field,
-                                    col.saturating_sub(text_start) as usize,
-                                );
-                            }};
-                        }
                         if crate::ui_search_controls::handle_click(
                             app,
                             crate::ui_search_controls::SearchScope::Workspace,
@@ -1864,21 +1849,16 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                         ) {
                             return;
                         }
-                        let hidden_rows = u16::from(!app.global_search_replace_visible);
-                        if row == inner_y + 1 {
-                            focus_search_field!(0, " ");
-                            return;
-                        }
-                        if app.global_search_replace_visible && row == inner_y + 2 {
-                            focus_search_field!(1, " ");
-                            return;
-                        }
-                        if row == inner_y + 4 - hidden_rows {
-                            focus_search_field!(2, " ");
-                            return;
-                        }
-                        if row == inner_y + 6 - hidden_rows {
-                            focus_search_field!(3, " ");
+                        if let Some((field, x)) =
+                            crate::ui_search_panel::field_at_row(app, exp_area, row)
+                        {
+                            app.focus_text_input(crate::text_input::TextInputId::GlobalSearch(
+                                field,
+                            ));
+                            app.global_search_set_field_cursor_char_index(
+                                field,
+                                col.saturating_sub(x.saturating_add(1)) as usize,
+                            );
                             return;
                         }
                         let results_start =

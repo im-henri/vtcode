@@ -1930,7 +1930,7 @@ impl App {
         self.clear_file_search_results();
         self.clear_global_search();
         self.search_history = Default::default();
-        for field in 0..4 {
+        for field in 0..6 {
             *self.global_search_field_history_mut(field) = Default::default();
         }
         self.search_query.clear();
@@ -1942,8 +1942,8 @@ impl App {
         self.global_search_replace_query.clear();
         self.search_include_pattern.clear();
         self.search_exclude_pattern.clear();
-        self.global_search_field_cursors = [0; 4];
-        self.global_search_field_selection_anchors = [None; 4];
+        self.search_extensions = Default::default();
+        self.reset_global_search_cursors();
         self.search_focus_field = 0;
         self.global_search_replace_visible = false;
         self.symbol_list_active = false;

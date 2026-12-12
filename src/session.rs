@@ -209,6 +209,8 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub search_exclude_history: Vec<String>,
     #[serde(default)]
+    pub search_extension_history: [Vec<String>; 2],
+    #[serde(default)]
     pub global_search_query: String,
     #[serde(default)]
     pub global_search_replace_query: String,
@@ -216,6 +218,8 @@ pub struct Session {
     pub search_include_pattern: String,
     #[serde(default)]
     pub search_exclude_pattern: String,
+    #[serde(default)]
+    pub search_extensions: [Option<String>; 2],
     #[serde(default)]
     pub search_focus_field: u8,
     // Split pane state

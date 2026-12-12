@@ -1,4 +1,5 @@
 use crate::app::{ActivePane, App, SidebarView};
+use crate::app_search_fields::Filter;
 use crate::text_input::TextInputId;
 use crate::theme_workbench::ColorLayer;
 use crate::ui_search_controls::{SearchControl, SearchScope, draw_button};
@@ -15,7 +16,6 @@ use ratatui::{
 const SEARCH_TOGGLE_WIDTH: u16 = 3;
 const SEARCH_TOGGLE_COUNT: u16 = 3;
 const SEARCH_DIVIDER_GAP: u16 = 1;
-const SEARCH_RESULTS_OFFSET: u16 = 8;
 const SEARCH_FORM_INSET: u16 = 3;
 const SEARCH_MIN_WIDTH: u16 = 12;
 
@@ -26,14 +26,88 @@ pub(crate) struct ScrollDrag {
     grab: u16,
 }
 
-pub(crate) fn search_form_left(panel_area: Rect) -> u16 {
-    panel_area.x.saturating_add(SEARCH_FORM_INSET)
+fn inset(r: Rect) -> Rect {
+    Rect::new(
+        r.x.saturating_add(SEARCH_FORM_INSET),
+        r.y,
+        r.width.saturating_sub(SEARCH_FORM_INSET + 2),
+        1,
+    )
+}
+
+struct FilterRows {
+    filter: Filter,
+    heading: Rect,
+    button: Rect,
+    paths: Rect,
+    extensions: Option<(Rect, Rect)>,
+}
+
+/// Stack the inputs so both can use the sidebar width. On short panels
+/// put the extension label on its input row to leave room for results.
+fn filter_rows(app: &App, panel: Rect) -> ([FilterRows; 2], u16) {
+    let first = 2 + u16::from(app.global_search_replace_visible);
+    let split_count = app.search_extensions.iter().flatten().count() as u16;
+    let compact = panel.height < first + 4 + 2 * split_count + 3;
+    let mut y = panel.y.saturating_add(first);
+    let mut next = || {
+        let row = inset(Rect::new(panel.x, y, panel.width, 1));
+        y = y.saturating_add(1);
+        row
+    };
+    let rows = Filter::ALL.map(|filter| {
+        let mut heading = next();
+        let width = if heading.width >= 24 {
+            7
+        } else {
+            3.min(heading.width)
+        };
+        heading.width -= width;
+        let button = Rect::new(heading.right(), heading.y, width, 1);
+        let paths = next();
+        let extensions = filter.split(app).then(|| {
+            let mut label = next();
+            if compact {
+                let mut field = label;
+                label.width = label.width.min(4);
+                field.x = label.right();
+                field.width -= label.width;
+                (label, field)
+            } else {
+                (label, next())
+            }
+        });
+        FilterRows {
+            filter,
+            heading,
+            button,
+            paths,
+            extensions,
+        }
+    });
+    (rows, y)
 }
 
 pub(crate) fn search_results_start_y(app: &App, panel_area: Rect) -> u16 {
-    panel_area
-        .y
-        .saturating_add(SEARCH_RESULTS_OFFSET - u16::from(!app.global_search_replace_visible))
+    filter_rows(app, panel_area).1.saturating_add(1)
+}
+
+pub(crate) fn field_at_row(app: &App, panel: Rect, row: u16) -> Option<(u8, u16)> {
+    let offset = row.checked_sub(panel.y)?;
+    if offset == 1 || offset == 2 && app.global_search_replace_visible {
+        return Some(((offset - 1) as u8, inset(panel).x));
+    }
+    for group in filter_rows(app, panel).0 {
+        if row == group.paths.y {
+            return Some((group.filter.path_field(), group.paths.x));
+        }
+        if let Some((_, field)) = group.extensions
+            && row == field.y
+        {
+            return Some((group.filter.extension_field(), field.x));
+        }
+    }
+    None
 }
 
 fn results_area(app: &App, panel: Rect) -> Rect {
@@ -265,14 +339,6 @@ pub(crate) fn draw_search_panel(f: &mut Frame, app: &mut App, area: Rect) {
         );
     }
 
-    let inset = |r: Rect| {
-        Rect::new(
-            search_form_left(r),
-            r.y,
-            r.width.saturating_sub(SEARCH_FORM_INSET.saturating_add(2)),
-            1,
-        )
-    };
     let replace_toggle_label = if app.global_search_replace_visible {
         "▾"
     } else {
@@ -365,23 +431,70 @@ pub(crate) fn draw_search_panel(f: &mut Frame, app: &mut App, area: Rect) {
         );
     }
 
-    let hidden_rows = u16::from(!app.global_search_replace_visible);
-    f.render_widget(
-        Paragraph::new("files to include").style(Style::default().fg(fg).bg(bg)),
-        inset(row(3 - hidden_rows)),
-    );
-    draw_field(f, app, inset(row(4 - hidden_rows)), 2, "e.g. *.rs, src/**");
-    f.render_widget(
-        Paragraph::new("files to exclude").style(Style::default().fg(fg).bg(bg)),
-        inset(row(5 - hidden_rows)),
-    );
-    draw_field(
-        f,
-        app,
-        inset(row(6 - hidden_rows)),
-        3,
-        "e.g. target, **/*.lock",
-    );
+    let (filters, summary_y) = filter_rows(app, area);
+    let label_style = Style::default().fg(fg).bg(bg);
+    for group in filters {
+        let split = group.extensions.is_some();
+        let (heading, example, extensions) = match (group.filter, split) {
+            (Filter::Include, false) => ("files to include", "e.g. *.rs, src/**", ""),
+            (Filter::Exclude, false) => ("files to exclude", "e.g. target, **/*.lock", ""),
+            (Filter::Include, true) => ("paths to include", "e.g. src/**, tests", "e.g. rs, toml"),
+            (Filter::Exclude, true) => ("paths to exclude", "e.g. target, build", "e.g. lock, log"),
+        };
+        let heading = if group.heading.width < heading.len() as u16 {
+            match group.filter {
+                Filter::Include => "include",
+                Filter::Exclude => "exclude",
+            }
+        } else {
+            heading
+        };
+        f.render_widget(
+            Paragraph::new(heading).style(label_style),
+            group.heading.intersection(area),
+        );
+        let button_label = match (split, group.button.width >= 7) {
+            (false, true) => "Split",
+            (true, true) => "Join",
+            (false, false) => "⊞",
+            (true, false) => "⊟",
+        };
+        draw_button(
+            f,
+            app,
+            SearchScope::Workspace,
+            SearchControl::SplitFilter(group.filter),
+            group.button.intersection(area),
+            button_label,
+            split,
+            false,
+        );
+        draw_field(
+            f,
+            app,
+            group.paths.intersection(area),
+            group.filter.path_field(),
+            example,
+        );
+        if let Some((label, field)) = group.extensions {
+            let text = if label.width < 15 {
+                "ext"
+            } else {
+                "file extensions"
+            };
+            f.render_widget(
+                Paragraph::new(text).style(label_style),
+                label.intersection(area),
+            );
+            draw_field(
+                f,
+                app,
+                field.intersection(area),
+                group.filter.extension_field(),
+                extensions,
+            );
+        }
+    }
 
     let count = app.global_search_results.len();
     let files = app.global_search_results.file_count();
@@ -419,12 +532,15 @@ pub(crate) fn draw_search_panel(f: &mut Frame, app: &mut App, area: Rect) {
             }),
         ))
         .style(Style::default().bg(bg)),
-        row(7 - hidden_rows),
+        Rect::new(area.x, summary_y, area.width, 1).intersection(area),
     );
     draw_results(f, app, results_area);
 }
 
 fn draw_field(f: &mut Frame, app: &mut App, area: Rect, field: u8, placeholder: &str) {
+    if area.is_empty() {
+        return;
+    }
     let focused = app.global_search_active && app.search_focus_field == field;
     let input_bg = app
         .colors
@@ -440,13 +556,8 @@ fn draw_field(f: &mut Frame, app: &mut App, area: Rect, field: u8, placeholder: 
     .border(input_bg)
     .unwrap_or(input_bg);
     let prefix = if focused { "▏" } else { " " };
-    let index = field.min(3) as usize;
-    let text = match index {
-        0 => &app.global_search_query,
-        1 => &app.global_search_replace_query,
-        2 => &app.search_include_pattern,
-        _ => &app.search_exclude_pattern,
-    };
+    let index = field as usize;
+    let text = app.global_search_field_text(field);
     let cursor = app.global_search_field_cursors[index];
     let anchor = app.global_search_field_selection_anchors[index];
     let cursor_glyph = if focused && app.cursor_visible {
@@ -698,7 +809,7 @@ mod tests {
                     app.global_search_replace_query = text.clone();
                     app.search_include_pattern = text.clone();
                     app.search_exclude_pattern = text.clone();
-                    app.global_search_field_cursors = [text.len(); 4];
+                    app.global_search_field_cursors = [text.len(); 6];
                     let mut terminal = Terminal::new(TestBackend::new(width, 14)).unwrap();
                     for field in 0..4 {
                         app.search_focus_field = field;
@@ -974,6 +1085,34 @@ mod tests {
     }
 
     #[test]
+    fn split_filters_keep_their_hit_targets_on_short_and_narrow_panels() {
+        let mut app = App::test_new();
+        app.search_extensions = [Some("rs".into()), Some("lock".into())];
+        for (width, height) in [(16, 12), (25, 16), (48, 12), (48, 24)] {
+            for replace in [false, true] {
+                app.global_search_replace_visible = replace;
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                let panel = Rect::new(0, 0, width, height);
+                app.text_input_regions.clear();
+                terminal
+                    .draw(|frame| draw_search_panel(frame, &mut app, panel))
+                    .unwrap();
+                let mut last_y = 0;
+                for field in [2, 4, 3, 5] {
+                    let area = app
+                        .text_input_area(TextInputId::GlobalSearch(field))
+                        .unwrap();
+                    assert!(area.y > last_y && area.y < search_results_start_y(&app, panel));
+                    assert_eq!(field_at_row(&app, panel, area.y).unwrap().0, field);
+                    assert!(area.right() < panel.right());
+                    last_y = area.y;
+                }
+                assert!(search_results_start_y(&app, panel) < height);
+            }
+        }
+    }
+
+    #[test]
     fn overflowing_results_draw_a_sleek_scrollbar_inside_the_seam() {
         let mut app = App::test_new();
         app.sidebar_view = crate::app::SidebarView::Search;
@@ -1000,10 +1139,12 @@ mod tests {
 
         let scrollbar_x = width - 2;
         let buffer = terminal.backend().buffer();
-        assert!((SEARCH_RESULTS_OFFSET..height).all(|y| {
-            buffer
-                .cell((scrollbar_x, y))
-                .is_some_and(|cell| cell.symbol() == "▐")
-        }));
+        assert!(
+            (search_results_start_y(&app, buffer.area)..height).all(|y| {
+                buffer
+                    .cell((scrollbar_x, y))
+                    .is_some_and(|cell| cell.symbol() == "▐")
+            })
+        );
     }
 }

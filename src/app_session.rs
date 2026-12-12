@@ -1871,6 +1871,11 @@ impl App {
             search_exclude_history: self
                 .search_exclude_history
                 .saved(&self.search_exclude_pattern),
+            search_extension_history: std::array::from_fn(|i| {
+                self.search_extension_history[i]
+                    .saved(self.search_extensions[i].as_deref().unwrap_or_default())
+            }),
+            search_extensions: self.search_extensions.clone(),
             global_search_query: self.global_search_query.clone(),
             global_search_replace_query: self.global_search_replace_query.clone(),
             search_include_pattern: self.search_include_pattern.clone(),
@@ -2060,16 +2065,11 @@ impl App {
         self.global_search_replace_query = session.global_search_replace_query.clone();
         self.search_include_pattern = session.search_include_pattern.clone();
         self.search_exclude_pattern = session.search_exclude_pattern.clone();
-        self.search_focus_field = session.search_focus_field.min(3);
+        self.search_extensions = session.search_extensions.clone();
+        self.search_focus_field = session.search_focus_field;
         self.sync_activity_bar_selection();
         self.global_search_active = self.show_explorer && self.sidebar_view == SidebarView::Search;
-        self.global_search_field_cursors = [
-            self.global_search_query.len(),
-            self.global_search_replace_query.len(),
-            self.search_include_pattern.len(),
-            self.search_exclude_pattern.len(),
-        ];
-        self.global_search_field_selection_anchors = [None; 4];
+        self.reset_global_search_cursors();
         if self.show_explorer && self.sidebar_view == SidebarView::SourceControl {
             self.refresh_source_control_async();
             if self.repositories.active.is_some() {
@@ -2653,9 +2653,9 @@ mod tests {
         assert_eq!(restored.search_focus_field, 3);
         assert_eq!(
             restored.global_search_field_cursors,
-            [4, 4, "src\\**\\*.rs".len(), "target".len()]
+            [4, 4, "src\\**\\*.rs".len(), "target".len(), 0, 0]
         );
-        assert_eq!(restored.global_search_field_selection_anchors, [None; 4]);
+        assert_eq!(restored.global_search_field_selection_anchors, [None; 6]);
     }
 
     #[test]

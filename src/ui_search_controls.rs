@@ -19,6 +19,7 @@ pub(crate) enum SearchScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchControl {
     ToggleReplace,
+    SplitFilter(crate::app_search_fields::Filter),
     MatchCase,
     WholeWord,
     Regex,
@@ -143,6 +144,13 @@ pub(crate) fn draw_tooltip(f: &mut Frame, app: &App, scope: SearchScope) {
                 "Show Replace"
             }
         }
+        SearchControl::SplitFilter(filter) => {
+            if filter.split(app) {
+                "Combine paths and file extensions"
+            } else {
+                "Split paths and file extensions"
+            }
+        }
         SearchControl::MatchCase => "Match Case (Alt+C)",
         SearchControl::WholeWord => "Match Whole Word (Alt+W)",
         SearchControl::Regex => "Use Regular Expression (Alt+R)",
@@ -215,6 +223,7 @@ pub(crate) fn handle_click(app: &mut App, scope: SearchScope, col: u16, row: u16
 
 pub(crate) fn activate(app: &mut App, scope: SearchScope, control: SearchControl) {
     match control {
+        SearchControl::SplitFilter(filter) => app.toggle_search_filter(filter),
         SearchControl::ToggleReplace => match scope {
             SearchScope::File => {
                 app.replace_mode = !app.replace_mode;

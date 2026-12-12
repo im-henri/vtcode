@@ -861,6 +861,17 @@ fn remote_search_filter_changes_and_undo_use_current_draft_without_uploading_it(
     app.search_exclude_pattern = "*.txt".into();
     search(&mut app);
     assert!(app.global_search_results.is_empty());
+    app.search_include_pattern = "./".into();
+    app.search_exclude_pattern.clear();
+    app.search_extensions = [Some("rs".into()), Some("log".into())];
+    search(&mut app);
+    assert!(app.global_search_results.is_empty());
+    app.search_extensions[0] = Some("txt".into());
+    search(&mut app);
+    assert_eq!(app.global_search_results.len(), 1);
+    app.search_extensions[1] = Some(".txt".into());
+    search(&mut app);
+    assert!(app.global_search_results.is_empty());
     assert_eq!(
         std::fs::read_to_string(root.path().join(name)).unwrap(),
         "disk needle"

@@ -331,6 +331,58 @@ fn find_bar_covers_underlying_text_and_formatting() {
 }
 
 #[test]
+fn workspace_search_splits_each_filter_and_tabs_through_visible_fields() {
+    let (_workspace, mut app, mut terminal) = fixture();
+    app.explorer_width = 42;
+    app.global_search_replace_visible = false;
+    app.search_include_pattern = "./src, *.rs".into();
+    app.search_exclude_pattern = "target, **/*.lock".into();
+    draw(&mut app, &mut terminal);
+    let panel = app.explorer_area.unwrap();
+    let results_y = crate::ui_search_panel::search_results_start_y(&app, panel);
+    click_label(&mut app, &mut terminal, SearchScope::Workspace, "Split");
+    assert!(has_text(&terminal, "paths to include"));
+    assert!(has_text(&terminal, "file extensions"));
+    assert!(has_text(&terminal, "files to exclude"));
+    assert_eq!(app.search_include_pattern, "./src");
+    assert_eq!(app.search_extensions, [Some("rs".into()), None]);
+    assert_eq!(app.search_focus_field, 4);
+    for ch in ", ts".chars() {
+        key(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    assert_eq!(app.search_extensions[0].as_deref(), Some("rs, ts"));
+    click_label(&mut app, &mut terminal, SearchScope::Workspace, "Split");
+    assert!(has_text(&terminal, "paths to exclude"));
+    assert_eq!(app.search_exclude_pattern, "target");
+    assert_eq!(app.search_extensions[1].as_deref(), Some("lock"));
+    assert_eq!(
+        crate::ui_search_panel::search_results_start_y(&app, panel),
+        results_y + 4
+    );
+    for field in [0, 2, 4, 3, 5] {
+        key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+        assert_eq!(app.search_focus_field, field);
+    }
+    for field in [3, 4, 2, 0, 5] {
+        key(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(app.search_focus_field, field);
+    }
+    let session = app.build_session();
+    let mut restored = App::test_new();
+    restored.restore_session(&session);
+    assert_eq!(restored.search_extensions, app.search_extensions);
+    assert_eq!(restored.search_focus_field, 5);
+    assert_eq!(restored.global_search_field_cursors[4..], [6, 4]);
+    click_label(&mut app, &mut terminal, SearchScope::Workspace, "Join");
+    assert_eq!(app.search_focus_field, 2);
+    assert_eq!(app.search_include_pattern, "./src, ext:rs, ext:ts");
+    assert_eq!(app.search_extensions, [None, Some("lock".into())]);
+    assert!(app.text_input_area(TextInputId::GlobalSearch(4)).is_none());
+    click_label(&mut app, &mut terminal, SearchScope::Workspace, "Split");
+    assert_eq!(app.search_extensions, restored.search_extensions);
+}
+
+#[test]
 fn search_sidebar_replace_toggle_preserves_fields_and_skips_hidden_input() {
     for right in [false, true] {
         let (_workspace, mut app, mut terminal) = fixture();

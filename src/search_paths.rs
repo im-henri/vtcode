@@ -266,6 +266,57 @@ pub(crate) fn split_patterns(source: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Keep extension restrictions distinct from alternatives in the path list.
+/// The combined field and both search hosts read the same expression.
+fn extension_term(term: &str) -> Option<&str> {
+    term.strip_prefix("ext:")
+        .filter(|ext| !ext.is_empty() && !ext.contains(['/', '\\']))
+}
+
+fn extension_glob(term: &str) -> Option<&str> {
+    term.strip_prefix("**/")
+        .or_else(|| term.strip_prefix("**\\"))
+        .unwrap_or(term)
+        .strip_prefix("*.")
+        .filter(|ext| !ext.is_empty() && !ext.contains(['/', '\\']))
+}
+
+pub(crate) fn split_filter(source: &str) -> (String, String) {
+    let mut paths = Vec::new();
+    let mut extensions = Vec::new();
+    for term in split_patterns(source) {
+        if let Some(ext) = extension_term(term).or_else(|| extension_glob(term)) {
+            extensions.push(ext);
+        } else {
+            paths.push(term);
+        }
+    }
+    if extensions.is_empty() {
+        return (source.to_owned(), String::new());
+    }
+    (paths.join(", "), extensions.join(", "))
+}
+
+pub(crate) fn combined_filter(paths: &str, extensions: Option<&str>) -> String {
+    let mut combined = paths.to_owned();
+    if let Some(extensions) = extensions {
+        for term in split_patterns(extensions) {
+            let ext = extension_term(term)
+                .or_else(|| extension_glob(term))
+                .unwrap_or_else(|| term.trim_start_matches('.'));
+            if ext.is_empty() {
+                continue;
+            }
+            if !combined.is_empty() {
+                combined.push_str(", ");
+            }
+            combined.push_str("ext:");
+            combined.push_str(ext);
+        }
+    }
+    combined
+}
+
 /// Include exactly this folder and its descendants, even when its name
 /// contains characters that otherwise act as globs or pattern separators.
 pub(crate) fn folder_include_pattern(workspace: &Path, folder: &Path) -> String {
@@ -443,6 +494,7 @@ pub(crate) struct SearchPaths {
     // scope checks or global includes that cannot prune any directory.
     descendants: Vec<(Vec<String>, std::sync::OnceLock<Option<SearchGlobs>>)>,
     global: SearchGlobs,
+    extensions: Option<SearchGlobs>,
     has_global: bool,
     using_paths: bool,
 }
@@ -600,7 +652,13 @@ impl SearchPaths {
     pub(crate) fn new(workspace: &Path, source: &str) -> Self {
         let mut folders = Vec::<(PathBuf, Vec<String>, bool)>::new();
         let mut globals = Vec::new();
+        let mut extensions = None;
         for pattern in split_patterns(source) {
+            if let Some(ext) = extension_term(pattern) {
+                let builder = extensions.get_or_insert_with(GlobBuilder::default);
+                add_glob(builder, &format!("*.{ext}"));
+                continue;
+            }
             let mut pattern = pattern.replace('\\', "/");
             if let Some(tail) = pattern.strip_prefix("~/") {
                 if let Some(home) =
@@ -696,6 +754,7 @@ impl SearchPaths {
             folders,
             descendants,
             global: compile_patterns(&globals.join(",")),
+            extensions: extensions.map(GlobBuilder::finish),
             has_global,
             using_paths,
         }
@@ -731,8 +790,18 @@ impl SearchPaths {
             })
     }
 
+    fn matches_extension(&self, candidate: &Candidate<'_>) -> bool {
+        self.extensions.as_ref().is_some_and(|globs| {
+            candidate
+                .path
+                .file_name()
+                .is_some_and(|name| candidate.matches(globs, Path::new(name)))
+        })
+    }
+
     pub(crate) fn includes(&self, candidate: &Candidate<'_>) -> bool {
-        self.includes_with_prefix(candidate, crate::native_paths::strip_spelling_prefix)
+        (self.extensions.is_none() || self.matches_extension(candidate))
+            && self.includes_with_prefix(candidate, crate::native_paths::strip_spelling_prefix)
     }
 
     fn includes_with_prefix<'a>(
@@ -776,6 +845,9 @@ impl SearchPaths {
         candidate: &Candidate<'a>,
         strip_prefix: impl Fn(&'a Path, &Path) -> Option<&'a Path>,
     ) -> bool {
+        if self.extensions.is_some() && !self.matches_extension(candidate) {
+            return false;
+        }
         // searchService.ts also searches open editors outside the workspace.
         (!self.has_global && !self.using_paths)
             || candidate.matches(&self.global, candidate.path)
@@ -788,6 +860,16 @@ impl SearchPaths {
     }
 
     pub(crate) fn excludes_with_aliases(
+        &self,
+        candidate: &Candidate<'_>,
+        workspace: &Path,
+        aliases: &PathAliases,
+    ) -> bool {
+        self.matches_extension(candidate) || self.excludes_path(candidate, workspace, aliases)
+    }
+
+    /// Only path filters may prune a directory named, for example, "archive.zip".
+    pub(crate) fn excludes_path(
         &self,
         candidate: &Candidate<'_>,
         workspace: &Path,
@@ -928,6 +1010,30 @@ mod prepared_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_filters_respect_scoped_globs_braces_and_literal_commas() {
+        let paths = "./dir[,]name, src/*.rs, .git";
+        assert_eq!(split_filter(paths), (paths.into(), String::new()));
+        let (paths, extensions) = split_filter("./dir[,]name, *.{js,ts}, **/*.tar.gz");
+        assert_eq!(paths, "./dir[,]name");
+        assert_eq!(extensions, "{js,ts}, tar.gz");
+        let combined = combined_filter(&paths, Some(&extensions));
+        assert_eq!(split_filter(&combined), (paths, extensions));
+        let root = std::env::current_dir().unwrap();
+        let search = SearchPaths::new(&root, &combined);
+        for (path, included) in [
+            ("dir,name/file.ts", true),
+            ("dir,name/sub/test.tar.gz", true),
+            ("dir,name/file.rs", false),
+            ("elsewhere/file.js", false),
+        ] {
+            let file = root.join(path);
+            let candidate = Candidate::new(&file);
+            assert_eq!(search.includes(&candidate), included, "{path}");
+            assert_eq!(search.includes_open(&candidate), included, "{path}");
+        }
+    }
 
     #[test]
     fn folder_includes_are_literal_and_rooted() {
