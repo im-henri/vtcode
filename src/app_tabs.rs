@@ -1100,11 +1100,15 @@ impl App {
     }
 
     pub(crate) fn insert_tab_after_active(&mut self, tab: Tab) -> usize {
-        let index = self.active_tab.saturating_add(1).min(self.tabs.len());
+        self.insert_tab_at(self.active_tab.saturating_add(1), tab)
+    }
+
+    fn insert_tab_at(&mut self, index: usize, tab: Tab) -> usize {
+        let index = index.min(self.tabs.len());
         // Inserting between two members must keep the named group contiguous.
-        if let Some(group) = self
-            .tabs
-            .get(self.active_tab)
+        if let Some(group) = index
+            .checked_sub(1)
+            .and_then(|previous| self.tabs.get(previous))
             .and_then(|tab| self.tab_group(tab))
             && self
                 .tabs
@@ -1400,10 +1404,14 @@ impl App {
     }
 
     pub(crate) fn new_file(&mut self) {
+        self.new_file_at(self.active_tab.saturating_add(1));
+    }
+
+    pub(crate) fn new_file_at(&mut self, index: usize) {
         self.start_empty_window_document_services();
         self.record_navigation();
         let editor = self.new_editor();
-        self.active_tab = self.insert_tab_after_active(Tab::new_file(editor));
+        self.active_tab = self.insert_tab_at(index, Tab::new_file(editor));
         self.active_pane = ActivePane::Editor;
         self.touch_tab_mru(self.active_tab);
         self.status_message = String::from("New file");

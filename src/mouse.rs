@@ -1349,7 +1349,7 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                     if clicked_tab.is_none() && !handled {
                         // Check if clicked "+" button
                         if TabBarHits::contains(hits.new_tab, col) {
-                            app.new_file();
+                            app.new_file_at(app.tabs.len());
                             return;
                         }
                         // Double-click on empty tab bar space: new file

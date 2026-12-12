@@ -73,6 +73,50 @@ fn mru_ids(app: &App) -> Vec<u64> {
 }
 
 #[test]
+fn tab_bar_plus_appends_and_selects_a_blank_tab() {
+    for dock in [false, true] {
+        for mut app in [fixture(&["a", "b", "c"], 120), many_tabs(93)] {
+            app.dock_style_tabs = dock;
+            app.active_tab = 1;
+            app.touch_tab_mru(1);
+            let before = ids(&app);
+            let recent = mru_ids(&app);
+            let area = app.tab_bar_area.unwrap();
+            scroll_strip_by(&mut app, area, 0, isize::MAX);
+            let plus = TabBarHits::new(&app, area).new_tab;
+            assert!(!plus.is_empty());
+            for kind in [
+                MouseEventKind::Down(MouseButton::Left),
+                MouseEventKind::Up(MouseButton::Left),
+            ] {
+                mouse(&mut app, kind, plus.x + 1, plus.y);
+            }
+
+            assert_eq!(app.tabs.len(), before.len() + 1);
+            assert_eq!(app.active_tab, before.len());
+            assert_eq!(&ids(&app)[..before.len()], before);
+            assert_eq!(&mru_ids(&app)[1..], recent);
+            let editor = app.editor().unwrap();
+            assert!(editor.file_path.is_none() && editor.rope.len_chars() == 0);
+            assert_eq!(
+                TabBarHits::new(&app, area).tabs.last().unwrap().0,
+                app.active_tab
+            );
+        }
+    }
+}
+
+#[test]
+fn new_file_command_still_opens_next_to_the_active_tab() {
+    let mut app = fixture(&["a", "b", "c"], 120);
+    app.active_tab = 1;
+    let last = app.tabs[2].editor.navigation_id;
+    app.execute_palette_command("new_file");
+    assert_eq!(app.active_tab, 2);
+    assert_eq!(app.tabs[3].editor.navigation_id, last);
+}
+
+#[test]
 fn clicking_scrolled_tabs_preserves_all_hit_rectangles_through_release_and_redraw() {
     for width in [48, 93, 160] {
         for columns in [9, 143, isize::MAX] {
