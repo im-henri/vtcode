@@ -1639,7 +1639,7 @@ fn source_control_diff_tabs_survive_multiple_files_and_split_rendering() {
     app.wait_for_background(std::time::Duration::from_secs(5), |app| {
         app.should_render_diff_for_active_editor()
     });
-    assert!(app.diff_mode == DiffMode::SideBySide);
+    assert!(app.diff_mode == DiffMode::Inline);
     assert!(app.preferred_diff_mode == DiffMode::SideBySide);
     drop(app);
     let _ = std::fs::remove_dir_all(repo_dir);
@@ -1820,6 +1820,7 @@ fn source_control_staged_addition_uses_inline_but_unstaged_edits_use_preferred_l
     use crate::app::DiffMode;
     let (repo_dir, existing_path, mut app) =
         make_git_app_with_file("new-file-layout", "existing\n", "modified\n");
+    app.settings_global.diff_side_by_side = Some(true);
     let path = repo_dir.join("new.txt");
     std::fs::write(&path, "staged new file\n").unwrap();
     run_git(&repo_dir, &["add", "new.txt"]);
@@ -1856,6 +1857,39 @@ fn source_control_staged_addition_uses_inline_but_unstaged_edits_use_preferred_l
 
     app.open_source_control_diff_tab(&path, false, true);
     assert!(app.diff_mode == DiffMode::Inline);
+    drop(app);
+    let _ = std::fs::remove_dir_all(repo_dir);
+}
+
+#[test]
+fn added_file_preview_follows_the_presence_of_an_index_revision() {
+    use crate::app::DiffMode;
+    let (repo_dir, _, mut app) =
+        make_git_app_with_file("added-preview-layout", "existing\n", "existing\n");
+    app.settings_workspace.diff_side_by_side = Some(true);
+    let path = repo_dir.join("new.txt");
+    std::fs::write(&path, "new contents\n").unwrap();
+    app.open_source_control_preview_diff(&path, false, false, &repo_dir, None);
+    app.wait_for_background(std::time::Duration::from_secs(5), |app| {
+        app.should_render_diff_for_active_editor()
+    });
+    assert!(app.diff_mode == DiffMode::Inline);
+
+    run_git(&repo_dir, &["add", "new.txt"]);
+    std::fs::write(&path, "edited contents\n").unwrap();
+    app.refresh_source_control_diffs();
+    app.wait_for_background(std::time::Duration::from_secs(5), |app| {
+        app.compare_base_content.as_deref() == Some("new contents\n")
+    });
+    assert!(app.diff_mode == DiffMode::SideBySide);
+
+    run_git(&repo_dir, &["restore", "--staged", "new.txt"]);
+    app.refresh_source_control_diffs();
+    app.wait_for_background(std::time::Duration::from_secs(5), |app| {
+        app.compare_base_content.as_deref() == Some("")
+    });
+    assert!(app.diff_mode == DiffMode::Inline);
+    assert!(app.preferred_diff_mode == DiffMode::SideBySide);
     drop(app);
     let _ = std::fs::remove_dir_all(repo_dir);
 }

@@ -1745,6 +1745,11 @@ pub(crate) fn draw_inline_diff(f: &mut Frame, app: &mut App, area: Rect) {
     if app.compare_base_content.is_none() {
         return;
     }
+    // A neighbouring commit card may have just rendered a split diff.
+    app.diff_split_area = None;
+    app.diff_divider_area = None;
+    app.diff_left_code_area = None;
+    app.diff_left_h_scrollbar_area = None;
     app.gutter_width = 0;
     app.gutter_area = None;
     app.h_scrollbar_area = None;

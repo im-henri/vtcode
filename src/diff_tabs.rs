@@ -1166,21 +1166,30 @@ impl App {
             origin.loading_preview = false;
             let staged = origin.staged;
             let was_cached = origin.validating_cached.take().is_some();
-            let mode = self.preferred_diff_mode;
-            let explicit_layout = self.has_diff_layout_preference();
             match update.result {
                 Ok(prepared) => {
+                    let added = prepared.revisions.base.is_none();
+                    let mode = self.preferred_diff_mode.for_file(added);
+                    // Staging or unstaging an addition can change whether the
+                    // current comparison has an original, even for empty files.
+                    if origin
+                        .revisions
+                        .is_some_and(|old| old.base.is_none() != added)
+                    {
+                        if active {
+                            self.diff_mode = mode;
+                        } else if let Some(view) = self.diff_tabs.views.get_mut(&id) {
+                            view.mode = mode;
+                        }
+                        changed = true;
+                    }
+                    origin.revisions = Some(prepared.revisions);
                     if active && was_cached && self.status_message.starts_with("Updating diff:") {
                         self.status_message = format!(
                             "Opened diff: {}",
                             self.editor().unwrap().file_display_name()
                         );
                     }
-                    self.diff_tabs
-                        .source_control
-                        .get_mut(&id)
-                        .unwrap()
-                        .revisions = Some(prepared.revisions);
                     let Some(tab) = self
                         .tabs
                         .iter_mut()
@@ -1236,11 +1245,7 @@ impl App {
                             if staged { "Index" } else { "Working Tree" }
                         );
                         let view = DiffViewState {
-                            mode: if prepared.revisions.base.is_none() && !explicit_layout {
-                                DiffMode::Inline
-                            } else {
-                                mode
-                            },
+                            mode,
                             base_path: None,
                             base: Some(diff.base_content),
                             base_rope: None,
@@ -1388,7 +1393,10 @@ impl App {
             .saturating_add(snapshot.prepared.base_content.len())
             .saturating_mul(6);
         let view = DiffViewState {
-            mode: self.preferred_diff_mode,
+            mode: self
+                .commit_details
+                .data
+                .file_mode(file, self.preferred_diff_mode),
             base_path: None,
             base: Some(snapshot.prepared.base_content),
             base_rope: None,
@@ -1629,6 +1637,7 @@ impl App {
         &mut self,
         snapshot: crate::commit_details::CommitDiff,
         file: &str,
+        is_new_file: bool,
     ) {
         let crate::commit_details::CommitDiff {
             path,
@@ -1661,7 +1670,7 @@ impl App {
         self.diff_tab_label = Some(format!("{file} ({parent} ↔ {commit})"));
         self.diff_labels = Some(labels);
         self.diff_target_path = Some(path);
-        self.diff_mode = self.preferred_diff_mode;
+        self.diff_mode = self.preferred_diff_mode.for_file(is_new_file);
         self.compare_base_content = Some(prepared.base_content);
         self.apply_prepared_compare_diff(
             prepared.diff_lines,
@@ -1972,7 +1981,9 @@ impl App {
         history: crate::git_blame::History,
     ) {
         let view = DiffViewState {
-            mode: self.preferred_diff_mode,
+            mode: self
+                .preferred_diff_mode
+                .for_file(history.previous_revision.is_none()),
             base_path: None,
             base: Some(history.diff.base_content),
             base_rope: None,
@@ -2033,7 +2044,7 @@ impl App {
             "{} (Agent diff)",
             self.tabs[self.active_tab].editor.file_display_name()
         ));
-        self.diff_mode = self.preferred_diff_mode;
+        self.diff_mode = self.preferred_diff_mode.for_file(diff.old_text.is_none());
         if let Some(lines) =
             crate::diff_algorithm::interactive_file_diff(&base, &diff.new_text, self.diff_algorithm)
         {

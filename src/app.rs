@@ -4310,11 +4310,7 @@ impl App {
                             ));
                             self.diff_target_path = Some(target.file_path.clone());
                             self.diff_mode =
-                                if prepared.is_new_file && !self.has_diff_layout_preference() {
-                                    DiffMode::Inline
-                                } else {
-                                    self.preferred_diff_mode
-                                };
+                                self.preferred_diff_mode.for_file(prepared.is_new_file);
                             self.apply_prepared_compare_diff(
                                 prepared.diff_lines,
                                 prepared.render_cache,

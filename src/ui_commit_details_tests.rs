@@ -550,6 +550,42 @@ fn commit_review_bounds_cached_revisions_and_preserves_visible_files() {
 }
 
 #[test]
+fn commit_review_gives_only_added_files_the_full_width_in_split_layout() {
+    use crate::app::DiffMode;
+    let mut app = review_fixture(2);
+    app.settings_global.diff_side_by_side = Some(true);
+    app.commit_details.data.files[1].status = 'A';
+    app.commit_details.selected = 1;
+    assert!(app.activate_commit_review_file(1));
+    set_diff(&mut app, "", "fn added() {}\n");
+    let mut terminal = Terminal::new(TestBackend::new(160, 45)).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+    assert!(app.diff_mode == DiffMode::Inline);
+    assert!(!app.diff_inline_scroll.aligned);
+    assert!(app.diff_split_area.is_none());
+    assert!(app.diff_divider_area.is_none());
+    assert!(app.diff_left_code_area.is_none());
+    let full_width = app.code_area.unwrap().width;
+    assert!(full_width > current_layout(&app).files.width * 3 / 4);
+
+    // The toolbar still switches the layout for the rest of the commit.
+    for mode in [DiffMode::Inline, DiffMode::SideBySide] {
+        activate(&mut app, 9);
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(app.preferred_diff_mode == mode);
+        assert!(app.diff_mode == DiffMode::Inline);
+        assert_eq!(app.code_area.unwrap().width, full_width);
+    }
+
+    app.commit_details.selected = 0;
+    assert!(app.activate_commit_review_file(0));
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+    assert!(app.diff_mode == DiffMode::SideBySide);
+    assert!(app.diff_left_code_area.is_some());
+    assert!(app.code_area.unwrap().width < full_width);
+}
+
+#[test]
 fn commit_review_adapts_to_small_screens_and_keeps_explicit_layout_choices() {
     let mut app = review_fixture(2);
     let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();

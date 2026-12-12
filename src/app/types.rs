@@ -1479,6 +1479,18 @@ pub enum DiffMode {
     Inline,
 }
 
+impl DiffMode {
+    /// Only a missing original needs a single pane. A tracked empty file
+    /// still has two revisions and follows the requested layout.
+    pub(crate) fn for_file(self, is_new_file: bool) -> Self {
+        if is_new_file && self == Self::SideBySide {
+            Self::Inline
+        } else {
+            self
+        }
+    }
+}
+
 pub(crate) const SAVED_CONFLICT_RESOLUTION: char = '✓';
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

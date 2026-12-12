@@ -376,7 +376,14 @@ impl App {
                 if !self.should_render_diff_for_active_editor() {
                     return true;
                 }
-                self.diff_mode = match self.diff_mode {
+                // The commit toolbar controls all cards, even when the
+                // selected file is an addition displayed in a single pane.
+                let layout = if self.is_commit_details_tab() {
+                    self.commit_details.review.mode.unwrap_or(self.diff_mode)
+                } else {
+                    self.diff_mode
+                };
+                self.diff_mode = match layout {
                     crate::app::DiffMode::SideBySide => crate::app::DiffMode::Inline,
                     crate::app::DiffMode::Inline => crate::app::DiffMode::SideBySide,
                     crate::app::DiffMode::Off => return true,

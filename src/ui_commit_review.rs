@@ -396,7 +396,7 @@ pub(super) fn draw(
         app.commit_details.review.visible.clear();
         return;
     }
-    let mode = crate::commit_review::mode(app, area.width);
+    let layout = crate::commit_review::mode(app, area.width);
     let context = app.commit_details.diff_context;
     let width = area.width.saturating_sub(3);
     let wrap = app
@@ -404,11 +404,15 @@ pub(super) fn draw(
         .map_or((app.default_word_wrap, app.word_wrap_column), |editor| {
             (editor.word_wrap, editor.word_wrap_column)
         });
-    if app.commit_details.review.mode != Some(mode) {
-        app.commit_details.review.mode = Some(mode);
+    if app.commit_details.review.mode != Some(layout) {
+        app.commit_details.review.mode = Some(layout);
         app.commit_details.review.heights.clear();
     }
     app.prepare_commit_review_context();
+    let mode = app
+        .commit_details
+        .data
+        .file_mode(app.commit_details.diff_file, layout);
     if let Some(file) = app.commit_details.diff_file
         && app.commit_details.diff_full_cache.is_some()
     {
@@ -436,7 +440,7 @@ pub(super) fn draw(
         let height = view.review_height(
             context,
             expanded,
-            mode,
+            app.commit_details.data.file_mode(Some(file), layout),
             width,
             wrap,
             &app.animation_settings,
@@ -526,6 +530,7 @@ pub(super) fn draw(
         let ready = app.activate_commit_review_file(card.file);
         if ready {
             app.prepare_commit_review_context();
+            let mode = app.commit_details.data.file_mode(Some(card.file), layout);
             app.diff_mode = mode;
             app.commit_details.review.paint_row = Some(card.first_row);
             app.cursor_visible = cursor && file_selected && app.commit_details.focus == Focus::Diff;
@@ -636,7 +641,10 @@ pub(super) fn draw(
     }
     selected_geometry.install(app);
     app.editor_area = editor_area;
-    app.diff_mode = mode;
+    app.diff_mode = app
+        .commit_details
+        .data
+        .file_mode(app.commit_details.diff_file, layout);
     app.commit_details.review.caret = app.commit_details.diff_file.and_then(|file| {
         app.editor().map(|editor| {
             (

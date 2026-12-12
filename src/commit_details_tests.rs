@@ -496,6 +496,8 @@ fn commit_inspector_card_action_opens_the_pinned_historical_diff() {
             .any(|tab| tab.kind == TabKind::CommitDetails)
     );
     assert_eq!(app.commit_details.query, "hello");
+    assert!(app.diff_mode == crate::app::DiffMode::Inline);
+    assert!(app.preferred_diff_mode == crate::app::DiffMode::SideBySide);
     assert_eq!(
         app.editor().unwrap().rope.to_string(),
         "committed content\n"

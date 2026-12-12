@@ -2,7 +2,7 @@
 //! a newer selection or cross a workspace boundary.
 use std::path::{Component, Path, PathBuf};
 
-use crate::app::{ActivePane, App, GitCommitReference, Tab, TabKind};
+use crate::app::{ActivePane, App, DiffMode, GitCommitReference, Tab, TabKind};
 use crate::background::{BackgroundResult, CancellationToken};
 
 #[cfg(test)]
@@ -41,6 +41,15 @@ pub(crate) struct CommitData {
     pub parents: Vec<String>,
     pub references: Vec<GitCommitReference>,
     pub files: Vec<CommitFile>,
+}
+
+impl CommitData {
+    pub(crate) fn file_mode(&self, file: Option<usize>, layout: DiffMode) -> DiffMode {
+        let added = file
+            .and_then(|index| self.files.get(index))
+            .is_some_and(|file| file.status == 'A');
+        layout.for_file(added)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1014,7 +1023,7 @@ impl App {
         match result.result {
             Ok(diff) => {
                 let path = file.path.clone();
-                self.open_commit_snapshot_diff(diff, &path);
+                self.open_commit_snapshot_diff(diff, &path, file.status == 'A');
             }
             Err(error) => {
                 self.status_message = error.clone();
