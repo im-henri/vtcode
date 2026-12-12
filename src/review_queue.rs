@@ -39,6 +39,8 @@ pub(crate) struct Queue {
     pub(crate) scroll: usize,
     pub(crate) pending: usize,
     pub(crate) reviewed: usize,
+    // A file can have one marked comparison while the other is still pending.
+    pub(crate) marked_versions: usize,
     pub(crate) dirty: bool,
     pub(crate) reveal: bool,
     repository: Option<PathBuf>,
@@ -52,10 +54,25 @@ impl Queue {
         Some((self.files.get(index)?, staged))
     }
 
+    fn first_pending(&self) -> Option<(usize, bool)> {
+        self.files
+            .iter()
+            .enumerate()
+            .find_map(|(i, file)| file.first_pending().map(|staged| (i, staged)))
+    }
+
     fn set_reviewed(&mut self, index: usize, staged: bool, reviewed: bool) {
         let entry = &mut self.files[index];
+        if entry.reviewed[usize::from(staged)] == reviewed {
+            return;
+        }
         let was_done = entry.done();
         entry.reviewed[usize::from(staged)] = reviewed;
+        if reviewed {
+            self.marked_versions += 1;
+        } else {
+            self.marked_versions -= 1;
+        }
         match (was_done, entry.done()) {
             (false, true) => {
                 self.reviewed += 1;
@@ -153,6 +170,7 @@ impl App {
         let mut files = Vec::<Entry>::new();
         let mut paths = FxHashMap::default();
         let marks = self.review_progress.0.get(&root);
+        let mut marked_versions = 0;
         if available {
             for (index, change) in self.source_control_view_files().iter().enumerate() {
                 if !self.source_control_file_visible(index) {
@@ -174,6 +192,7 @@ impl App {
                 entry.reviewed[version] = marks
                     .and_then(|marks| marks[version].get(change.path.as_str()))
                     == Some(change);
+                marked_versions += usize::from(entry.reviewed[version]);
             }
         }
         files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
@@ -192,23 +211,24 @@ impl App {
             };
             Some((index, version))
         });
-        let chosen = previous.or_else(|| {
-            files
-                .iter()
-                .enumerate()
-                .find_map(|(i, file)| file.first_pending().map(|staged| (i, staged)))
-        });
         let mode = self.review_mode.as_mut().unwrap();
         mode.queue.files = files;
         mode.queue.scroll = scroll;
         mode.queue.pending = pending;
         mode.queue.reviewed = reviewed;
+        mode.queue.marked_versions = marked_versions;
         mode.queue.dirty = false;
         mode.queue.repository = Some(root);
         mode.queue.available = available;
-        if let Some((index, staged)) = chosen {
+        let chosen = previous.or_else(|| mode.queue.first_pending());
+        self.show_review_selection(chosen);
+    }
+
+    fn show_review_selection(&mut self, selection: Option<(usize, bool)>) {
+        if let Some((index, staged)) = selection {
             self.inspect_review_version(index, staged);
         } else {
+            let mode = self.review_mode.as_mut().unwrap();
             mode.queue.selection = None;
             mode.queue.selected_version = None;
             self.close_review_diff();
@@ -366,13 +386,41 @@ impl App {
                     .chain(0..index)
                     .find_map(|next| files[next].first_pending().map(|staged| (next, staged)))
             });
-        if let Some((index, staged)) = next {
-            self.inspect_review_version(index, staged);
-        } else {
-            mode.queue.selection = None;
-            mode.queue.selected_version = None;
-            self.close_review_diff();
+        self.show_review_selection(next);
+    }
+
+    pub(crate) fn set_all_reviewed(&mut self, reviewed: bool) {
+        let root = self.source_control_root().to_owned();
+        let Some(queue) = self.review_mode.as_mut().map(|mode| &mut mode.queue) else {
+            return;
+        };
+        // Only update comparisons from the queue the user actually clicked.
+        if queue.dirty || queue.repository.as_ref() != Some(&root) {
+            return;
         }
+        let changes = self.untracked_folders.rows(&self.source_control_files);
+        let marks = self.review_progress.0.entry(root.clone()).or_default();
+        for index in 0..queue.files.len() {
+            let file = &queue.files[index];
+            if file.directory {
+                continue;
+            }
+            for source in file.versions.into_iter().flatten() {
+                let change = &changes[source];
+                let version = usize::from(change.staged);
+                if reviewed {
+                    marks[version].insert(change.path.clone(), change.clone());
+                } else {
+                    marks[version].remove(&change.path);
+                }
+                queue.set_reviewed(index, change.staged, reviewed);
+            }
+        }
+        if marks.iter().all(|versions| versions.is_empty()) {
+            self.review_progress.0.remove(&root);
+        }
+        let selection = queue.first_pending();
+        self.show_review_selection(selection);
     }
 
     pub(crate) fn unmark_reviewed(&mut self) {

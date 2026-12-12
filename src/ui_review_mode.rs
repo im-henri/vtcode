@@ -112,7 +112,9 @@ pub(crate) fn draw_queue(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
     let header = Rect::new(area.x, area.y, area.width, 1);
-    let list = Rect::new(area.x, header.bottom(), area.width, area.height - 1);
+    let toolbar = area.height >= 3 && area.width >= 5;
+    let list_y = header.bottom() + u16::from(toolbar);
+    let list = Rect::new(area.x, list_y, area.width, area.bottom() - list_y);
     let selected = app
         .review_mode
         .as_ref()
@@ -150,6 +152,43 @@ pub(crate) fn draw_queue(f: &mut Frame, app: &mut App, area: Rect) {
         ),
         header,
     );
+    if toolbar {
+        let half = (area.width - 1) / 2;
+        let (mark, unmark) = match half {
+            19.. => ("Mark All Reviewed", "Mark All Unreviewed"),
+            12.. => ("✓ Mark All", "○ Unmark All"),
+            10.. => ("Mark All", "Unmark All"),
+            5.. => ("✓ All", "○ All"),
+            _ => ("✓", "○"),
+        };
+        let right = area.x + half + 1;
+        for (button, action, label, available) in [
+            (
+                Rect::new(area.x, header.bottom(), half, 1),
+                Action::MarkAll,
+                mark,
+                queue.pending > 0,
+            ),
+            (
+                Rect::new(right, header.bottom(), area.right() - right, 1),
+                Action::UnmarkAll,
+                unmark,
+                queue.marked_versions > 0,
+            ),
+        ] {
+            let enabled = available && !queue.dirty;
+            let style = theme.button_style(bg, false, enabled && button.contains(mouse), enabled);
+            f.render_widget(
+                Paragraph::new(label)
+                    .style(style)
+                    .alignment(Alignment::Center),
+                button,
+            );
+            if enabled {
+                mode.actions.push((button, action));
+            }
+        }
+    }
     let scroll = queue.scroll;
     let files = queue.files.len();
     let show_scrollbar = files > visible && list.width >= 4 && visible > 0;
@@ -303,6 +342,8 @@ pub(crate) fn queue_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -
 pub(crate) enum Action {
     Mark,
     Unmark,
+    MarkAll,
+    UnmarkAll,
     Previous,
     Next,
     FullFile,
@@ -319,13 +360,18 @@ pub(crate) enum Action {
 
 impl Action {
     fn changes_review_status(self) -> bool {
-        matches!(self, Self::Mark | Self::Unmark)
+        matches!(
+            self,
+            Self::Mark | Self::Unmark | Self::MarkAll | Self::UnmarkAll
+        )
     }
 
     fn run(self, app: &mut App) {
         match self {
             Self::Mark => app.mark_reviewed_and_next(),
             Self::Unmark => app.unmark_reviewed(),
+            Self::MarkAll => app.set_all_reviewed(true),
+            Self::UnmarkAll => app.set_all_reviewed(false),
             Self::Previous => app.step_review_file(-1),
             Self::Next => app.step_review_file(1),
             Self::FullFile => {
@@ -357,7 +403,7 @@ impl Action {
     }
 }
 
-pub(crate) fn inspector_action_at(app: &App, col: u16, row: u16) -> Option<Action> {
+pub(crate) fn action_at(app: &App, col: u16, row: u16) -> Option<Action> {
     if !app.in_change_review() {
         return None;
     }
@@ -368,8 +414,8 @@ pub(crate) fn inspector_action_at(app: &App, col: u16, row: u16) -> Option<Actio
         .find_map(|&(area, action)| area.contains((col, row).into()).then_some(action))
 }
 
-pub(crate) fn click_inspector_action(app: &mut App, col: u16, row: u16) -> bool {
-    let Some(action) = inspector_action_at(app, col, row) else {
+pub(crate) fn click_action_at(app: &mut App, col: u16, row: u16) -> bool {
+    let Some(action) = action_at(app, col, row) else {
         return false;
     };
     app.clear_drag_states();
@@ -417,8 +463,6 @@ pub(crate) fn draw_inspector(f: &mut Frame, app: &mut App, area: Rect) {
     app.minimap_area = None;
     app.scrollbar_area = None;
     app.h_scrollbar_area = None;
-    let mode = app.review_mode.as_mut().unwrap();
-    mode.actions.clear();
     if area.is_empty() {
         return;
     }
@@ -629,7 +673,7 @@ pub(crate) fn draw_inspector(f: &mut Frame, app: &mut App, area: Rect) {
     } else {
         crate::ui_loading::draw_diff(f, app, body);
     }
-    app.review_mode.as_mut().unwrap().actions = hits;
+    app.review_mode.as_mut().unwrap().actions.extend(hits);
 }
 
 fn draw_actions(

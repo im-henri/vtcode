@@ -36,6 +36,7 @@ Click **Review** next to **Agent Chat**, or press `Ctrl+Shift+R`, to open a sing
 
 - **Queue** opens the first pending change and shows its hunks with three lines of context. Use **+10 ↓** or **↑ +10** to reveal ten lines from either end of a gap, or **+N common lines** to show all remaining lines in that gap. **Full File** expands the entire comparison. **Changed Lines** restores the three lines of context. A file with staged and unstaged edits has one row and a separate comparison for each version.
 - **Mark & Next** or `Ctrl+Enter` marks the displayed comparison and advances to the next pending one. Marks stay with the workspace while VTCode is open. An external write puts the affected worktree comparison back in the queue. Git index and ref changes reset marks so the comparisons can be reviewed again.
+- **Mark All** and **Unmark All** below the queue counts apply to every staged and unstaged comparison in the current queue. Expand untracked folders first to include their files. **Unmark All** restarts the review at the first file.
 - **Files** lets you browse the workspace. **History** opens the repository's commit graph. Select a commit to inspect its changed files and compare their historical revisions.
 
 Use `Alt+PageUp` and `Alt+PageDown` to move between files. With the sidebar focused, `Tab` and `Shift+Tab` switch sections.

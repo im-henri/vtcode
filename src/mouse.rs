@@ -268,8 +268,8 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
         .is_some_and(|area| area.contains((prev_mouse_col, prev_mouse_row).into()))
         || crate::ui_review_mode::view_at(app, col, row)
             != crate::ui_review_mode::view_at(app, prev_mouse_col, prev_mouse_row)
-        || crate::ui_review_mode::inspector_action_at(app, col, row)
-            != crate::ui_review_mode::inspector_action_at(app, prev_mouse_col, prev_mouse_row);
+        || crate::ui_review_mode::action_at(app, col, row)
+            != crate::ui_review_mode::action_at(app, prev_mouse_col, prev_mouse_row);
     let was_over_navigation =
         crate::ui_chrome::navigation_button_at(app, prev_mouse_col, prev_mouse_row).is_some()
             || crate::ui_chrome_tabs::diff_navigation_button_at(
@@ -1719,7 +1719,7 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                 app.select_review_view(view);
                 return;
             }
-            if crate::ui_review_mode::click_inspector_action(app, col, row) {
+            if crate::ui_review_mode::click_action_at(app, col, row) {
                 return;
             }
             if crate::ui_source_control::click_header(app, col, row) {

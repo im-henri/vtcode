@@ -388,11 +388,8 @@ fn review_mode_expands_one_gap_from_either_end_or_all_at_once() {
     assert!(visible(&app, 93) && !visible(&app, 94));
 }
 
-#[test]
-fn review_mode_queues_each_file_once_and_reopens_a_worktree_comparison_after_a_write() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(temp.path()).unwrap();
-    let repo = git2::Repository::init(&root).unwrap();
+fn mixed_review_changes(root: &Path) -> String {
+    let repo = git2::Repository::init(root).unwrap();
     let alpha = root.join("alpha.txt");
     let beta = root.join("beta.txt");
     let original = (0..60)
@@ -416,6 +413,88 @@ fn review_mode_queues_each_file_once_and_reopens_a_worktree_comparison_after_a_w
     index.write().unwrap();
     std::fs::write(&alpha, staged.replace("original line 40\n", "agent edit\n")).unwrap();
     std::fs::write(&beta, "updated beta\n").unwrap();
+    staged
+}
+
+#[test]
+fn review_mode_marks_and_unmarks_every_queued_comparison() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap();
+    mixed_review_changes(&root);
+    let mut app = App::new_deferred(root);
+    app.workspace_watcher_active = true;
+    app.explorer_width = 30;
+    let mut terminal = Terminal::new(TestBackend::new(136, 28)).unwrap();
+    draw(&mut terminal, &mut app);
+    click_mode(&mut app);
+    app.wait_for_background(TIMEOUT, |app| {
+        app.source_control_files.len() == 3 && !app.bg_git_status_running
+    });
+    draw(&mut terminal, &mut app);
+    app.wait_for_background(TIMEOUT, App::can_mark_reviewed);
+    draw(&mut terminal, &mut app);
+
+    let enabled = |app: &App, action| {
+        app.review_mode
+            .as_ref()
+            .unwrap()
+            .actions
+            .iter()
+            .any(|(_, candidate)| *candidate == action)
+    };
+    let list = app.review_mode.as_ref().unwrap().queue_area.unwrap();
+    let buttons = line(terminal.backend().buffer(), list, list.y - 1);
+    assert!(
+        buttons.contains("Mark All") && buttons.contains("Unmark All"),
+        "{buttons}"
+    );
+    assert!(enabled(&app, Action::MarkAll) && !enabled(&app, Action::UnmarkAll));
+    click_action(&mut app, Action::Mark);
+    draw(&mut terminal, &mut app);
+    assert_eq!(app.review_mode.as_ref().unwrap().queue.reviewed, 0);
+    assert!(enabled(&app, Action::MarkAll) && enabled(&app, Action::UnmarkAll));
+    click_action(&mut app, Action::UnmarkAll);
+    draw(&mut terminal, &mut app);
+    assert_eq!(
+        app.review_mode.as_ref().unwrap().queue.files[0].reviewed,
+        [false, false]
+    );
+
+    click_action(&mut app, Action::MarkAll);
+    app.invalidate_review_queue();
+    draw(&mut terminal, &mut app);
+    let queue = &app.review_mode.as_ref().unwrap().queue;
+    assert_eq!((queue.pending, queue.reviewed), (0, 2));
+    assert_eq!(queue.files[0].reviewed, [true, true]);
+    assert!(queue.files[1].done());
+    assert_eq!(queue.selection, None);
+    assert!(!enabled(&app, Action::MarkAll) && enabled(&app, Action::UnmarkAll));
+
+    app.explorer_width = 18;
+    draw(&mut terminal, &mut app);
+    click_action(&mut app, Action::UnmarkAll);
+    app.invalidate_review_queue();
+    draw(&mut terminal, &mut app);
+    let queue = &app.review_mode.as_ref().unwrap().queue;
+    assert_eq!((queue.pending, queue.reviewed), (2, 0));
+    assert!(
+        queue
+            .files
+            .iter()
+            .all(|file| file.reviewed == [false, false])
+    );
+    assert_eq!(queue.selection, Some((0, false)));
+    assert!(enabled(&app, Action::MarkAll) && !enabled(&app, Action::UnmarkAll));
+    app.wait_for_background(TIMEOUT, App::can_mark_reviewed);
+}
+
+#[test]
+fn review_mode_queues_each_file_once_and_reopens_a_worktree_comparison_after_a_write() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap();
+    let staged = mixed_review_changes(&root);
+    let alpha = root.join("alpha.txt");
+    let beta = root.join("beta.txt");
     let mut app = App::new_deferred(root.clone());
     app.workspace_watcher_active = true;
     app.open_file(&beta);
