@@ -36,6 +36,34 @@ fn git_hunk_target(editor: &crate::editor::Editor, forward: bool) -> Option<usiz
 }
 
 impl App {
+    fn jump_to_change(&mut self, line: usize) {
+        let diff = self.row_diff_active();
+        let Some(editor) = self.editor_mut() else {
+            return;
+        };
+        editor.clear_selection();
+        if !diff {
+            editor.set_centered_cursor(line, 0);
+            return;
+        }
+
+        editor.set_cursor(line, 0);
+        if self.is_commit_details_tab() {
+            // Only the outer file list knows the height of the whole viewport.
+            self.commit_details.review.center_hunk =
+                self.commit_details.diff_file.map(|file| (file, line));
+            return;
+        }
+        let cache = self.diff_render_cache.clone();
+        let mut scroll = std::mem::take(&mut self.diff_inline_scroll);
+        if let Some(editor) = self.editor_mut() {
+            scroll.layout(cache, editor);
+            let row = scroll.change_row(&scroll.cache, line);
+            scroll.center_row(editor, row);
+        }
+        self.diff_inline_scroll = scroll;
+    }
+
     /// Both arrows describe the same current change. Keep the last reached
     /// number in unchanged context and show the first one above the first hunk.
     pub(crate) fn diff_hunk_position(&self) -> Option<(usize, usize)> {
@@ -423,7 +451,7 @@ impl App {
                         git_hunk_target(editor, forward)
                     };
                     if let Some(line) = found {
-                        self.jump_to_editor_position(line, 0, None);
+                        self.jump_to_change(line);
                     } else {
                         self.notify("No changes");
                     }

@@ -526,10 +526,11 @@ impl HunkPeek {
 
     fn reveal_selected(&mut self) {
         let hunk = &self.hunks[self.selected];
-        // Keep a few context rows visible without scrolling a short change
-        // off the bottom of a very small peek viewport.
+        // Center the change, keeping its start visible if it fills the preview.
         let height = self.layout.map_or(12, |l| l.body.height.max(1) as usize);
-        let context = height.saturating_sub(hunk.end_row - hunk.start_row).min(3);
+        let context = height
+            .saturating_sub(hunk.end_row - hunk.start_row)
+            .div_ceil(2);
         self.scroll = hunk.start_row.saturating_sub(context);
         self.horizontal_scroll = 0;
         self.drag = None;
@@ -2233,6 +2234,30 @@ mod tests {
         assert_eq!(app.hunk_popup_line, 1);
         activate(&mut app, 4);
         assert!(!app.hunk_popup_active);
+    }
+
+    #[test]
+    fn peek_change_arrows_center_the_selected_hunk() {
+        let mut app = app_with_peek();
+        let base: String = (0..80).map(|i| format!("line {i}\n")).collect();
+        let target = base
+            .replace("line 30\n", "first\n")
+            .replace("line 34\n", "second\n");
+        app.hunk_peek = Some(HunkPeek::from_texts(&base, &target, 30, 4).unwrap());
+        app.hunk_popup_status = 'N';
+        let mut terminal = Terminal::new(TestBackend::new(110, 32)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        for button in [1, 2] {
+            activate(&mut app, button);
+            terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+            let peek = app.hunk_peek.as_ref().unwrap();
+            let hunk = &peek.hunks[peek.selected];
+            let height = usize::from(peek.layout.unwrap().body.height);
+            assert_eq!(
+                hunk.start_row - peek.scroll,
+                (height - (hunk.end_row - hunk.start_row)).div_ceil(2)
+            );
+        }
     }
 
     #[test]

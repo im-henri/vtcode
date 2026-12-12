@@ -2774,7 +2774,7 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
-    fn change_arrows_center_offscreen_hunks_and_keep_visible_hunks_still() {
+    fn change_arrows_center_both_nearby_and_offscreen_hunks() {
         use crate::app::{DiffMode, Tab, TabKind};
         use crate::editor::Editor;
         use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -2826,31 +2826,20 @@ mod tests {
                         .draw(|frame| draw_editor_section(frame, app, frame.area()))
                         .unwrap();
                 };
-                let scroll = |app: &App| {
-                    let editor = app.editor().unwrap();
-                    if mode != DiffMode::Off {
-                        app.diff_inline_scroll.row
-                    } else if wrapped {
-                        editor.wrap_scroll_offset
-                    } else {
-                        editor.scroll_offset
-                    }
-                };
                 draw(&mut terminal, &mut app);
                 let previous = app.diff_nav_prev_area.expect("previous change button");
                 let next = app.diff_nav_next_area.expect("next change button");
-                for (button, line, center) in [
-                    (next, 30, true),
-                    (next, 32, false),
-                    (next, 90, true),
-                    (next, 92, false),
-                    (next, 30, true),
-                    (previous, 92, true),
-                    (previous, 90, false),
-                    (previous, 32, true),
-                    (previous, 30, false),
+                for (button, line) in [
+                    (next, 30),
+                    (next, 32),
+                    (next, 90),
+                    (next, 92),
+                    (next, 30),
+                    (previous, 92),
+                    (previous, 90),
+                    (previous, 32),
+                    (previous, 30),
                 ] {
-                    let before = scroll(&app);
                     crate::mouse::handle_mouse(
                         &mut app,
                         MouseEvent {
@@ -2862,24 +2851,16 @@ mod tests {
                     );
                     draw(&mut terminal, &mut app);
                     assert_eq!(app.editor().unwrap().cursor_line, line);
-                    if center {
-                        let code = app.code_area.unwrap();
-                        let y = code.y + code.height / 2;
-                        let buffer = terminal.backend().buffer();
-                        let middle: String = (code.x..code.right())
-                            .map(|x| buffer[(x, y)].symbol())
-                            .collect();
-                        assert!(
-                            middle.contains(&format!("changed {line}")),
-                            "wrapped={wrapped}, middle row={middle:?}"
-                        );
-                    } else {
-                        assert_eq!(
-                            scroll(&app),
-                            before,
-                            "visible change at line {line} shifted the viewport"
-                        );
-                    }
+                    let code = app.code_area.unwrap();
+                    let y = code.y + code.height / 2;
+                    let buffer = terminal.backend().buffer();
+                    let middle: String = (code.x..code.right())
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect();
+                    assert!(
+                        middle.contains(&format!("changed {line}")),
+                        "wrapped={wrapped}, middle row={middle:?}"
+                    );
                 }
             }
         }

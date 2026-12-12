@@ -132,7 +132,17 @@ fn cards(app: &mut App, area: Rect, filtered: &[usize]) -> Vec<Card> {
             .saturating_add(*current)
             .saturating_sub(anchor.start);
     }
-    if review.reveal {
+    if let Some((file, line)) = review.center_hunk.take()
+        && app.commit_details.diff_file == Some(file)
+        && let Some((_, start, _)) = positions.iter().find(|(index, _, _)| *index == file)
+    {
+        let row = app
+            .diff_inline_scroll
+            .change_row(&app.diff_render_cache, line);
+        // The file header and revision labels occupy the first two rows.
+        review.scroll = (start + 2 + row).saturating_sub(usize::from(area.height) / 2);
+        review.reveal = false;
+    } else if review.reveal {
         if let Some((_, start, _)) = positions
             .iter()
             .find(|(file, _, _)| Some(*file) == filtered.get(app.commit_details.selected).copied())
@@ -435,7 +445,8 @@ pub(super) fn draw(
     }
     // Native keyboard/search navigation keeps the target row in the outer
     // viewport; ordinary wheel scrolling never follows an unchanged caret.
-    if app.commit_details.focus == Focus::Diff
+    if app.commit_details.review.center_hunk.is_none()
+        && app.commit_details.focus == Focus::Diff
         && let (Some(file), Some(editor)) = (app.commit_details.diff_file, app.editor())
         && app.commit_details.review.caret.is_some_and(|previous| {
             previous

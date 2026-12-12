@@ -89,6 +89,27 @@ impl InlineDiffScroll {
         self.wrap.row_for_column(row, false, column)
     }
 
+    pub(crate) fn change_row(&self, cache: &DiffRenderCache, line: usize) -> usize {
+        // A deletion's target is an unchanged neighbor. The inline scroll
+        // anchor includes the removed block, even in a side-by-side diff.
+        if cache.target_changes.binary_search(&(line, 'D')).is_ok()
+            && let Some((index, removed)) = cache
+                .inline_rows
+                .iter()
+                .enumerate()
+                .skip(cache.inline_row_for_target_line(line))
+                .find(|(_, row)| row.kind == '-')
+        {
+            let row = if self.aligned {
+                removed.aligned_row
+            } else {
+                index
+            };
+            return self.wrap.first_row(row);
+        }
+        self.cursor_row(cache, line, 0)
+    }
+
     pub(crate) fn prepare_wrap(
         &mut self,
         cache: &Arc<DiffRenderCache>,
@@ -233,7 +254,11 @@ impl InlineDiffScroll {
 
     pub(crate) fn center_cursor(&mut self, editor: &mut Editor) {
         let cursor = self.cursor_row(&self.cache, editor.cursor_line, editor.cursor_col);
-        self.row = cursor
+        self.center_row(editor, cursor);
+    }
+
+    pub(crate) fn center_row(&mut self, editor: &mut Editor, row: usize) {
+        self.row = row
             .saturating_sub(self.text_area.height as usize / 2)
             .min(self.max_row());
         self.sync_editor(editor);

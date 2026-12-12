@@ -377,6 +377,14 @@ fn review_mode_expands_one_gap_from_either_end_or_all_at_once() {
             .iter()
             .any(|(_, action)| matches!(action, Action::ExpandContext { .. }))
     );
+    click_action(&mut app, Action::NextHunk);
+    draw(&mut terminal, &mut app);
+    let code = app.code_area.unwrap();
+    assert!(
+        line(terminal.backend().buffer(), code, code.y + code.height / 2).contains("second edit")
+    );
+    click_action(&mut app, Action::PreviousHunk);
+    draw(&mut terminal, &mut app);
     click_action(&mut app, Action::FullFile);
     draw(&mut terminal, &mut app);
     assert_eq!(app.diff_render_cache.visible_target_lines.len(), 14);

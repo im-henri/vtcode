@@ -28,6 +28,8 @@ pub(crate) struct Review {
     pub total: usize,
     pub scroll: usize,
     pub paint_row: Option<usize>,
+    /// One-shot navigation target (file, source line) for the outer viewport.
+    pub center_hunk: Option<(usize, usize)>,
     pub reveal: bool,
     pub mode: Option<DiffMode>,
     pub forced_mode: Option<DiffMode>,

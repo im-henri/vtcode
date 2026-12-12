@@ -2467,6 +2467,53 @@ fn mouse_at(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
 }
 
 #[test]
+fn commit_change_buttons_center_nearby_hunks_in_the_outer_viewport() {
+    let base: String = (0..100).map(|i| format!("line {i}\n")).collect();
+    let target = base
+        .replace("line 40\n", "first edit\n")
+        .replace("line 43\n", "second edit\n");
+    let base = base.replace("line 46\n", "removed text\nline 46\n");
+    for mode in [
+        crate::app::DiffMode::Inline,
+        crate::app::DiffMode::SideBySide,
+    ] {
+        let mut app = fixture();
+        app.commit_details.data.files.truncate(1);
+        set_diff(&mut app, &base, &target);
+        app.commit_details.review.forced_mode = Some(mode);
+        let mut terminal = Terminal::new(TestBackend::new(155, 40)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let view = current_layout(&app);
+        for (button, expected) in [
+            (view.hunk_next, "second edit"),
+            (view.hunk_next, "removed text"),
+            (view.hunk_previous, "second edit"),
+            (view.hunk_previous, "first edit"),
+        ] {
+            for kind in [
+                MouseEventKind::Down(MouseButton::Left),
+                MouseEventKind::Up(MouseButton::Left),
+            ] {
+                crate::mouse::handle_mouse(&mut app, mouse_at(kind, button.x + 1, button.y));
+            }
+            terminal
+                .draw(|frame| crate::ui::draw(frame, &mut app))
+                .unwrap();
+            let y = view.files.y + view.files.height / 2;
+            let middle: String = (view.files.x..view.files.right())
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect();
+            assert!(
+                middle.contains(expected),
+                "expected {expected}, got {middle:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn commit_change_buttons_show_the_selected_files_current_hunk() {
     let mut app = fixture();
     app.commit_details.data.files.truncate(1);
