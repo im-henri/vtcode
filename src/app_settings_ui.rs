@@ -208,6 +208,7 @@ impl App {
             "theme"
             | "sidebar_pos"
             | "activity_bar_position"
+            | "dock_tab_alignment"
             | "update_mode"
             | "rulers"
             | "cursor_style"
@@ -345,6 +346,7 @@ impl App {
             "status_bar" => "showStatusBar",
             "tab_bar" => "showTabBar",
             "dock_style_tabs" => "dockStyleTabs",
+            "dock_tab_alignment" => "dockTabAlignment",
             "compact_tab_names" => "compactTabNames",
             "compact_tab_name_width" => "compactTabNameWidth",
             "preview_tabs" => "enablePreviewTabs",
@@ -534,6 +536,7 @@ impl App {
             | "comment_whitespace"
             | "cursor_style"
             | "activity_bar_position"
+            | "dock_tab_alignment"
             | "update_mode"
             | "diff_algorithm" => {
                 let mut chars = text.chars();
@@ -785,7 +788,10 @@ impl App {
             "status_bar" => "Show or hide the status bar at the bottom.",
             "tab_bar" => "Show or hide the tab bar at the top of the editor.",
             "dock_style_tabs" => {
-                "Center tabs at their natural width, up to 32 columns each. Hover to expand a title. Scroll when the compact tabs no longer fit. Off by default."
+                "Size tabs to their titles, up to 32 columns each. Hover to expand a title. Scroll when the compact tabs no longer fit. Off by default."
+            }
+            "dock_tab_alignment" => {
+                "Center Dock-Style Tabs or align them to the left when the tab bar has extra space."
             }
             "compact_tab_names" => {
                 "Show the start of filenames and use distinguishing text when names are similar. Hover over a tab to see its full name. Off by default."
@@ -1305,6 +1311,11 @@ impl App {
                 "Dock-Style Tabs".into(),
                 on_off(self.dock_style_tabs),
                 "dock_style_tabs".into(),
+            ),
+            (
+                "Dock Tab Alignment".into(),
+                self.dock_tab_alignment.label().into(),
+                "dock_tab_alignment".into(),
             ),
             (
                 "Compact Tab Names".into(),

@@ -1,5 +1,6 @@
 use crate::animation_config::clamp_animation_duration_ms;
 use crate::app::App;
+use crate::settings::DockTabAlignment;
 
 impl App {
     pub(crate) fn toggle_setting(&mut self, id: &str) {
@@ -410,6 +411,10 @@ impl App {
             "dock_style_tabs" => {
                 self.set_dock_style_tabs(!self.dock_style_tabs);
             }
+            "dock_tab_alignment" => self.set_dock_tab_alignment(match self.dock_tab_alignment {
+                DockTabAlignment::Center => DockTabAlignment::Left,
+                DockTabAlignment::Left => DockTabAlignment::Center,
+            }),
             "compact_tab_names" => {
                 self.set_compact_tab_names(!self.compact_tab_names);
             }
@@ -570,6 +575,11 @@ impl App {
             ),
             "sidebar_pos" => Some(vec!["Left".to_string(), "Right".to_string()]),
             "activity_bar_position" => Some(vec!["Top".into(), "Left".into()]),
+            "dock_tab_alignment" => Some(
+                DockTabAlignment::ALL
+                    .map(|alignment| alignment.label().to_owned())
+                    .into(),
+            ),
             "update_mode" => Some(
                 crate::update::Mode::ALL
                     .map(|mode| mode.label().to_owned())
@@ -904,6 +914,14 @@ impl App {
             "activity_bar_position" => {
                 if let Some(position) = crate::settings::ActivityBarPosition::parse(value) {
                     self.activity_bar_position = position;
+                }
+            }
+            "dock_tab_alignment" => {
+                if let Some(alignment) = DockTabAlignment::ALL
+                    .into_iter()
+                    .find(|alignment| alignment.label().eq_ignore_ascii_case(value))
+                {
+                    self.set_dock_tab_alignment(alignment);
                 }
             }
             "rulers" => {

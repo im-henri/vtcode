@@ -90,6 +90,26 @@ impl ActivityBarPosition {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum DockTabAlignment {
+    Left,
+    #[default]
+    #[serde(other)]
+    Center,
+}
+
+impl DockTabAlignment {
+    pub(crate) const ALL: [Self; 2] = [Self::Center, Self::Left];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Center => "Center",
+            Self::Left => "Left",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct KeybindingSetting {
@@ -202,6 +222,8 @@ pub struct Settings {
     pub show_tab_bar: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dock_style_tabs: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) dock_tab_alignment: Option<DockTabAlignment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compact_tab_names: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -610,6 +632,7 @@ impl Settings {
             },
             show_tab_bar: other.show_tab_bar.or(self.show_tab_bar),
             dock_style_tabs: other.dock_style_tabs.or(self.dock_style_tabs),
+            dock_tab_alignment: other.dock_tab_alignment.or(self.dock_tab_alignment),
             compact_tab_names: other.compact_tab_names.or(self.compact_tab_names),
             compact_tab_name_width: other.compact_tab_name_width.or(self.compact_tab_name_width),
             enable_preview_tabs: other.enable_preview_tabs.or(self.enable_preview_tabs),

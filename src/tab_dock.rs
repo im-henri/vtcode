@@ -7,6 +7,7 @@ use ratatui::{
 use rustc_hash::FxHashMap;
 
 use super::{App, Item, Kind, Strip, TabBarHits, View};
+use crate::settings::DockTabAlignment;
 use crate::ui_chrome_tabs::{TabEmphasis, close_button, indicator_blend, tab_bar_at};
 
 const EXPAND: Duration = Duration::from_millis(170);
@@ -424,15 +425,19 @@ fn goal(strip: &Strip, view: View, position: usize, column: u16) -> Layout {
             .map(|item| minimum_width(item, preserve_titles))
             .sum();
         let expanded = left_rest + desired + right_rest;
-        // Use the center margins before taking space from other tabs. Limit
-        // both margins together so even a fast sweep keeps the pointer over
-        // the same tab body throughout the transition.
-        let spare = available
-            .saturating_sub(expanded)
-            .min(2 * column.saturating_sub(left_min) + 1)
-            .min(2 * available.saturating_sub(column + 1 + close + right_min));
-        let inset = spare / 2;
+        // Consume unused space before shrinking neighbors. Limit the margins
+        // so the pointer stays over the same tab body during a fast sweep.
+        let spare = available.saturating_sub(expanded);
+        let right_room = available.saturating_sub(column + 1 + close + right_min);
+        let spare = match view.alignment {
+            DockTabAlignment::Center => spare
+                .min(2 * column.saturating_sub(left_min) + 1)
+                .min(2 * right_room),
+            DockTabAlignment::Left => spare.min(right_room),
+        };
         let available = available - spare;
+        let inset = view.inset(available);
+        let resting_inset = view.inset(strip.width);
         let column = column - inset;
         // Neither side gets wider than it was at rest. The focused tab can
         // take a few more cells when the previous hover left it under the cursor.
@@ -445,10 +450,10 @@ fn goal(strip: &Strip, view: View, position: usize, column: u16) -> Layout {
         let side_space = available - width;
         let earliest = left_min.max(side_space.saturating_sub(right_limit));
         let latest = left_limit.min(side_space - right_min);
-        let left = (view.center_offset + focus.start)
+        let left = (resting_inset + focus.start)
             .saturating_sub(inset + (width - focus.width) / 2)
             .clamp(earliest, latest);
-        layout.shift = (inset as i64 - view.center_offset as i64) as f64;
+        layout.shift = (inset as i64 - resting_inset as i64) as f64;
         resize_side(before.iter().rev(), left, preserve_titles, &mut layout);
         layout.set_width(focus, width);
         resize_side(

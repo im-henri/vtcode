@@ -2267,9 +2267,17 @@ impl App {
     pub(crate) fn set_dock_style_tabs(&mut self, enabled: bool) {
         if self.dock_style_tabs != enabled {
             self.dock_style_tabs = enabled;
-            self.dock_tabs.get_mut().clear();
-            self.animations.tab_reorder.get_mut().clear();
             self.refresh_tab_label_layout();
+        }
+    }
+
+    pub(crate) fn set_dock_tab_alignment(&mut self, alignment: crate::settings::DockTabAlignment) {
+        if self.dock_tab_alignment != alignment {
+            self.dock_tab_alignment = alignment;
+            if self.dock_style_tabs {
+                // Alignment changes only unused space. Keep manual scroll positions.
+                self.clear_tab_layout_cache();
+            }
         }
     }
 
@@ -2284,15 +2292,23 @@ impl App {
         }
     }
 
-    fn refresh_tab_label_layout(&mut self) {
+    fn clear_tab_layout_cache(&mut self) {
+        self.dock_tabs.get_mut().clear();
+        self.animations.tab_reorder.get_mut().clear();
         self.clear_tab_tooltip();
         self.tab_animation_cache.get_mut().take();
+        for group in &mut self.groups {
+            group.inactive_chrome_cache = None;
+        }
+    }
+
+    fn refresh_tab_label_layout(&mut self) {
+        self.clear_tab_layout_cache();
         self.tab_strip_scroll = None;
         self.tab_scroll_manual_anchor = None;
         self.ensure_active_tab_visible();
         for index in 0..self.groups.len() {
             let group = &mut self.groups[index];
-            group.inactive_chrome_cache = None;
             group.tab_strip_scroll = None;
             if index != self.active_group
                 && group.desk == self.desks.active

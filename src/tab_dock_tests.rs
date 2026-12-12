@@ -4,6 +4,7 @@ use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Rect};
 
 use super::{App, TabBarHits, dock_next_wait, draw_tab_bar_for_group};
+use crate::settings::DockTabAlignment::{Center, Left};
 use crate::{app::Tab, editor::Editor};
 
 const FILES: [&str; 7] = [
@@ -148,6 +149,44 @@ fn dock_tabs_center_at_a_capped_width_and_scroll_only_on_overflow() {
     let restored = TabBarHits::new(&app, narrow);
     assert_eq!(restored.tabs, hits.tabs);
     assert!(restored.left.is_empty() && restored.right.is_empty());
+}
+
+#[test]
+fn dock_tab_alignment_moves_only_the_spare_space() {
+    let mut app = app_with_tabs(260);
+    let area = app.tab_bar_area.unwrap();
+    let plain = TabBarHits::new(&app, area);
+    app.set_dock_tab_alignment(Left);
+    assert_eq!(TabBarHits::new(&app, area).tabs, plain.tabs);
+
+    app.set_dock_style_tabs(true);
+    let left = TabBarHits::new(&app, area);
+    let start = area.x + crate::ui_desks::controls(&app, area, 0).width;
+    assert_eq!(left.tabs[0].1.x, start);
+    assert!(left.tabs.last().unwrap().1.right() < left.new_tab.x);
+    assert_eq!(left.after_tabs.x, left.tabs.last().unwrap().1.right());
+    let now = Instant::now();
+    mouse(&mut app, MouseEventKind::Moved, start + 1, area.y);
+    paint(&app, 0, area, now);
+    let frame = paint(&app, 0, area, now + Duration::from_millis(180));
+    let expanded = TabBarHits::new(&app, area).tabs[0].1;
+    assert_eq!(expanded.x, start);
+    assert!(expanded.width > left.tabs[0].1.width);
+    assert!(text_at(&frame, expanded).contains(FILES[0]));
+
+    app.set_dock_tab_alignment(Center);
+    let center = TabBarHits::new(&app, area);
+    assert_centered(&app, area, &center);
+    assert!(center.tabs[0].1.x > start);
+    assert_eq!(center.tab_widths, left.tab_widths);
+    assert_eq!(center.new_tab, left.new_tab);
+
+    let narrow = Rect { width: 50, ..area };
+    super::scroll_strip_by(&mut app, narrow, 0, 12);
+    let scrolled = TabBarHits::new(&app, narrow);
+    assert!(!scrolled.left.is_empty() && !scrolled.right.is_empty());
+    app.set_dock_tab_alignment(Left);
+    assert_eq!(TabBarHits::new(&app, narrow).tabs, scrolled.tabs);
 }
 
 #[test]
@@ -476,8 +515,16 @@ fn dock_tabs_show_clipped_titles_sooner_and_defer_readable_title_tooltips() {
 
 #[test]
 fn dock_tabs_keep_their_alignment_during_repeated_hover_sweeps() {
-    for (width, scroll) in [(260, 0), (120, 0), (50, 0), (50, 12), (50, isize::MAX)] {
+    for (width, scroll, alignment) in [
+        (260, 0, Center),
+        (260, 0, Left),
+        (120, 0, Center),
+        (50, 0, Center),
+        (50, 12, Center),
+        (50, isize::MAX, Center),
+    ] {
         let mut app = app_with_tabs(width);
+        app.set_dock_tab_alignment(alignment);
         app.set_dock_style_tabs(true);
         let area = app.tab_bar_area.unwrap();
         super::scroll_strip_by(&mut app, area, 0, scroll);
@@ -509,7 +556,10 @@ fn dock_tabs_keep_their_alignment_during_repeated_hover_sweeps() {
             if let Some(target) = body(&before, *column) {
                 assert_eq!(body(&hits, *column), Some(target));
             }
-            assert_centered(&app, area, &hits);
+            match alignment {
+                Center => assert_centered(&app, area, &hits),
+                Left => assert_eq!(hits.tabs[0].1.x, base.tabs[0].1.x),
+            }
         }
 
         let swept = TabBarHits::new(&app, area);

@@ -202,6 +202,52 @@ fn dock_style_tabs_default_off_and_follow_workspace_overrides() {
 }
 
 #[test]
+fn dock_tab_alignment_defaults_to_center_and_follows_workspace_overrides() {
+    use crate::settings::DockTabAlignment::{Center, Left};
+
+    let (_dir, mut app) = fixture();
+    let id = "dock_tab_alignment";
+    assert_eq!(app.dock_tab_alignment, Center);
+    assert_eq!(App::setting_field_kind(id), "dropdown");
+    assert_eq!(App::settings_section_for_id(id), Some("Editor Management"));
+    assert_eq!(
+        app.setting_dropdown_options(id).unwrap(),
+        ["Center", "Left"]
+    );
+
+    app.settings_scope = SettingsScope::Global;
+    app.apply_settings_dropdown_value(id, "Left");
+    assert!(!app.dock_style_tabs);
+    assert_eq!(app.dock_tab_alignment, Left);
+    let global = saved(&app, SettingsScope::Global);
+    assert_eq!(
+        serde_json::to_value(&global).unwrap()["dockTabAlignment"],
+        "left"
+    );
+
+    app.settings_scope = SettingsScope::Workspace;
+    app.apply_settings_dropdown_value(id, "Center");
+    assert_eq!(app.dock_tab_alignment, Center);
+    assert_eq!(
+        saved(&app, SettingsScope::Workspace).dock_tab_alignment,
+        Some(Center)
+    );
+    assert!(app.reset_setting_in_selected_scope(id));
+    assert_eq!(app.dock_tab_alignment, Left);
+    assert!(app.settings_items().iter().any(|(label, value, key)| {
+        label == "Dock Tab Alignment" && value == "Left" && key == id
+    }));
+
+    let mut restarted = App::test_new();
+    restarted.settings_global = global;
+    restarted.apply_effective_settings();
+    assert_eq!(restarted.dock_tab_alignment, Left);
+    restarted.settings_global = Settings::default();
+    restarted.apply_session_settings();
+    assert_eq!(restarted.dock_tab_alignment, Center);
+}
+
+#[test]
 fn compact_tab_name_width_persists_and_resets_to_the_inherited_value() {
     let (_dir, mut app) = fixture();
     let id = "compact_tab_name_width";

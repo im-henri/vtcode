@@ -5,6 +5,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{App, CloseButton, Rect, TabBarHits, TabLabels, tab_label_width};
 use crate::app::Tab;
+use crate::settings::DockTabAlignment;
 
 #[path = "tab_dock.rs"]
 mod dock;
@@ -89,7 +90,18 @@ struct View {
     columns: usize,
     left: usize,
     right: usize,
-    center_offset: usize,
+    alignment: DockTabAlignment,
+}
+
+impl View {
+    fn inset(self, strip_width: usize) -> usize {
+        match self.alignment {
+            DockTabAlignment::Center => {
+                usize::from(self.viewport.width).saturating_sub(strip_width) / 2
+            }
+            DockTabAlignment::Left => 0,
+        }
+    }
 }
 
 impl Strip {
@@ -278,11 +290,6 @@ impl Strip {
     fn view(&self, app: &App, area: Rect, columns: usize) -> View {
         let columns = columns.min(self.max_scroll(area));
         let (viewport, left, right) = self.viewport(area, columns);
-        let center_offset = if app.dock_style_tabs {
-            usize::from(viewport.width).saturating_sub(self.width) / 2
-        } else {
-            0
-        };
         View {
             area,
             viewport,
@@ -295,7 +302,11 @@ impl Strip {
             columns,
             left,
             right,
-            center_offset,
+            alignment: if app.dock_style_tabs {
+                app.dock_tab_alignment
+            } else {
+                DockTabAlignment::Left
+            },
         }
     }
 }
@@ -456,7 +467,6 @@ impl Strip {
             columns,
             left,
             right,
-            center_offset,
             ..
         } = view;
         let empty = Rect::default();
@@ -497,7 +507,7 @@ impl Strip {
                 (first - start) as usize,
             )
         };
-        let origin = i64::from(viewport.x) + center_offset as i64 - columns as i64;
+        let origin = i64::from(viewport.x) + view.inset(self.width) as i64 - columns as i64;
         // Using the same tie direction on both sides of zero keeps integer
         // tab widths intact when the centered strip moves half a column.
         let round_columns = |offset: f64| (offset + 0.5).floor() as i64;
