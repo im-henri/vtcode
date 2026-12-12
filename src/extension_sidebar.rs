@@ -642,7 +642,24 @@ fn legible(
 pub(crate) fn hover<'a>(
     rows: &'a [Row],
     colors: &crate::app_theme::ThemeColors,
+    max_width: u16,
 ) -> crate::ui_widgets::Tooltip<'a> {
+    // Reserve room for metadata (direction, width, etc.) before shortening
+    // generated names. Leave space for the tooltip frame and role glyph.
+    let available = usize::from(max_width.saturating_sub(6));
+    let width = rows
+        .iter()
+        .map(|r| {
+            r.label.width()
+                + if r.detail.is_empty() {
+                    0
+                } else {
+                    r.detail.width() + 4
+                }
+        })
+        .max()
+        .unwrap_or_default()
+        .min(available);
     let lines = rows
         .iter()
         .enumerate()
@@ -653,20 +670,42 @@ pub(crate) fn hover<'a>(
             } else {
                 Style::default()
             };
-            let mut spans = vec![Span::styled(format!("{mark} {}", row.label), style)];
-            if !row.detail.is_empty() {
-                spans.push(Span::raw(format!("  {}", row.detail)));
+            let detail = clip(
+                &row.detail,
+                width.saturating_sub(7).min((width * 2 / 3).max(16)),
+            );
+            let reserved = if detail.is_empty() {
+                0
+            } else {
+                detail.width() + 2
+            };
+            let label = symbol_label(&row.label, width.saturating_sub(reserved));
+            let mut spans = vec![Span::styled(format!("{mark} {label}"), style)];
+            if !detail.is_empty() {
+                let gap = width.saturating_sub(label.width() + detail.width());
+                spans.push(Span::styled(format!("{}{detail}", " ".repeat(gap)), style));
             }
             Line::from(spans)
         })
         .collect();
-    let mut popup = crate::ui_widgets::Tooltip::hover(lines, colors);
+    let mut popup = crate::ui_widgets::Tooltip::hover(lines, colors).max_width(max_width);
     let style = colors.ui.hover_style(colors.bg_editor);
     let bg = style.bg.unwrap_or(colors.bg_editor);
     let fg = style.fg.unwrap_or(colors.fg_text);
     for (i, row) in rows.iter().enumerate() {
         let layer = role(&row.kind, &colors.ui).1;
         let preferred = layer.over(bg).unwrap_or(fg);
+        if i == 0
+            && let ratatui::style::Color::Rgb(r, g, b) = preferred
+        {
+            popup = popup.line_colors(
+                i,
+                crate::theme_workbench::ControlColors {
+                    background: crate::theme_workbench::ColorLayer::rgba(r, g, b, 24),
+                    ..Default::default()
+                },
+            );
+        }
         let adjusted = legible(preferred, bg, fg);
         popup = popup.span_foreground(
             i,
@@ -1195,8 +1234,8 @@ mod tests {
             .map(|name| View {
                 owner: "test".into(),
                 id: name.into(),
-                title: format!("Verilog · {name}"),
-                language: Some("verilog".into()),
+                title: format!("RTL · {name}"),
+                language: Some("rtl".into()),
                 inspect: true,
             })
             .collect();
@@ -1362,60 +1401,240 @@ mod tests {
         assert!(state.trail.anchor.is_none());
     }
 
-    #[test]
-    #[ignore = "requires VTCODE_VERILOG_DIR and nr_vdsp"]
-    fn verilog_cps_wasm_graph() {
-        fn settle(app: &mut App) {
-            app.poll_custom_sidebar();
-            wait(app, |a| {
-                a.custom_sidebar.requests == [None; 2] && !a.custom_sidebar.trail.pending
+    fn settle(app: &mut App) {
+        app.poll_custom_sidebar();
+        wait(app, |a| {
+            a.custom_sidebar.requests == [None; 2] && !a.custom_sidebar.trail.pending
+        });
+        assert!(!app.custom_sidebar.inspect.is_empty());
+    }
+    fn follow(app: &mut App, name: &str) {
+        follow_in(app, name, "");
+    }
+    fn follow_in(app: &mut App, name: &str, suffix: &str) {
+        let state = &mut app.custom_sidebar;
+        let pos = state
+            .visible
+            .iter()
+            .position(|&i| {
+                let r = state.row(i);
+                r.label == name
+                    && matches!(r.navigation, Some(Navigation::Push(_)))
+                    && (suffix.is_empty()
+                        || r.location
+                            .as_ref()
+                            .is_some_and(|l| l.uri.as_str().ends_with(suffix)))
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing {name}: {:?}",
+                    state.inspect.iter().map(|r| &r.label).collect::<Vec<_>>()
+                )
             });
-            assert!(!app.custom_sidebar.inspect.is_empty());
-        }
-        fn follow(app: &mut App, name: &str) {
-            let state = &mut app.custom_sidebar;
-            let pos = state
-                .visible
+        state.selected = pos;
+        state.reveal();
+        let start = Instant::now();
+        key(app, KeyCode::Enter, KeyModifiers::NONE);
+        settle(app);
+        println!("Graph step {name} in {:?}", start.elapsed());
+        assert!(
+            app.custom_sidebar
+                .inspect
                 .iter()
-                .position(|&i| {
-                    let r = state.row(i);
-                    r.label == name && matches!(r.navigation, Some(Navigation::Push(_)))
-                })
-                .unwrap_or_else(|| {
-                    panic!(
-                        "missing {name}: {:?}",
-                        state.inspect.iter().map(|r| &r.label).collect::<Vec<_>>()
-                    )
-                });
-            state.selected = pos;
-            state.reveal();
-            let start = Instant::now();
-            key(app, KeyCode::Enter, KeyModifiers::NONE);
-            settle(app);
-            println!("Graph step {name} in {:?}", start.elapsed());
+                .any(|r| r.kind == "focus" && r.label == name)
+        );
+    }
+    fn capture(app: &mut App, id: &str) {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(46, 22)).unwrap();
+        for theme in [
+            crate::app_theme::EditorTheme::Dark,
+            crate::app_theme::EditorTheme::Light,
+        ] {
+            app.colors = theme.colors();
+            term.draw(|f| draw(f, app, f.area())).unwrap();
+            if std::env::var_os("VTCODE_DUMP_VIEWS").is_some() {
+                dump(id, theme.syntax_theme_key(), term.backend().buffer());
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires VTCODE_RTL_DIR and scratch/rtl-samples"]
+    fn rtl_mixed_wasm() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scratch/rtl-samples");
+        let dir = PathBuf::from(std::env::var_os("VTCODE_RTL_DIR").unwrap());
+        let (found, notices) = crate::extension_manifest::discover_extensions(&[dir]);
+        assert_eq!(found.len(), 1, "{notices:?}");
+        let mut app = App::test_new();
+        app.explorer.root = root.clone();
+        let notices = app.extension_manager.sync_discovered(found, notices);
+        app.refresh_palette_commands();
+        app.refresh_language_servers(false);
+        assert!(
+            app.lsp_manager.wasm_servers.contains_key("rtl"),
+            "{notices:?}"
+        );
+        app.explorer_area = Some(Rect::new(0, 0, 46, 22));
+        let graph = app
+            .custom_sidebar
+            .views
+            .iter()
+            .position(|v| v.id == "graph")
+            .unwrap();
+        for (src, needle) in [
+            ("cocotb/toplevel.vhdl", "sv_to_vhdl_valid"),
+            ("cocotb/toplevel.sv", "sv_to_vhdl_valid"),
+            ("axis-uart/uart_tx.vhd", "baud_gen_enable"),
+        ] {
+            let path = root.join(src);
+            let text = std::fs::read_to_string(&path).unwrap();
+            let (line, decl) = text
+                .lines()
+                .enumerate()
+                .find(|(_, s)| s.contains(needle))
+                .unwrap();
+            let mut ed = Editor::test_with_text(&text);
+            ed.file_path = Some(path.clone());
+            ed.set_cursor(line, decl.find(needle).unwrap());
+            app.tabs = vec![Tab::new_file(ed)];
+            app.active_tab = 0;
+            let ed = &app.tabs[0].editor;
+            app.lsp_manager
+                .sync_document(&path, ed.content_version, ed.rope.clone());
+            app.custom_sidebar.select_view(graph);
+            app.custom_sidebar.invalidate();
+            app.open_custom_views();
+            wait(&mut app, |a| {
+                !a.custom_sidebar.inspect.is_empty() && a.custom_sidebar.requests == [None; 2]
+            });
             assert!(
                 app.custom_sidebar
                     .inspect
                     .iter()
-                    .any(|r| r.kind == "focus" && r.label == name)
+                    .any(|r| r.kind == "focus" && r.label == needle),
+                "{src}"
             );
-        }
-        fn capture(app: &mut App, id: &str) {
-            let mut term =
-                ratatui::Terminal::new(ratatui::backend::TestBackend::new(46, 22)).unwrap();
-            for theme in [
-                crate::app_theme::EditorTheme::Dark,
-                crate::app_theme::EditorTheme::Light,
-            ] {
-                app.colors = theme.colors();
-                term.draw(|f| draw(f, app, f.area())).unwrap();
-                if std::env::var_os("VTCODE_DUMP_VIEWS").is_some() {
-                    dump(id, theme.syntax_theme_key(), term.backend().buffer());
-                }
+            if src.ends_with("vhd") {
+                assert!(
+                    app.custom_sidebar
+                        .inspect
+                        .iter()
+                        .any(|r| r.label.contains("rising_edge"))
+                );
+                follow(&mut app, "enable");
+                let ix = app
+                    .custom_sidebar
+                    .views
+                    .iter()
+                    .position(|v| v.id == "clocks")
+                    .unwrap();
+                app.custom_sidebar.select_view(ix);
+                app.poll_custom_sidebar();
+                wait(&mut app, |a| {
+                    !a.custom_sidebar.outline.is_empty() && a.custom_sidebar.requests == [None; 2]
+                });
+                assert!(
+                    app.custom_sidebar
+                        .outline
+                        .iter()
+                        .any(|r| r.kind == "register" && r.label == "transmit_data")
+                );
+                capture(&mut app, "uart");
+                continue;
             }
+            let target = if src.ends_with(".vhdl") {
+                "endian_swapper.sv"
+            } else {
+                "endian_swapper.vhdl"
+            };
+            let port = if src.ends_with(".vhdl") {
+                "stream_out_valid"
+            } else {
+                "stream_in_valid"
+            };
+            let (line, mapping) = text
+                .lines()
+                .enumerate()
+                .find(|(_, s)| s.contains(port) && s.contains(needle))
+                .unwrap();
+            let col = mapping.find(port).unwrap() as u32;
+            assert!(app.lsp_manager.request_definition(&path, line as u32, col));
+            wait(&mut app, |a| !a.lsp_manager.definition_locations.is_empty());
+            assert_eq!(
+                app.lsp_manager.definition_locations[0]
+                    .uri
+                    .to_file_path()
+                    .unwrap(),
+                root.join("cocotb").join(target)
+            );
+            assert!(app.lsp_manager.request_hover(&path, line as u32, col));
+            wait(&mut app, |a| a.lsp_manager.hover_content.is_some());
+            assert!(
+                app.lsp_manager
+                    .hover_content
+                    .as_ref()
+                    .unwrap()
+                    .contains(port)
+            );
+            assert!(app.lsp_manager.request_semantic_tokens_full(&path));
+            wait(&mut app, |a| {
+                a.lsp_manager.semantic_tokens_response.is_some()
+            });
+            assert!(
+                app.lsp_manager
+                    .semantic_tokens_response
+                    .take()
+                    .unwrap()
+                    .data
+                    .len()
+                    > 30
+            );
+            for (name, file) in [
+                ("stream_out_valid", "endian_swapper.sv"),
+                ("stream_in_valid", "endian_swapper.vhdl"),
+            ] {
+                let s = &mut app.custom_sidebar;
+                s.selected = s
+                    .visible
+                    .iter()
+                    .position(|&i| {
+                        s.row(i).label == name
+                            && s.row(i)
+                                .location
+                                .as_ref()
+                                .is_some_and(|l| l.uri.as_str().ends_with(file))
+                    })
+                    .unwrap();
+                key(&mut app, KeyCode::Right, KeyModifiers::NONE);
+                settle(&mut app);
+            }
+            capture(
+                &mut app,
+                if src.ends_with(".vhdl") {
+                    "mixed"
+                } else {
+                    "svtop"
+                },
+            );
+            follow_in(&mut app, "stream_in_valid", "endian_swapper.vhdl");
+            follow_in(&mut app, "stream_out_valid", "endian_swapper.vhdl");
+            assert!(app.custom_sidebar.inspect.iter().any(|r| {
+                r.kind == "focus"
+                    && r.location
+                        .as_ref()
+                        .unwrap()
+                        .uri
+                        .as_str()
+                        .ends_with("endian_swapper.vhdl")
+            }));
+            println!("RTL mixed path verified from {src}");
         }
+    }
+
+    #[test]
+    #[ignore = "requires VTCODE_RTL_DIR and nr_vdsp"]
+    fn rtl_cps_wasm_graph() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scratch");
-        let dir = PathBuf::from(std::env::var_os("VTCODE_VERILOG_DIR").unwrap());
+        let dir = PathBuf::from(std::env::var_os("VTCODE_RTL_DIR").unwrap());
         let (found, notices) = crate::extension_manifest::discover_extensions(&[dir]);
         assert_eq!(found.len(), 1, "{notices:?}");
         let mut app = App::test_new();
@@ -1622,12 +1841,160 @@ mod tests {
                 .any(|r| r.kind == "focus" && r.label == "i_arg0")
         );
     }
+    #[test]
+    fn hover_reserves_space_for_metadata_on_narrow_screens() {
+        let rows = decode(
+            json!([{"kind":"input","label":"port_with_a_long_generated_name_123456","detail":"Input · 1 bit"},
+                               {"kind":"code","label":"input logic port_with_a_long_generated_name_123456"}]),
+        );
+        let colors = crate::app_theme::EditorTheme::Dark.colors();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(36, 8)).unwrap();
+        term.draw(|f| {
+            hover(&rows, &colors, 36).render(f, 0, 6);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let line = (0..36).map(|x| buf[(x, 3)].symbol()).collect::<String>();
+        assert!(
+            line.contains("Input · 1 bit") && line.contains('…'),
+            "{line}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires VTCODE_RTL_DIR and scratch/basecore_RV_fpga_top"]
+    fn rtl_hover_wasm() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scratch");
+        let dir = PathBuf::from(std::env::var_os("VTCODE_RTL_DIR").unwrap());
+        let (found, notices) = crate::extension_manifest::discover_extensions(&[dir]);
+        let mut app = App::test_new();
+        app.explorer.root = root.clone();
+        let notices = app.extension_manager.sync_discovered(found, notices);
+        app.refresh_palette_commands();
+        app.refresh_language_servers(false);
+        assert!(app.has_custom_views(), "{notices:?}");
+        let path = root.join("basecore_RV_fpga_top/FPGA_TOP_basecore_RV.sv");
+        // Recreate the compact layout in the open buffer only.
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("\r\n", "\n")
+            .replace(
+                ".clock(clock),\n      .reset(reset)",
+                ".clock(clock), .reset(reset)",
+            );
+        let mut editor = Editor::test_with_text(&text);
+        editor.file_path = Some(path.clone());
+        editor.word_wrap = false;
+        app.tabs = vec![Tab::new_file(editor)];
+        app.active_tab = 0;
+        app.active_pane = ActivePane::Editor;
+        app.show_minimap = false;
+        app.sticky_scroll = false;
+        app.show_inlay_hints = true;
+        let ed = &app.tabs[0].editor;
+        app.lsp_manager
+            .sync_document(&path, ed.content_version, ed.rope.clone());
+        app.open_custom_views();
+        wait(&mut app, |a| !a.custom_sidebar.outline.is_empty());
+        let first = text
+            .lines()
+            .position(|l| l.contains(".clock(clock), .reset(reset)"))
+            .unwrap();
+        assert!(
+            app.lsp_manager
+                .request_inlay_hints(&path, first as u32, first as u32 + 20)
+        );
+        wait(&mut app, |a| a.lsp_manager.inlay_hints_dirty);
+        app.lsp_inlay_hints = app
+            .lsp_manager
+            .inlay_hints
+            .iter()
+            .filter_map(|h| {
+                let lsp_types::InlayHintLabel::String(label) = &h.label else {
+                    return None;
+                };
+                Some(crate::app::InlayHintDisplay::new(
+                    h.position.line,
+                    h.position.character,
+                    label.clone(),
+                    h.kind,
+                ))
+            })
+            .collect();
+        for (id, needle, width, role) in [
+            ("scalar", ".clock(clock)", "1 bit", "input"),
+            ("bus", ".GPIO_out(", "32 bits", "output"),
+        ] {
+            let (line, binding) = text
+                .lines()
+                .enumerate()
+                .find(|(_, l)| l.contains(needle))
+                .unwrap();
+            let col = binding.find(needle).unwrap() + 1;
+            app.tabs[0].editor.set_cursor(line, col);
+            app.tabs[0].editor.scroll_offset = first - 12;
+            assert!(
+                app.lsp_manager
+                    .request_hover(&path, line as u32, col as u32)
+            );
+            wait(&mut app, |a| a.lsp_manager.hover_content.is_some());
+            let rows = &app.lsp_manager.hover_rows;
+            assert_eq!(rows[0].kind, role);
+            assert!(rows[0].detail.contains(width), "{rows:?}");
+            assert!(
+                rows.iter().any(|r| r.label.contains("inst_basecore_RV")),
+                "{rows:?}"
+            );
+            app.lsp_hover_active = true;
+            app.lsp_hover_line = line;
+            app.lsp_hover_col = col;
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(108, 24)).unwrap();
+            for theme in [
+                crate::app_theme::EditorTheme::Dark,
+                crate::app_theme::EditorTheme::Light,
+            ] {
+                app.colors = theme.colors();
+                term.draw(|f| {
+                    crate::ui_editor::draw_editor(f, &mut app, f.area());
+                    crate::ui_dialogs::draw_lsp_hover(f, &app);
+                })
+                .unwrap();
+                let buf = term.backend().buffer();
+                let screen = (0..24)
+                    .map(|y| (0..108).map(|x| buf[(x, y)].symbol()).collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(
+                    screen.contains(width) && screen.contains("inst_basecore_RV"),
+                    "{screen}"
+                );
+                if id == "scalar" {
+                    let hints = screen
+                        .lines()
+                        .find(|s| s.contains(".clock(clock)"))
+                        .unwrap()
+                        .split(".reset(reset),")
+                        .nth(1)
+                        .unwrap();
+                    assert!(
+                        hints.contains("clock") && hints.contains("reset") && hints.contains("1b"),
+                        "{screen}"
+                    );
+                }
+                if std::env::var_os("VTCODE_DUMP_VIEWS").is_some() {
+                    dump(id, theme.syntax_theme_key(), buf);
+                }
+            }
+        }
+    }
+
     // Runs the separately built extension via real activation, Wasmtime and LSP.
     #[test]
-    #[ignore = "set VTCODE_VERILOG_DIR to the built extension and put CPS designs in scratch"]
-    fn verilog_cps_wasm() {
+    #[ignore = "set VTCODE_RTL_DIR to the built extension and put CPS designs in scratch"]
+    fn rtl_cps_wasm() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scratch");
-        let dir = PathBuf::from(std::env::var_os("VTCODE_VERILOG_DIR").unwrap());
+        let dir = PathBuf::from(std::env::var_os("VTCODE_RTL_DIR").unwrap());
         let (found, notices) = crate::extension_manifest::discover_extensions(&[dir]);
         assert_eq!(found.len(), 1, "{notices:?}");
         let mut app = App::test_new();
@@ -1684,7 +2051,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n");
             println!("{screen}");
-            assert!(screen.contains("Verilog") && screen.contains("Decoder"));
+            assert!(screen.contains("RTL") && screen.contains("Decoder"));
             assert!(!app.lsp_manager.hover_rows.is_empty());
             if design == "basecore_RV" {
                 assert!(app.lsp_manager.request_semantic_tokens_full(&path));

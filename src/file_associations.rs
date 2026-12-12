@@ -97,6 +97,11 @@ pub(crate) fn language_id(language: &str) -> String {
 
 pub(crate) fn server_supports(server: &str, language: &str) -> bool {
     server.eq_ignore_ascii_case(language)
+        || (server == "rtl"
+            && matches!(
+                language,
+                "vhdl" | "verilog" | "system-verilog" | "systemverilog"
+            ))
         || (server == "verilog" && matches!(language, "system-verilog" | "systemverilog"))
         || (matches!(server, "c" | "cpp" | "c++")
             && matches!(language, "c" | "cpp" | "objective-c" | "objective-cpp"))
@@ -105,6 +110,15 @@ pub(crate) fn server_supports(server: &str, language: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rtl_server_accepts_explicit_grammar_names() {
+        for name in ["VHDL", "Verilog", "System Verilog", "System-Verilog"] {
+            assert!(server_supports("rtl", &language_id(name)));
+        }
+        assert!(!server_supports("verilog", "vhdl"));
+        assert!(!server_supports("rtl", "rust"));
+    }
 
     #[test]
     fn most_specific_match_wins_and_filenames_are_case_sensitive() {

@@ -188,9 +188,12 @@ pub(crate) fn draw_lsp_hover(f: &mut Frame, app: &App) {
 
     let rows = &app.lsp_manager.hover_rows;
     let tooltip = if rows.is_empty() {
-        Tooltip::hover(content.lines().take(10).map(Line::raw).collect(), &app.colors)
+        Tooltip::hover(
+            content.lines().take(10).map(Line::raw).collect(),
+            &app.colors,
+        )
     } else {
-        crate::extension_sidebar::hover(rows, &app.colors)
+        crate::extension_sidebar::hover(rows, &app.colors, f.area().width.min(64))
     };
     tooltip
         .max_width(64)
