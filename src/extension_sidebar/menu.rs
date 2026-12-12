@@ -24,6 +24,8 @@ enum Action {
     #[serde(skip)]
     Branch(usize, String),
     #[serde(skip)]
+    Follow(usize, Navigation),
+    #[serde(skip)]
     Toggle(String),
     #[serde(skip)]
     FoldAll(bool),
@@ -188,7 +190,7 @@ pub(crate) fn sidebar(app: &mut App, x: u16, y: u16) {
     };
     let owner = &view.owner;
     let mut items = Vec::new();
-    let first = area.y + 2 + u16::from(state.views.len() > 1);
+    let first = area.y + state.first_row() as u16;
     if let Some(offset) = y
         .checked_sub(first)
         .map(usize::from)
@@ -226,12 +228,36 @@ pub(crate) fn sidebar(app: &mut App, x: u16, y: u16) {
                     Action::Branch(idx, key.into()),
                 );
             }
+            let primary = state.row_target(idx, area.width as usize, None);
+            if let Some(nav) = &row.navigation
+                && state.can_navigate(idx)
+            {
+                menu.push(
+                    &mut items,
+                    owner,
+                    if matches!(nav, Navigation::Back(_)) {
+                        "Go back in sidebar"
+                    } else {
+                        "Follow in sidebar"
+                    },
+                    if primary == RowTarget::Follow {
+                        "Enter"
+                    } else {
+                        "Shift+Enter"
+                    },
+                    Action::Follow(idx, nav.clone()),
+                );
+            }
             if let Some(loc) = &row.location {
                 menu.push(
                     &mut items,
                     owner,
                     "Go to source",
-                    "Enter",
+                    if primary == RowTarget::Source {
+                        "Enter"
+                    } else {
+                        "F12"
+                    },
                     Action::Location(loc.clone()),
                 );
             } else if let Some(id) = &row.command {
@@ -264,7 +290,7 @@ pub(crate) fn sidebar(app: &mut App, x: u16, y: u16) {
                     menu.push(
                         &mut items,
                         owner,
-                        &format!("Open in {tab}"),
+                        &format!("Go to source and show {tab}"),
                         "",
                         Action::View(other.id.clone(), Some(loc.clone())),
                     );
@@ -415,6 +441,15 @@ pub(crate) fn execute(app: &mut App) {
             state.selected = 0;
             state.rebuild();
             app.open_custom_views();
+        }
+        Action::Follow(idx, nav) => {
+            let s = &mut app.custom_sidebar;
+            if s.views.get(s.current).is_some_and(|v| v.owner == owner)
+                && s.can_navigate(idx)
+                && s.row(idx).navigation.as_ref() == Some(&nav)
+            {
+                s.navigate(nav);
+            }
         }
         Action::Branch(idx, key) => {
             let s = &mut app.custom_sidebar;

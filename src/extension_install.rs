@@ -113,8 +113,15 @@ fn validate_manifest_source(
                 || view.title.trim().is_empty()
                 || view.title.len() > 80
                 || view.title.chars().any(char::is_control)
+                || view.group.len() > 40
+                || view.description.len() > 160
+                || view
+                    .group
+                    .chars()
+                    .chain(view.description.chars())
+                    .any(char::is_control)
             {
-                return Err("Sidebar views need unique IDs and a short title".into());
+                return Err("Sidebar views need unique IDs and short, single-line titles, groups and descriptions".into());
             }
         }
     }

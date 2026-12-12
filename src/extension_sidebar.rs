@@ -1,5 +1,7 @@
+mod controls;
 pub(crate) mod menu;
 mod navigation;
+use controls::{Control, Header, RowTarget};
 use navigation::{Navigation, Trail};
 
 pub(crate) fn decode(value: serde_json::Value) -> Vec<Row> {
@@ -69,6 +71,10 @@ struct View {
     owner: String,
     id: String,
     title: String,
+    provider: String,
+    group: String,
+    description: String,
+    source_first: bool,
     language: Option<String>,
     inspect: bool,
 }
@@ -78,6 +84,8 @@ pub(crate) struct State {
     menu: menu::Menu,
     trail: Trail,
     views: Vec<View>,
+    groups: Vec<controls::Group>,
+    filtering: bool,
     current: usize,
     document: Option<(u64, u64)>,
     cursor: Option<(usize, usize)>,
@@ -100,6 +108,7 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn invalidate(&mut self) {
         self.pinned = false;
+        self.filtering = false;
         self.trail = Trail::default();
         self.document = None;
         self.cursor = None;
@@ -182,7 +191,26 @@ impl State {
             }
         }
         self.selected = self.selected.min(self.visible.len().saturating_sub(1));
+        self.skip_info(false);
         self.scroll_by(0);
+    }
+
+    fn skip_info(&mut self, back: bool) {
+        if !self.grouped() {
+            return;
+        }
+        let active = |&pos: &usize| self.row_target(self.visible[pos], 0, None) != RowTarget::Info;
+        let before = || (0..=self.selected).rev().find(active);
+        let after = || (self.selected..self.visible.len()).find(active);
+        if !self.visible.is_empty()
+            && let Some(pos) = if back {
+                before().or_else(after)
+            } else {
+                after().or_else(before)
+            }
+        {
+            self.selected = pos;
+        }
     }
 
     pub(crate) fn scroll_by(&mut self, delta: isize) {
@@ -218,6 +246,9 @@ impl State {
                 std::mem::take(&mut self.folded),
             ),
         );
+        if let Some(group) = self.groups.iter_mut().find(|g| g.views.contains(&current)) {
+            group.last = current;
+        }
         self.current = current;
         (self.filter, self.folded) = self.saved.remove(&current).unwrap_or_default();
         self.invalidate();
@@ -259,6 +290,10 @@ impl App {
                     owner: record.manifest.id.clone(),
                     id: view.id.clone(),
                     title: view.title.clone(),
+                    provider: record.manifest.name.clone(),
+                    group: view.group.trim().to_owned(),
+                    description: view.description.trim().to_owned(),
+                    source_first: view.source_first,
                     inspect: view.inspect,
                     language: record
                         .manifest
@@ -270,6 +305,7 @@ impl App {
         }
         if self.custom_sidebar.views != views {
             self.custom_sidebar = State {
+                groups: controls::groups(&views),
                 views,
                 ..Default::default()
             };
@@ -416,23 +452,32 @@ impl App {
     }
 }
 
-fn activate(app: &mut App) {
+fn activate(app: &mut App, pointer: Option<(usize, usize)>, follow: bool) {
     let state = &mut app.custom_sidebar;
     let Some(&idx) = state.visible.get(state.selected) else {
         return;
     };
+    let (width, x) = pointer.map_or((0, None), |(w, x)| (w, Some(x)));
+    let target = if follow && state.can_navigate(idx) && state.row(idx).navigation.is_some() {
+        RowTarget::Follow
+    } else {
+        state.row_target(idx, width, x)
+    };
     let row = state.row(idx);
-    if row.kind == "section" {
-        state.toggle_section(row.label.clone());
-    } else if let Some(nav) = row.navigation.clone()
-        && state.can_navigate(idx)
-    {
-        state.navigate(nav);
-    } else if let Some(loc) = row.location.clone() {
-        navigation::open_source(app, &loc);
-    } else if let Some(id) = row.command.clone() {
-        let owner = state.views[state.current].owner.clone();
-        app.run_extension_command_with_optional_context(&owner, &id, None);
+    match target {
+        RowTarget::Toggle => state.toggle_section(row.label.clone()),
+        RowTarget::Branch => state.toggle_branch(idx),
+        RowTarget::Follow => state.navigate(row.navigation.clone().unwrap()),
+        RowTarget::Source => {
+            let loc = row.location.clone().unwrap();
+            navigation::open_source(app, &loc);
+        }
+        RowTarget::Command => {
+            let owner = state.views[state.current].owner.clone();
+            let id = row.command.clone().unwrap();
+            app.run_extension_command_with_optional_context(&owner, &id, None);
+        }
+        RowTarget::Info => {}
     }
 }
 
@@ -451,7 +496,9 @@ fn jump(app: &mut App, loc: &lsp_types::Location) -> bool {
         return false;
     }
     app.push_nav_history();
-    app.open_file(&path);
+    if !current {
+        app.open_file(&path);
+    }
     if let Some(ed) = app
         .editor_mut()
         .filter(|e| e.file_path.as_ref() == Some(&path))
@@ -472,7 +519,7 @@ pub(crate) fn key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Tab | KeyCode::BackTab => {
             s.next_view(code == KeyCode::BackTab || modifiers.contains(KeyModifiers::SHIFT))
         }
-        KeyCode::Esc if s.filter.is_empty() => app.active_pane = ActivePane::Editor,
+        KeyCode::Esc if s.filter.is_empty() && !s.filtering => app.active_pane = ActivePane::Editor,
         KeyCode::Char(' ') if s.filter.is_empty() => s.toggle_pin(),
         KeyCode::Char('c' | 'C') if modifiers.contains(KeyModifiers::CONTROL) => {
             if let Some(&idx) = s.visible.get(s.selected) {
@@ -483,7 +530,7 @@ pub(crate) fn key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         KeyCode::F(10) if modifiers.contains(KeyModifiers::SHIFT) => {
             if let Some(area) = app.explorer_area {
                 s.reveal();
-                let y = area.y + 2 + u16::from(s.views.len() > 1) + (s.selected - s.scroll) as u16;
+                let y = area.y + s.first_row() as u16 + (s.selected - s.scroll) as u16;
                 menu::sidebar(app, area.x + 2, y);
             }
         }
@@ -530,7 +577,9 @@ pub(crate) fn key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
                 s.reveal();
             }
         }
-        KeyCode::Enter | KeyCode::Right => activate(app),
+        KeyCode::Enter | KeyCode::Right => {
+            activate(app, None, modifiers.contains(KeyModifiers::SHIFT))
+        }
         KeyCode::Down
         | KeyCode::Up
         | KeyCode::PageUp
@@ -547,11 +596,15 @@ pub(crate) fn key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
                 _ => usize::MAX,
             }
             .min(s.visible.len().saturating_sub(1));
+            s.skip_info(matches!(code, KeyCode::Up | KeyCode::PageUp | KeyCode::End));
             s.reveal();
         }
         _ => {
             match code {
-                KeyCode::Esc => s.filter.clear(),
+                KeyCode::Esc => {
+                    s.filtering = false;
+                    s.filter.clear();
+                }
                 KeyCode::Backspace => {
                     s.filter.pop();
                 }
@@ -578,6 +631,7 @@ pub(crate) fn key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
                             || r.detail.to_lowercase().contains(&needle))
                 })
                 .unwrap_or(0);
+            s.skip_info(false);
             if s.height > 0 {
                 s.reveal();
             }
@@ -593,6 +647,7 @@ fn role(
 ) -> (&'static str, crate::theme_workbench::ColorLayer) {
     let c = &ui.chart_colors;
     match kind {
+        "context" => ("▤", ui.description_foreground),
         "focus" => ("◉", c[5]),
         "history" => ("↶", c[0]),
         "cycle" => ("↩", c[4]),
@@ -753,39 +808,43 @@ pub(crate) fn click(app: &mut App, col: u16, row: u16) {
     };
     app.active_pane = ActivePane::Explorer;
     let s = &mut app.custom_sidebar;
-    let x = usize::from(col.saturating_sub(area.x + u16::from(app.sidebar_right)));
-    let y = usize::from(row.saturating_sub(area.y));
+    let Some(x) = col
+        .checked_sub(area.x + u16::from(app.sidebar_right))
+        .map(usize::from)
+    else {
+        return;
+    };
+    let Some(y) = row.checked_sub(area.y).map(usize::from) else {
+        return;
+    };
     let width = area.width.saturating_sub(1) as usize;
-    let filter = 1 + usize::from(s.views.len() > 1);
-    if y == 0 {
-        if x < 7 && s.trail.depth() > 0 && width >= 18 {
-            s.navigate(Navigation::Back(1));
-        } else if width >= 18 && x >= width - 8 && s.document.is_some() {
-            s.toggle_pin();
-        } else {
-            s.next_view(false);
-        }
-    } else if y < filter {
-        let hit = tabs(s, width).find(|&(_, l, r)| (l..r).contains(&x));
-        if let Some((index, ..)) = hit {
-            s.select_view(index);
-        }
-    } else if y == filter {
-        if x >= width.saturating_sub(4) {
-            s.filter.clear();
-            s.selected = 0;
-            s.scroll = 0;
-            s.rebuild();
+    if x >= width || y >= area.height as usize {
+        return;
+    }
+    let first = s.first_row();
+    if y < first {
+        match Header::new(s, width).at(x, y) {
+            Some(Control::Back) => s.navigate(Navigation::Back(1)),
+            Some(Control::Pin) => s.toggle_pin(),
+            Some(Control::View(i) | Control::Group(i)) => s.select_view(i),
+            Some(Control::Filter) => s.filtering = true,
+            Some(Control::Clear) => {
+                s.filtering = false;
+                s.filter.clear();
+                s.selected = 0;
+                s.scroll = 0;
+                s.rebuild();
+            }
+            None => {}
         }
     } else {
-        let offset = y - filter - 1;
+        let offset = y - first;
         if offset < s.height && s.scroll + offset < s.visible.len() {
-            s.selected = s.scroll + offset;
-            let idx = s.visible[s.selected];
-            if s.branch_at(idx).is_some() && x <= usize::from(s.row(idx).depth) * 2 + 3 {
-                s.toggle_branch(idx);
-            } else {
-                activate(app);
+            s.filtering = false;
+            let position = s.scroll + offset;
+            if s.row_target(s.visible[position], width, Some(x)) != RowTarget::Info {
+                s.selected = position;
+                activate(app, Some((width, x)), false);
             }
         }
     }
@@ -857,103 +916,19 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
     let muted = Style::default().fg(ui.description_color(bg)).bg(bg);
     let style = Style::default().fg(fg).bg(bg);
     let bold = Modifier::BOLD;
-    let title = app.custom_view_title();
     let focused = app.active_pane == ActivePane::Explorer;
+    let w = area.width as usize;
+    let first = app.custom_sidebar.first_row();
+    let expanded_footer = area.height >= 14;
+    f.render_widget(Block::default().style(style), area);
+    Header::new(&app.custom_sidebar, w).draw(f, app, area);
+    let rect = |n: usize| Rect::new(area.x, area.y + n as u16, area.width, 1);
+    let accent = |idx, surface| ui.readable_foreground(ui.chart_color(idx, surface), surface, 4.5);
     let state = &mut app.custom_sidebar;
     let multi = state.views.len() > 1;
-    let first = 2 + usize::from(multi);
-    let expanded_footer = area.height >= 14;
+    let grouped = state.grouped();
     state.height = (area.height as usize).saturating_sub(first + 1 + usize::from(expanded_footer));
     state.scroll_by(0);
-    f.render_widget(Block::default().style(style), area);
-    let rect = |n: usize| Rect::new(area.x, area.y + n as u16, area.width, 1);
-    let w = area.width as usize;
-    let accent = |idx, surface| ui.readable_foreground(ui.chart_color(idx, surface), surface, 4.5);
-    let pin = if state.document.is_none() || w < 18 {
-        ""
-    } else if state.pinned {
-        "◆ Pinned"
-    } else {
-        " ◇ Pin  "
-    };
-    let prefix = if state.trail.depth() > 0 && w >= 18 {
-        " ‹ Back "
-    } else {
-        " ◈ "
-    };
-    let head = vec![
-        Span::styled(prefix, style.fg(accent(3, bg)).add_modifier(bold)),
-        Span::styled(
-            clip(&title, w.saturating_sub(1 + prefix.width() + pin.width())),
-            style.add_modifier(bold),
-        ),
-    ];
-    f.render_widget(Paragraph::new(Line::from(head)), rect(0));
-    if !pin.is_empty() {
-        let surface = if state.pinned {
-            ui.badge_style(bg)
-        } else {
-            style.fg(accent(1, bg))
-        };
-        f.render_widget(
-            Paragraph::new(pin).style(surface),
-            Rect::new(area.right() - 8, area.y, 8, 1),
-        );
-    }
-    if area.height < 2 {
-        return;
-    }
-    if multi {
-        for (i, l, r) in tabs(state, w) {
-            let item = &state.views[i];
-            let label = item.title.rsplit(" · ").next().unwrap_or(&item.title);
-            let target = Rect::new(area.x + l as u16, area.y + 1, (r - l) as u16, 1);
-            let over = target.contains((app.mouse_col, app.mouse_row).into());
-            let mut tab =
-                ui.list_row_style(ui.sidebar_foreground, bg, i == state.current, true, over);
-            if i == state.current {
-                tab = tab.add_modifier(bold | Modifier::UNDERLINED);
-            }
-            f.render_widget(
-                Paragraph::new(if r - l > label.width() {
-                    format!("{label} ")
-                } else {
-                    clip(label, r - l)
-                })
-                .centered()
-                .style(tab),
-                target,
-            );
-        }
-    }
-    if (area.height as usize) < first {
-        return;
-    }
-    let input = ui.input_style(bg);
-    let input_accent = input.fg(accent(1, input.bg.unwrap_or(bg)));
-    let mut field = vec![Span::styled(" ⌕ ", input_accent)];
-    if state.filter.is_empty() {
-        field.push(Span::styled(
-            "Type to filter",
-            input.fg(ui.input_placeholder_color(bg)),
-        ));
-    } else {
-        let suffix = if w >= 14 {
-            format!(" {}  × ", state.matches)
-        } else {
-            " × ".into()
-        };
-        let room = w.saturating_sub(3 + suffix.width());
-        let mut query = state.filter.as_str();
-        while query.width() > room {
-            query = &query[query.chars().next().unwrap().len_utf8()..];
-        }
-        field.push(Span::raw(query));
-        field.push(Span::raw(" ".repeat(room.saturating_sub(query.width()))));
-        field.push(Span::styled(suffix, input_accent.add_modifier(bold)));
-    }
-    let search = Line::from(field);
-    f.render_widget(Paragraph::new(search).style(input), rect(first - 1));
     if state.height == 0 {
         return;
     }
@@ -982,6 +957,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
     let thumb = (state.height * state.height / total.max(1)).clamp(1, state.height);
     let top = state.scroll * (state.height - thumb) / total.saturating_sub(state.height).max(1);
     let (track, slider) = ui.scrollbar_colors(bg, false, false);
+    let mut over_row = None;
     for (n, &i) in state
         .visible
         .iter()
@@ -990,20 +966,22 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
         .enumerate()
     {
         let row = state.row(i);
-        let selected = state.selected == state.scroll + n && focused;
+        let selected = state.selected == state.scroll + n
+            && focused
+            && !(grouped && state.row_target(i, w, None) == RowTarget::Info);
         let target = rect(n + first);
-        let hovered = target.contains((app.mouse_col, app.mouse_row).into());
+        let mouse = target
+            .contains((app.mouse_col, app.mouse_row).into())
+            .then(|| (app.mouse_col - target.x) as usize);
+        let action = state.row_target(i, w, mouse);
+        if mouse.is_some() {
+            over_row = Some((i, action));
+        }
+        let hovered = mouse.is_some() && action != RowTarget::Info;
         let section = row.kind == "section";
-        let base = if row.kind == "focus" {
-            ui.list_row_style(
-                ui.section_foreground,
-                ui.bg_section,
-                selected,
-                focused,
-                hovered,
-            )
-            .add_modifier(bold)
-        } else if section {
+        let context = row.kind == "context";
+        let main = row.kind == "focus";
+        let base = if main || section || context {
             ui.list_row_style(
                 ui.section_foreground,
                 ui.bg_section,
@@ -1020,7 +998,13 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
             let child =
                 (i + 1 < state.inspect.len() + state.outline.len()).then(|| state.row(i + 1));
             (
-                if state.is_folded(row) { "▸" } else { "▾" },
+                if !state.filter.is_empty() {
+                    " "
+                } else if state.is_folded(row) {
+                    "▸"
+                } else {
+                    "▾"
+                },
                 child.map_or(ui.chart_colors[1], |c| role(&c.kind, ui).1),
             )
         } else {
@@ -1028,12 +1012,21 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
         };
         let preferred = layer.over(surface).unwrap_or(fg);
         let color = legible(preferred, surface, base.fg.unwrap_or(fg));
-        let label = if selected || row.kind.is_empty() {
+        let mut label = if selected
+            || row.kind.is_empty()
+            || (grouped && !main && !matches!(row.kind.as_str(), "warning" | "error" | "success"))
+        {
             base
         } else {
             base.fg(color)
         };
-        let small = if section {
+        if grouped && !selected && matches!(row.kind.as_str(), "info" | "reference" | "context") {
+            label = base.fg(ui.description_color(surface)).remove_modifier(bold);
+        }
+        if grouped && hovered && action == RowTarget::Source {
+            label = label.add_modifier(Modifier::UNDERLINED);
+        }
+        let small = if section && !grouped {
             ui.badge_style(surface)
         } else {
             base.fg(ui.description_color(surface))
@@ -1056,7 +1049,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
                     .find(|r| r.depth <= depth)
                     .is_some_and(|r| r.depth == depth && r.kind != "section")
             };
-            for depth in 0..row.depth {
+            for depth in row.depth - controls::shown_depth(row, w)..row.depth {
                 branch.push_str(if has_next(depth) { "│ " } else { "  " });
             }
             branch.push(if has_next(row.depth) { '├' } else { '└' });
@@ -1067,22 +1060,62 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
             });
             branch.push(' ');
         }
-        let budget = w.saturating_sub(4 + branch.width());
-        let detail = if section && !row.detail.is_empty() {
+        if grouped
+            && !section
+            && !main
+            && !context
+            && branch.is_empty()
+            && i >= state.inspect.len()
+            && w >= 26
+        {
+            branch.push_str("  ");
+        }
+        let link = state.action_label(i, w);
+        let arrow = if (grouped || state.source_first()) && row.location.is_some() && w >= 18 {
+            " ↗"
+        } else {
+            ""
+        };
+        let budget = w.saturating_sub(4 + branch.width() + arrow.width() + link.width());
+        let detail = if main
+            && grouped
+            && row.label.width() + row.detail.width() + 1 > budget
+            && let Some((_, value)) = row.detail.rsplit_once(" · ")
+            && value.width() <= budget / 2
+        {
+            // Prefer a complete measurement over a clipped qualifier.
+            value.to_owned()
+        } else if section && !grouped && !row.detail.is_empty() {
             format!(" {} ", row.detail)
         } else {
             row.detail.clone()
         };
-        let room = detail.width().min(if section {
-            budget / 2
-        } else if row.navigation.is_some() {
-            budget * 2 / 5
+        let room = if grouped && detail.width() + row.label.width() < budget {
+            detail.width()
+        } else if grouped && row.navigation.is_some() && detail.width() > 5 {
+            // Generated instance names are secondary to the net and bit select.
+            // Avoid leaving two fragments when hiding one would fit the other.
+            let spare = budget.saturating_sub(row.label.width() + 1);
+            if spare >= 8 {
+                detail.width().min(spare)
+            } else {
+                0
+            }
         } else {
-            budget / 3
-        });
-        let meter = row.meter.filter(|_| budget >= 22 && needle.is_empty());
+            detail.width().min(if section || main || context {
+                budget / 2
+            } else if row.navigation.is_some() {
+                budget * 2 / 5
+            } else {
+                budget / 3
+            })
+        };
+        let spare = budget.saturating_sub(room + row.label.width() + 2);
+        let meter = row
+            .meter
+            .filter(|_| budget >= 22 && needle.is_empty() && (!grouped || spare >= 4));
         let bar_width = if meter.is_some() {
-            (budget / 3).min(12)
+            (budget / 3).min(12).min(if grouped { spare } else { 12 })
         } else {
             0
         };
@@ -1118,6 +1151,23 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
             small,
             hit,
         );
+        if !arrow.is_empty() {
+            let arrow_style = if hovered && action == RowTarget::Source {
+                base.fg(accent(1, surface)).add_modifier(bold)
+            } else {
+                small
+            };
+            spans.push(Span::styled(arrow, arrow_style));
+        }
+        if !link.is_empty() {
+            let button = if hovered && action == RowTarget::Follow {
+                ui.badge_style(surface)
+            } else {
+                let fill = crate::app_theme::lerp_color(surface, accent(1, surface), 0.12);
+                base.bg(fill).fg(accent(1, fill))
+            };
+            spans.push(Span::styled(link, button.add_modifier(bold)));
+        }
         f.render_widget(Paragraph::new(Line::from(spans)).style(base), target);
         if total > state.height {
             let fill = if (top..top + thumb).contains(&n) {
@@ -1127,6 +1177,10 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
             };
             f.buffer_mut()[(area.right() - 1, target.y)].set_bg(fill);
         }
+    }
+    if grouped || state.source_first() {
+        controls::footer(f, app, area, over_row);
+        return;
     }
     let active = state
         .visible
@@ -1235,6 +1289,10 @@ mod tests {
                 owner: "test".into(),
                 id: name.into(),
                 title: format!("RTL · {name}"),
+                provider: "Test".into(),
+                group: String::new(),
+                description: String::new(),
+                source_first: false,
                 language: Some("rtl".into()),
                 inspect: true,
             })
@@ -1379,6 +1437,67 @@ mod tests {
     }
 
     #[test]
+    fn grouped_navigation_remembers_subviews_and_separates_source_from_follow() {
+        let mut app = App::test_new();
+        app.explorer_area = Some(Rect::new(0, 0, 38, 19));
+        let s = &mut app.custom_sidebar;
+        for (group, name) in [
+            ("Browse", "Outline"),
+            ("Browse", "Hierarchy"),
+            ("Signals", "Uses"),
+            ("Signals", "Drivers & loads"),
+            ("Signals", "Graph"),
+            ("Review", "Checks"),
+        ] {
+            s.views.push(View {
+                owner: "demo".into(),
+                id: name.into(),
+                group: group.into(),
+                title: name.into(),
+                provider: "Navigator".into(),
+                description: "Open source".into(),
+                source_first: name == "Graph",
+                language: Some("demo".into()),
+                inspect: true,
+            });
+        }
+        s.groups = controls::groups(&s.views);
+        assert_eq!(s.first_row(), 4);
+        click_view(&mut app, "Graph");
+        click_view(&mut app, "Hierarchy");
+        click(&mut app, 17, 1);
+        assert_eq!(app.custom_sidebar.current, 4);
+        click(&mut app, 10, 0);
+        assert_eq!(
+            app.custom_sidebar.current, 4,
+            "title is not a hidden switch"
+        );
+        let s = &mut app.custom_sidebar;
+        s.trail = Trail::anchor(0, &json!({}));
+        s.inspect = decode(
+            json!([{"label":"sum","branch":"bit","navigation":{"push":"sum"},
+            "location":{"uri":"file:///test.sv","range":{"start":{"line":2,"character":0},"end":{"line":2,"character":3}}}}]),
+        );
+        s.rebuild();
+        assert!(s.row_target(0, 37, None) == RowTarget::Source);
+        assert!(s.row_target(0, 37, Some(2)) == RowTarget::Branch);
+        assert!(s.row_target(0, 37, Some(6)) == RowTarget::Source);
+        assert!(s.row_target(0, 37, Some(31)) == RowTarget::Follow);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(64, 19)).unwrap();
+        for width in 1..=64 {
+            term.draw(|f| draw(f, &mut app, Rect::new(0, 0, width, 19)))
+                .unwrap();
+        }
+        term.draw(|f| draw(f, &mut app, Rect::new(0, 0, 38, 19)))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let line = (0..37).map(|x| buf[(x, 4)].symbol()).collect::<String>();
+        assert!(line.ends_with("↗ Follow ›  "), "{line}");
+        click(&mut app, 31, 4);
+        assert_eq!(app.custom_sidebar.trail.depth(), 1);
+    }
+
+    #[test]
     fn inspect_link_validation_and_history() {
         let mut state = State::default();
         state.trail = Trail::anchor(0, &json!({"view":"probe"}));
@@ -1399,6 +1518,26 @@ mod tests {
         assert_eq!(state.trail.depth(), 0);
         state.invalidate();
         assert!(state.trail.anchor.is_none());
+    }
+
+    fn click_view(app: &mut App, id: &str) {
+        let w = app.explorer_area.unwrap().width as usize - 1;
+        let s = &app.custom_sidebar;
+        let index = s.views.iter().position(|v| v.id == id).unwrap();
+        let group = s.groups.iter().find(|g| g.views.contains(&index)).unwrap();
+        if !group.views.contains(&s.current) {
+            let header = Header::new(s, w);
+            let x = (0..w)
+                .find(|&x| header.at(x, 1) == Some(Control::Group(group.last)))
+                .unwrap();
+            click(app, x as u16, 1);
+        }
+        let header = Header::new(&app.custom_sidebar, w);
+        let x = (0..w)
+            .find(|&x| header.at(x, 2) == Some(Control::View(index)))
+            .unwrap();
+        click(app, x as u16, 2);
+        assert_eq!(app.custom_sidebar.current, index);
     }
 
     fn settle(app: &mut App) {
@@ -1434,7 +1573,7 @@ mod tests {
         state.selected = pos;
         state.reveal();
         let start = Instant::now();
-        key(app, KeyCode::Enter, KeyModifiers::NONE);
+        key(app, KeyCode::Enter, KeyModifiers::SHIFT);
         settle(app);
         println!("Graph step {name} in {:?}", start.elapsed());
         assert!(
@@ -1680,7 +1819,7 @@ mod tests {
             state.selected = pos;
             let start = Instant::now();
             if mouse {
-                click(app, 2, 3 + pos as u16);
+                click(app, 2, app.custom_sidebar.first_row() as u16 + pos as u16);
             } else {
                 key(app, KeyCode::Right, KeyModifiers::NONE);
             }
@@ -1780,7 +1919,9 @@ mod tests {
             .iter()
             .position(|&i| app.custom_sidebar.row(i).label == "M0_A_r_o")
             .unwrap();
-        click(&mut app, 6, 3 + pos as u16);
+        let y = app.custom_sidebar.first_row() as u16 + pos as u16;
+        // The separate Follow control is the only graph step on a source row.
+        click(&mut app, 39, y);
         settle(&mut app);
         follow(&mut app, "data");
         capture(&mut app, "cross");
@@ -2116,6 +2257,108 @@ mod tests {
         );
     }
 
+    #[test]
+    #[ignore = "requires VTCODE_RTL_DIR and scratch/nr_vdsp"]
+    fn rtl_sidebar_wasm_memory() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scratch/nr_vdsp");
+        let path = root.join("module/Module_DataMemory.sv");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let dir = PathBuf::from(std::env::var_os("VTCODE_RTL_DIR").unwrap());
+        let (found, notices) = crate::extension_manifest::discover_extensions(&[dir]);
+        let mut app = App::test_new();
+        app.explorer.root = root;
+        let notices = app.extension_manager.sync_discovered(found, notices);
+        app.refresh_palette_commands();
+        app.refresh_language_servers(false);
+        assert!(app.has_custom_views(), "{notices:?}");
+        let mut ed = Editor::test_with_text(&text);
+        ed.file_path = Some(path.clone());
+        ed.set_cursor(
+            152,
+            text.lines().nth(152).unwrap().find("P0Offset").unwrap(),
+        );
+        app.lsp_manager
+            .sync_document(&path, ed.content_version, ed.rope.clone());
+        app.tabs = vec![Tab::new_file(ed)];
+        app.active_tab = 0;
+        app.explorer_area = Some(Rect::new(0, 0, 46, 22));
+        app.open_custom_views();
+        wait(&mut app, |a| {
+            !a.custom_sidebar.inspect.is_empty()
+                && !a.custom_sidebar.outline.is_empty()
+                && a.custom_sidebar.requests == [None; 2]
+        });
+        capture(&mut app, "memory");
+        for (width, height) in [(26, 18), (61, 28)] {
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+            app.colors = crate::app_theme::EditorTheme::Dark.colors();
+            term.draw(|f| draw(f, &mut app, f.area())).unwrap();
+            let buf = term.backend().buffer();
+            let focus_line = (0..width).map(|x| buf[(x, 5)].symbol()).collect::<String>();
+            assert!(
+                focus_line.contains("P0Offset") && focus_line.contains("7 bits"),
+                "{focus_line}"
+            );
+            if std::env::var_os("VTCODE_DUMP_VIEWS").is_some() {
+                dump(
+                    &format!("memory{width}"),
+                    "dark-plus",
+                    term.backend().buffer(),
+                );
+            }
+        }
+        for id in ["graph", "flow", "trace"] {
+            click_view(&mut app, id);
+            settle(&mut app);
+            capture(&mut app, &format!("memory-{id}"));
+            assert_eq!(app.editor().unwrap().cursor_line, 152);
+        }
+        let s = &app.custom_sidebar;
+        let pos = s
+            .visible
+            .iter()
+            .position(|&i| {
+                s.row(i)
+                    .location
+                    .as_ref()
+                    .is_some_and(|loc| loc.range.start.line == 412)
+            })
+            .unwrap();
+        let y = (pos + s.first_row() - s.scroll) as u16;
+        app.mouse_col = 8;
+        app.mouse_row = y;
+        capture(&mut app, "memory-open");
+        click(&mut app, 8, y);
+        assert_eq!(app.editor().unwrap().cursor_line, 412);
+        assert!(app.active_pane == ActivePane::Editor);
+        assert_eq!(app.custom_sidebar.trail.depth(), 0);
+        // A graph name uses the same primary source gesture. The graph stays
+        // put until explicitly unpinned even though the editor has moved.
+        click_view(&mut app, "graph");
+        settle(&mut app);
+        let s = &app.custom_sidebar;
+        let (pos, destination) = s
+            .visible
+            .iter()
+            .enumerate()
+            .find_map(|(pos, &i)| {
+                let r = s.row(i);
+                let line = r.location.as_ref()?.range.start.line as usize;
+                (matches!(r.navigation, Some(Navigation::Push(_))) && line != 412)
+                    .then_some((pos, line))
+            })
+            .unwrap();
+        let y = (pos + s.first_row() - s.scroll) as u16;
+        click(&mut app, 8, y);
+        assert!(app.custom_sidebar.pinned);
+        assert_eq!(app.editor().unwrap().cursor_line, destination);
+        assert_eq!(app.custom_sidebar.trail.depth(), 0);
+        click(&mut app, 42, 0);
+        assert!(!app.custom_sidebar.pinned);
+        settle(&mut app);
+    }
+
     // Runs the separately built extension via real activation, Wasmtime and LSP.
     #[test]
     #[ignore = "set VTCODE_RTL_DIR to the built extension and put CPS designs in scratch"]
@@ -2226,7 +2469,14 @@ mod tests {
                     .collect();
                 assert!(app.lsp_inlay_hints.iter().any(|h| h.label.contains("42b")));
                 app.explorer_area = Some(Rect::new(0, 0, 38, 22));
-                crate::mouse_selection::handle_right_button_down(&mut app, 4, 4);
+                let s = &app.custom_sidebar;
+                let definition = s
+                    .visible
+                    .iter()
+                    .position(|&i| s.row(i).label == "Decoder" && s.row(i).location.is_some())
+                    .unwrap();
+                let y = (s.first_row() + definition - s.scroll) as u16;
+                crate::mouse_selection::handle_right_button_down(&mut app, 4, y);
                 assert!(app.context_menu_active);
                 assert!(
                     app.context_menu_items
@@ -2234,14 +2484,14 @@ mod tests {
                         .any(|i| i.label == "Copy instance template")
                 );
                 crate::input_pickers::handle_context_menu_key(&mut app, KeyCode::Esc);
-                for (col, id) in [
-                    (9, "trace"),
-                    (15, "flow"),
-                    (15, "bits"),
-                    (27, "clocks"),
-                    (27, "hierarchy"),
-                    (32, "checks"),
-                    (4, "design"),
+                for id in [
+                    "trace",
+                    "flow",
+                    "bits",
+                    "clocks",
+                    "hierarchy",
+                    "checks",
+                    "design",
                 ] {
                     if id == "flow" {
                         // Hit-test a real port binding in the rendered source.
@@ -2283,7 +2533,7 @@ mod tests {
                         app.context_menu_selected = app
                             .context_menu_items
                             .iter()
-                            .position(|i| i.label == "Explore signal flow")
+                            .position(|i| i.label == "Show drivers and loads")
                             .unwrap();
                         editor_term.draw(|f| paint(&mut app, f)).unwrap();
                         assert!(app.context_menu_inner.is_some());
@@ -2326,10 +2576,7 @@ mod tests {
                         );
                     } else {
                         app.tabs[0].editor.set_cursor(line, 5);
-                        if id == "design" {
-                            click(&mut app, 4, 1);
-                        }
-                        click(&mut app, col, 1);
+                        click_view(&mut app, id);
                     }
                     wait(&mut app, |a| a.custom_sidebar.requests == [None; 2]);
                     let state = &app.custom_sidebar;

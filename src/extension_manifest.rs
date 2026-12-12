@@ -83,6 +83,12 @@ pub(crate) struct LanguageServer {
 pub(crate) struct SidebarView {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub source_first: bool,
     #[serde(default = "default_enabled")]
     pub inspect: bool,
 }

@@ -123,6 +123,19 @@ jump or fold, and press Esc to clear or return to the editor. Click **Pin** or
 press Space with an empty filter to hold a language view while navigating.
 Unpin to resume updates. Switching views clears the pin.
 
+To organize related views, give them a shared `group` and an optional
+one-line `description`. Groups and their tabs appear in manifest order.
+The primary row remembers the last selected view in each group. Hover a
+tab to preview its description. Click the description or type to filter.
+Ungrouped manifests retain the single tab row when no groups are present.
+
+```json
+"sidebarViews": [
+  {"id":"outline","title":"Outline","group":"Browse","description":"Declarations in this file"},
+  {"id":"links","title":"Graph","group":"Explore","description":"Follow dependencies","sourceFirst":true}
+]
+```
+
 Language providers return arrays of `language::Row` for `vtcode/sidebar`
 (document outline) and `vtcode/inspect` (cursor detail). Both receive
 `view`, `textDocument.uri` and `position`. Only the latter is requested for
@@ -150,6 +163,12 @@ Click or Enter follows that link within the sidebar. The original source
 position stays fixed. An optional `location` remains available via F12 and
 the context menu. Opening source pins a navigable view. Explicit links
 continue to work while pinned.
+
+Set `"sourceFirst": true` on a view to give source locations consistent
+priority. For a row with both a location and navigation, clicking its name
+or pressing Enter opens source. The separate **Follow ›** or **‹ Back**
+control and Shift+Enter perform the in-panel navigation. Rows with only
+navigation still follow on Enter. The branch triangle always expands in place.
 
 ```json
 [
