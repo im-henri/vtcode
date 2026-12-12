@@ -461,36 +461,41 @@ impl Editor {
     }
 
     pub(crate) fn multi_cursor_move_left(&mut self) {
-        let mut positions = self.collect_multi_cursor_positions();
-        for (line, col) in &mut positions {
-            let line_len = self.line_len(*line);
-            let clamped_col = (*col).min(line_len);
-            if clamped_col > 0 {
-                *col = clamped_col - 1;
-            } else if *line > 0 {
-                *line -= 1;
-                *col = self.line_len(*line);
-            } else {
-                *col = 0;
-            }
-        }
-        self.set_multi_cursor_positions(positions);
+        self.multi_cursor_move_horizontal(true);
     }
 
     pub(crate) fn multi_cursor_move_right(&mut self) {
+        self.multi_cursor_move_horizontal(false);
+    }
+
+    fn multi_cursor_move_horizontal(&mut self, left: bool) {
         let mut positions = self.collect_multi_cursor_positions();
-        let max_line = self.line_count().saturating_sub(1);
-        for (line, col) in &mut positions {
-            let line_len = self.line_len(*line);
-            let clamped_col = (*col).min(line_len);
-            if clamped_col < line_len {
-                *col = clamped_col + 1;
-            } else if *line < max_line {
-                *line += 1;
-                *col = 0;
-            } else {
-                *col = line_len;
+        let mut anchors =
+            std::iter::once(self.selection_anchor).chain(self.extra_cursor_anchors.iter().copied());
+        let line_count = self.line_count();
+        for position in &mut positions {
+            // Only a nonempty selection consumes the first arrow press.
+            if let Some(anchor) = anchors.next().flatten()
+                && anchor != *position
+            {
+                *position = if left {
+                    anchor.min(*position)
+                } else {
+                    anchor.max(*position)
+                };
+                continue;
             }
+
+            let (line, col) = *position;
+            let len = self.line_len(line);
+            let col = col.min(len);
+            *position = match left {
+                true if col > 0 => (line, col - 1),
+                true if line > 0 => (line - 1, self.line_len(line - 1)),
+                false if col < len => (line, col + 1),
+                false if line + 1 < line_count => (line + 1, 0),
+                _ => (line, col),
+            };
         }
         self.set_multi_cursor_positions(positions);
     }

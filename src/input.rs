@@ -1434,6 +1434,33 @@ mod tests {
     use crate::editor::Editor;
 
     #[test]
+    fn horizontal_arrows_collapse_selected_occurrences_before_moving() {
+        for (key, edge, next) in [(KeyCode::Left, 1, 0), (KeyCode::Right, 5, 6)] {
+            let mut app = App::test_new();
+            let source = "(name)\n[name]\n{name}";
+            let mut editor = Editor::test_with_text(source);
+            editor.selection_anchor = Some((0, 1));
+            editor.cursor_col = 5;
+            editor.select_all_occurrences();
+            app.tabs.push(Tab::new_file(editor));
+            app.active_pane = ActivePane::Editor;
+
+            for col in [edge, next] {
+                crate::input_keyboard::handle_keyboard_event(
+                    &mut app,
+                    crossterm::event::KeyEvent::new(key, KeyModifiers::NONE),
+                );
+                let editor = app.editor().unwrap();
+                assert_eq!((editor.cursor_line, editor.cursor_col), (0, col));
+                assert_eq!(editor.extra_cursors, [(1, col), (2, col)]);
+                assert_eq!(editor.selection_anchor, None);
+                assert_eq!(editor.extra_cursor_anchors, [None; 2]);
+                assert_eq!(editor.rope.to_string(), source);
+            }
+        }
+    }
+
+    #[test]
     fn tab_replaces_whitespace_only_selections() {
         for (source, anchor, caret, use_tabs, expected, end) in [
             (

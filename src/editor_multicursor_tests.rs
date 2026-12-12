@@ -255,6 +255,30 @@ fn multi_cursor_move_right_basic() {
 }
 
 #[test]
+fn horizontal_arrows_collapse_ranges_and_move_empty_carets_independently() {
+    for (left, primary, extra) in [
+        (true, (0, 1), [(1, 2), (3, 0), (4, 1)]),
+        (false, (0, 4), [(2, 0), (3, 2), (4, 3)]),
+    ] {
+        let mut ed = Editor::test_with_text("first\nsecond\nthird\nfourth\nfifth");
+        ed.cursor_col = 1;
+        ed.selection_anchor = Some((0, 4));
+        ed.extra_cursors = vec![(2, 0), (3, 1), (4, 2)];
+        ed.extra_cursor_anchors = vec![Some((1, 2)), Some((3, 1)), None];
+
+        if left {
+            ed.multi_cursor_move_left();
+        } else {
+            ed.multi_cursor_move_right();
+        }
+        assert_eq!((ed.cursor_line, ed.cursor_col), primary);
+        assert_eq!(ed.extra_cursors, extra);
+        assert_eq!(ed.selection_anchor, None);
+        assert_eq!(ed.extra_cursor_anchors, [None; 3]);
+    }
+}
+
+#[test]
 fn multi_cursor_move_up_basic() {
     let mut ed = Editor::test_with_text("hello\nworld\nfoo\n");
     ed.cursor_line = 2;
