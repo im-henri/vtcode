@@ -487,6 +487,21 @@ impl CommitFileView {
         }
         self.view.scope_source.forget_original_view(animations);
     }
+
+    pub(crate) fn resume_highlights(
+        &mut self,
+        token: &crate::background::CancellationToken,
+    ) -> bool {
+        if self
+            .highlight_cancel
+            .as_ref()
+            .is_some_and(|job| job.same_task(token))
+        {
+            self.highlight_key = None;
+            return true;
+        }
+        false
+    }
 }
 
 impl DiffViewState {
@@ -1015,6 +1030,25 @@ impl App {
         self.diff_tabs.refresh_running = true;
         self.diff_tabs.refresh_generation = self.diff_tabs.refresh_generation.wrapping_add(1);
         let generation = self.diff_tabs.refresh_generation;
+        let preview = self
+            .review_mode
+            .as_ref()
+            .filter(|_| self.in_change_review())
+            .and_then(|mode| {
+                let id = self.active_diff_tab_id()?;
+                let request = requests.iter().find(|request| request.id == id)?;
+                let scroll = self.editor()?.scroll_offset;
+                Some((
+                    id,
+                    crate::highlight::DiffPreview::new(
+                        self,
+                        &request.path,
+                        mode.patch.context_lines(),
+                        &[],
+                        scroll,
+                    ),
+                ))
+            });
         let root = self.explorer.root.clone();
         let size_limit = self.large_file_threshold_mb.saturating_mul(1024 * 1024);
         let sender = self.source_control_sender();
@@ -1067,7 +1101,16 @@ impl App {
                     operation.result(&result, |_| "Diff prepared".into());
                     SourceControlDiffUpdate { id, epoch, result }
                 })
-                .collect();
+                .collect::<Vec<_>>();
+            if let Some((id, preview)) = preview
+                && let Some(diff) = updates
+                    .iter()
+                    .find(|update| update.id == id)
+                    .and_then(|update| update.result.as_ref().ok())
+                    .and_then(|content| content.diff.as_ref())
+            {
+                preview.prepare(&diff.render_cache, None, &sender);
+            }
             let _ = sender.send(crate::background::BackgroundResult::SourceControlDiffs {
                 root,
                 generation,

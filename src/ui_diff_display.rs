@@ -1221,7 +1221,7 @@ pub(crate) fn draw_diff_original(f: &mut Frame, app: &mut App, area: Rect) {
                 fg,
             ));
         } else {
-            let cached = app.highlighter.highlighted_fragment_by_hash_if_cached(
+            let cached = app.highlighter.diff_fragment_for_display(
                 diff_row.left_highlight_hash(),
                 diff_row.left_line.unwrap_or(row_idx),
                 editor_file_path.as_deref(),
@@ -1510,7 +1510,7 @@ pub(crate) fn draw_diff_target_overlay(f: &mut Frame, app: &mut App) {
                 fg,
             ));
         } else {
-            let cached = app.highlighter.highlighted_fragment_by_hash_if_cached(
+            let cached = app.highlighter.diff_fragment_for_display(
                 diff_row.right_highlight_hash(),
                 diff_row.right_line.unwrap_or(row_idx),
                 editor_file_path.as_deref(),
@@ -1898,7 +1898,7 @@ pub(crate) fn draw_inline_diff(f: &mut Frame, app: &mut App, area: Rect) {
             };
         let highlighted = if char_len <= crate::highlight::MAX_SYNTAX_LINE_CHARS {
             app.highlighter
-                .highlighted_fragment_by_hash_if_cached(
+                .diff_fragment_for_display(
                     highlight_hash,
                     new_ln.or(old_ln).unwrap_or(cached_row.aligned_row),
                     Some(editor.highlight_path()),

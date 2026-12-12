@@ -5,16 +5,20 @@ use super::{
     MAX_SYNTAX_LINE_CHARS, TextMateState, select_syntax, select_theme,
 };
 use crate::{
-    app::AlignedDiffRow,
-    background::{CancellationToken, FragmentHighlightEntry},
+    app::{AlignedDiffRow, App, DiffRenderCache},
+    app_source_control::SourceControlSender,
+    background::{BackgroundResult, CancellationToken, FragmentHighlightEntry},
     textmate::{SyntaxRegistry, ThemeSet},
 };
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    ops::Range,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Instant,
 };
+
+const LOCAL_CONTEXT_LINES: usize = 8;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct DiffHighlightContext {
@@ -22,6 +26,115 @@ pub(crate) struct DiffHighlightContext {
     pub language: Option<String>,
     pub theme_key: String,
     pub registry_generation: u64,
+}
+
+/// Prepare the initial screen on the same worker that reads the revisions.
+/// Sending its colors first keeps a cold diff from painting a plain-text frame.
+pub(crate) struct DiffPreview {
+    context: DiffHighlightContext,
+    syntaxes: Arc<SyntaxRegistry>,
+    themes: Arc<ThemeSet>,
+    lines: Option<usize>,
+    expanded: Vec<Range<usize>>,
+    scroll: usize,
+    height: usize,
+}
+
+impl DiffPreview {
+    pub(crate) fn new(
+        app: &App,
+        path: &Path,
+        lines: Option<usize>,
+        expanded: &[Range<usize>],
+        scroll: usize,
+    ) -> Self {
+        let (syntaxes, themes) = app.highlighter.shared_sets();
+        let language = app.language_override_for_path(path).or_else(|| {
+            crate::file_associations::resolve(&app.language_associations, path)
+                .map(|(_, language)| language.to_owned())
+        });
+        Self {
+            context: DiffHighlightContext {
+                file_path: path.to_owned(),
+                language,
+                theme_key: app.syntax_theme.clone(),
+                registry_generation: app.highlighter.registry_generation(),
+            },
+            syntaxes,
+            themes,
+            lines,
+            expanded: expanded.to_vec(),
+            scroll,
+            height: app
+                .editor_area
+                .map_or(0, |area| usize::from(area.height))
+                .max(50),
+        }
+    }
+
+    pub(crate) fn prepare(
+        mut self,
+        cache: &DiffRenderCache,
+        resolved_path: Option<&Path>,
+        sender: &SourceControlSender,
+    ) {
+        // A commit read can resolve a repository-relative or remote path.
+        if let Some(path) = resolved_path {
+            self.context.file_path = path.to_owned();
+        }
+        if sender.is_cancelled() || cache.rows.is_empty() {
+            return;
+        }
+        let ranges = match self.lines {
+            Some(lines) => cache.context_ranges(lines, None, &self.expanded),
+            None => std::iter::once(0..cache.rows.len()).collect(),
+        };
+        // Cover both panes. Inline replacements and wrapped rows take at least
+        // as much screen space as their corresponding aligned row.
+        // Inline scroll anchors include deletions before the first target line.
+        let first = cache
+            .inline_rows
+            .get(cache.inline_row_for_target_line(self.scroll))
+            .map_or(0, |row| row.aligned_row);
+        let mut pending = [Vec::new(), Vec::new()];
+        let mut seen = rustc_hash::FxHashSet::default();
+        for index in ranges
+            .into_iter()
+            .flat_map(|range| range.start.max(first)..range.end)
+            .take(self.height)
+        {
+            let candidates = cache.rows[index].highlight_candidates();
+            for (side, (line, len, hash)) in candidates.into_iter().enumerate() {
+                if let Some(line) = line
+                    && len <= MAX_SYNTAX_LINE_CHARS
+                    && seen.insert((line, hash))
+                {
+                    pending[side].push((line, hash));
+                }
+            }
+        }
+        if seen.is_empty() {
+            return;
+        }
+        let mut provisional = Vec::new();
+        let (entries, _) = cache.syntax_sources.highlight(
+            &self.context,
+            &cache.syntax_first_lines,
+            &pending,
+            (&self.syntaxes, &self.themes),
+            sender.cancellation(),
+            Some(&mut provisional),
+        );
+        let _ = sender.send(BackgroundResult::HighlightFragments {
+            registry_generation: self.context.registry_generation,
+            file_path: self.context.file_path,
+            theme_key: self.context.theme_key,
+            language: self.context.language,
+            entries,
+            provisional,
+            resume: None,
+        });
+    }
 }
 
 struct Checkpoints {
@@ -66,9 +179,9 @@ impl DiffHighlightSources {
         context: &DiffHighlightContext,
         first_lines: &[String; 2],
         pending: &[Vec<(usize, u64)>; 2],
-        syntaxes: &SyntaxRegistry,
-        themes: &ThemeSet,
+        (syntaxes, themes): (&SyntaxRegistry, &ThemeSet),
         cancel: &CancellationToken,
+        mut provisional: Option<&mut Vec<FragmentHighlightEntry>>,
     ) -> (Vec<FragmentHighlightEntry>, bool) {
         let Some(theme) = select_theme(themes, &context.theme_key) else {
             return (Vec::new(), false);
@@ -108,11 +221,13 @@ impl DiffHighlightSources {
             };
             let started = Instant::now();
             let mut parsed = 0;
+            let mut local = false;
             let mut saved = Vec::new();
             let mut text = String::new();
             let complete = 'parse: {
                 for &(target, hash) in pending {
-                    if line < target
+                    if !local
+                        && line < target
                         && let Some(cache) = checkpoints
                             .lock()
                             .unwrap()
@@ -129,15 +244,26 @@ impl DiffHighlightSources {
                             break 'parse false;
                         }
                         let retain = line == target;
-                        if !retain
+                        if !local
+                            && !retain
                             && parsed != 0
                             && (parsed >= MAX_LINES_PER_BATCH
                                 || started.elapsed() >= DEFAULT_WORK_BUDGET / 2)
                         {
                             saved.push((line, state.clone()));
-                            break 'parse false;
+                            if provisional.is_none() {
+                                break 'parse false;
+                            }
+                            // Keep the initial preview responsive even when the first
+                            // hunk is deep in a file. Parse nearby context in order,
+                            // but never promote local state into exact checkpoints.
+                            local = true;
                         }
-                        if line != 0 && line.is_multiple_of(CHECKPOINT_INTERVAL) {
+                        if local && target - line > LOCAL_CONTEXT_LINES {
+                            line = target - LOCAL_CONTEXT_LINES;
+                            state = state.initial();
+                        }
+                        if !local && line != 0 && line.is_multiple_of(CHECKPOINT_INTERVAL) {
                             saved.push((line, state.clone()));
                         }
                         let row = &self.rows[self.source_rows[side][line]];
@@ -155,7 +281,12 @@ impl DiffHighlightSources {
                             Highlighter::normalize_line_for_highlighting(&mut text);
                             let spans = state.line(&text, retain, &mut Vec::new());
                             if retain {
-                                entries.push((
+                                let output = if local {
+                                    provisional.as_deref_mut().unwrap()
+                                } else {
+                                    &mut entries
+                                };
+                                output.push((
                                     line,
                                     hash,
                                     spans
@@ -179,7 +310,7 @@ impl DiffHighlightSources {
             {
                 cache.lines.extend(saved);
             }
-            needs_more |= !complete;
+            needs_more |= !complete || local;
         }
         (entries, needs_more)
     }

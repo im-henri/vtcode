@@ -535,6 +535,21 @@ impl AlignedDiffRow {
     pub(crate) fn right_highlight_hash(&self) -> u64 {
         self.right_highlight_hash
     }
+
+    pub(crate) fn highlight_candidates(&self) -> [(Option<usize>, usize, u64); 2] {
+        [
+            (
+                self.left_line,
+                self.left_char_len(),
+                self.left_highlight_hash(),
+            ),
+            (
+                self.right_line,
+                self.right_char_len(),
+                self.right_highlight_hash(),
+            ),
+        ]
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1134,13 +1149,12 @@ impl DiffRenderCache {
         self.context_lines == lines && (lines.is_none() || self.expanded_context == expanded)
     }
 
-    /// Project complete revisions into hunks without renumbering source lines.
-    pub(crate) fn with_expanded_context(
+    pub(crate) fn context_ranges(
         &self,
         context: usize,
         reveal: Option<usize>,
         expanded: &[Range<usize>],
-    ) -> Self {
+    ) -> Vec<Range<usize>> {
         let mut ranges: Vec<Range<usize>> = Vec::new();
         for (index, row) in self.rows.iter().enumerate() {
             if row.left_kind != '-' && row.right_kind != '+' {
@@ -1183,6 +1197,17 @@ impl DiffRenderCache {
             }
             ranges = merged;
         }
+        ranges
+    }
+
+    /// Project complete revisions into hunks without renumbering source lines.
+    pub(crate) fn with_expanded_context(
+        &self,
+        context: usize,
+        reveal: Option<usize>,
+        expanded: &[Range<usize>],
+    ) -> Self {
+        let mut ranges = self.context_ranges(context, reveal, expanded);
         let mut rows = Vec::new();
         let mut context_gaps = Vec::new();
         let mut previous = 0;

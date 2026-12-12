@@ -45,6 +45,144 @@ fn settle_diff(app: &mut App) {
 }
 
 #[test]
+fn distant_review_hunks_get_local_colors_until_the_exact_parse_catches_up() {
+    // Force the parser past its hidden-line batch limit. The block comment
+    // starts outside the three lines of context shown by Review mode.
+    let prefix = format!("{}/*\na\nb\nc\nd\n", "\n".repeat(8300));
+    let old = format!("{prefix}let old = 1;\n*/\nfn after() {{}}\n");
+    let new = format!("{prefix}let new = 2;\n*/\nfn after() {{}}\n");
+    let (_dir, _, mut app) = fixture_with_source(&old, &old, &new);
+    app.execute_editor_command(&crate::app_menu::language_command_id("Rust"));
+    app.syntax_theme = "dark-plus".into();
+    app.toggle_review_mode();
+    app.wait_for_background(Duration::from_secs(10), |app| {
+        app.source_control_files.len() == 1 && !app.bg_git_status_running
+    });
+    app.sync_review_queue();
+    settle_diff(&mut app);
+    app.prepare_review_patch();
+    let line = prefix.lines().count();
+    let row = app
+        .diff_render_cache
+        .rows
+        .iter()
+        .find(|r| r.right_line == Some(line))
+        .unwrap();
+    let hash = row.right_highlight_hash();
+    let path = app.editor().unwrap().highlight_path().to_owned();
+    let language = app
+        .editor()
+        .unwrap()
+        .syntax_language_token()
+        .unwrap()
+        .to_owned();
+    let exact = |app: &App| {
+        app.highlighter.highlighted_fragment_by_hash_if_cached(
+            hash,
+            line,
+            Some(&path),
+            Some(&language),
+            &app.syntax_theme,
+        )
+    };
+    assert!(exact(&app).is_none());
+    let first = app
+        .highlighter
+        .diff_fragment_for_display(hash, line, Some(&path), Some(&language), &app.syntax_theme)
+        .expect("the distant change must have colors before the viewport job");
+    app.refresh_visible_highlights_async();
+    app.wait_for_background(Duration::from_secs(15), |app| exact(app).is_some());
+    assert_eq!(first, exact(&app).unwrap());
+}
+
+#[test]
+fn review_and_commit_diffs_have_syntax_on_the_first_frame() {
+    // The working tree starts with a deletion, then the staged diff changes a string.
+    let working = INDEX.split_once('\n').unwrap().1;
+    let (dir, _, mut app) = fixture_with_source(BASE, INDEX, working);
+    app.execute_editor_command(&crate::app_menu::language_command_id("Rust"));
+    app.syntax_theme = "dark-plus".into();
+    let mut terminal = Terminal::new(TestBackend::new(150, 40)).unwrap();
+    let check = |app: &mut App, terminal: &mut Terminal<TestBackend>| {
+        // Check before drawing or scheduling the normal viewport job.
+        let editor = app.editor().unwrap();
+        let mut colored = false;
+        for row in app.diff_render_cache.rows.iter() {
+            for (line, _, hash) in row.highlight_candidates() {
+                let Some(line) = line else { continue };
+                let spans = app
+                    .highlighter
+                    .diff_fragment_for_display(
+                        hash,
+                        line,
+                        Some(editor.highlight_path()),
+                        editor.syntax_language_token(),
+                        &app.syntax_theme,
+                    )
+                    .expect("the diff must arrive with both revisions highlighted");
+                colored |= spans
+                    .windows(2)
+                    .any(|pair| pair[0].0.foreground != pair[1].0.foreground);
+            }
+        }
+        assert!(colored);
+        terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+        let code = app.code_area.unwrap();
+        let colors = |buffer: &ratatui::buffer::Buffer| {
+            (code.y..code.bottom())
+                .flat_map(|y| (code.x..code.right()).map(move |x| (x, y)))
+                .filter_map(|pos| {
+                    let cell = &buffer[pos];
+                    (!cell.symbol().trim().is_empty()).then_some(cell.fg)
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = colors(terminal.backend().buffer());
+        assert!(first.windows(2).any(|pair| pair[0] != pair[1]));
+        app.refresh_visible_highlights_async();
+        app.wait_for_background(Duration::from_secs(5), |app| {
+            !app.background.has_active_jobs() && !app.background.has_pending_results()
+        });
+        terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+        assert_eq!(first, colors(terminal.backend().buffer()));
+    };
+
+    app.toggle_review_mode();
+    app.wait_for_background(Duration::from_secs(5), |app| {
+        app.source_control_files.len() == 2 && !app.bg_git_status_running
+    });
+    app.sync_review_queue();
+    settle_diff(&mut app);
+    check(&mut app, &mut terminal);
+    app.inspect_review_version(0, true);
+    settle_diff(&mut app);
+    check(&mut app, &mut terminal);
+    app.exit_review_mode();
+
+    let hash = git2::Repository::open(dir.path())
+        .unwrap()
+        .head()
+        .unwrap()
+        .target()
+        .unwrap()
+        .to_string();
+    app.open_commit_details(
+        dir.path().to_owned(),
+        crate::commit_details::CommitData {
+            hash,
+            ..Default::default()
+        },
+    );
+    app.wait_for_background(Duration::from_secs(5), |app| !app.commit_details.loading);
+    app.commit_details.review.collapsed.clear();
+    app.request_commit_diff();
+    app.wait_for_background(Duration::from_secs(5), |app| {
+        app.commit_details.diff_full_cache.is_some()
+    });
+    check(&mut app, &mut terminal);
+}
+
+#[test]
 fn stash_pop_keeps_unchanged_visible_lines_highlighted_during_reload() {
     for open_diff in [false, true] {
         let dir = tempfile::tempdir().unwrap();
@@ -627,6 +765,7 @@ fn diff_revisions_detect_their_own_headers_and_ignore_late_colors_from_another_s
             theme_key: app.syntax_theme.clone(),
             language: None,
             entries: vec![(1, old_hash, old_spans)],
+            provisional: Vec::new(),
             resume: None,
         })
         .unwrap();

@@ -73,7 +73,7 @@ use fragments::FragmentCache;
 pub(crate) use fragments::FragmentHighlighter;
 #[path = "highlight_diff.rs"]
 mod diff;
-pub(crate) use diff::{DiffHighlightContext, DiffHighlightSources};
+pub(crate) use diff::{DiffHighlightContext, DiffHighlightSources, DiffPreview};
 #[path = "highlight_line_index.rs"]
 mod line_index;
 use line_index::LineIndex;
@@ -1248,6 +1248,7 @@ pub struct Highlighter {
     /// Isolated diff rows are not a coherent document stream, so they use a
     /// small secondary TextMate cache without contaminating editor state.
     fragment_cache: FragmentCache,
+    provisional_fragments: FragmentCache,
     installed_syntax_folder: Option<PathBuf>,
     startup_syntax_cache_loaded: bool,
     installed_syntax_fingerprint: Option<u64>,
@@ -1360,6 +1361,7 @@ impl Highlighter {
             theme_set,
             documents: FxHashMap::default(),
             fragment_cache: FragmentCache::default(),
+            provisional_fragments: FragmentCache::default(),
             #[cfg(test)]
             replace_unchanged_snapshots: false,
             installed_syntax_folder: installed_folder,
@@ -1396,6 +1398,7 @@ impl Highlighter {
             // against the new immutable registry snapshot.
             self.documents.retain(|_, cache| cache.theme_key != key);
             self.fragment_cache.remove_theme(key);
+            self.provisional_fragments.remove_theme(key);
         }
         true
     }
@@ -1434,6 +1437,7 @@ impl Highlighter {
             });
         }
         self.fragment_cache.clear();
+        self.provisional_fragments.clear();
     }
 
     /// Human-facing language modes exposed by the loaded TextMate registry.
@@ -2070,6 +2074,36 @@ impl Highlighter {
         let file_path = file_path?;
         self.fragment_cache
             .get(file_path, theme_key, language, line_idx, hash)
+    }
+
+    /// Only paint may use provisional colors. Viewport jobs still request the
+    /// exact source state for a distant hunk with an unfinished prefix.
+    pub(crate) fn diff_fragment_for_display(
+        &self,
+        hash: u64,
+        line: usize,
+        path: Option<&Path>,
+        language: Option<&str>,
+        theme: &str,
+    ) -> Option<Rc<HighlightSpans>> {
+        self.highlighted_fragment_by_hash_if_cached(hash, line, path, language, theme)
+            .or_else(|| {
+                self.provisional_fragments
+                    .get(path?, theme, language, line, hash)
+            })
+    }
+
+    pub(crate) fn insert_provisional_fragments(
+        &mut self,
+        path: &Path,
+        theme: &str,
+        language: Option<&str>,
+        entries: Vec<crate::background::FragmentHighlightEntry>,
+    ) {
+        for (line, hash, spans) in entries {
+            self.provisional_fragments
+                .insert(path, theme, language, line, hash, spans);
+        }
     }
 
     /// Highlight an isolated fragment from TextMate's initial state.

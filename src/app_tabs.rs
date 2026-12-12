@@ -954,18 +954,7 @@ impl App {
                     display_row
                 };
                 let row = &diff_cache.rows[aligned_row];
-                let candidates = [
-                    (
-                        row.left_line,
-                        row.left_char_len(),
-                        row.left_highlight_hash(),
-                    ),
-                    (
-                        row.right_line,
-                        row.right_char_len(),
-                        row.right_highlight_hash(),
-                    ),
-                ];
+                let candidates = row.highlight_candidates();
                 for (side, (line, chars, hash)) in candidates.into_iter().enumerate() {
                     if let Some(line) = line
                         && chars <= crate::highlight::MAX_SYNTAX_LINE_CHARS
@@ -1009,9 +998,9 @@ impl App {
                     &context,
                     &diff_cache.syntax_first_lines,
                     &pending,
-                    &syntax_set,
-                    &theme_set,
+                    (&syntax_set, &theme_set),
                     &cancel,
+                    None,
                 );
                 if !cancel.is_cancelled() {
                     let _ = sender.send(crate::background::BackgroundResult::HighlightFragments {
@@ -1020,6 +1009,7 @@ impl App {
                         theme_key: context.theme_key,
                         language: context.language,
                         entries,
+                        provisional: Vec::new(),
                         resume: needs_more.then_some(cancel),
                     });
                 }

@@ -39,6 +39,12 @@ pub(crate) struct Patch {
     full: Option<Arc<DiffRenderCache>>,
 }
 
+impl Patch {
+    pub(crate) fn context_lines(&self) -> Option<usize> {
+        (!self.full_file).then_some(3)
+    }
+}
+
 impl App {
     pub(crate) fn in_review_mode(&self) -> bool {
         self.review_mode.is_some() && self.detached_window_id().is_none()
@@ -312,10 +318,10 @@ impl App {
         };
         let compact = self.diff_render_cache.context_lines.is_some();
         if mode.patch.full_file == compact {
-            self.diff_render_cache = if mode.patch.full_file {
-                full.clone()
+            self.diff_render_cache = if let Some(lines) = mode.patch.context_lines() {
+                Arc::new(full.with_expanded_context(lines, None, &[]))
             } else {
-                Arc::new(full.with_expanded_context(3, None, &[]))
+                full.clone()
             };
             self.diff_inline_scroll = Default::default();
         }

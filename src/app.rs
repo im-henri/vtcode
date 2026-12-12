@@ -3471,10 +3471,17 @@ impl App {
                     theme_key,
                     language,
                     entries,
+                    provisional,
                     resume,
                 } => {
                     if registry_generation == self.highlighter.registry_generation() {
-                        let has_entries = !entries.is_empty();
+                        let has_entries = !entries.is_empty() || !provisional.is_empty();
+                        self.highlighter.insert_provisional_fragments(
+                            &file_path,
+                            &theme_key,
+                            language.as_deref(),
+                            provisional,
+                        );
                         for (line, hash, spans) in entries {
                             self.highlighter.insert_fragment_cached(
                                 &file_path,
@@ -3510,6 +3517,15 @@ impl App {
                             }
                             if refresh {
                                 self.refresh_visible_highlights_async();
+                            } else if self
+                                .commit_details
+                                .review
+                                .cached
+                                .values_mut()
+                                .any(|card| card.resume_highlights(&resume))
+                            {
+                                // Neighbouring cards schedule their next slice when painted.
+                                has_visual_changes = true;
                             }
                         }
                     }

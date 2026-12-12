@@ -942,6 +942,16 @@ impl App {
         let remote = self.remote_workspace.clone();
         let log = self.git_output();
         let algorithm = self.diff_algorithm;
+        let preview = open.is_none().then(|| {
+            let context = self.commit_details.diff_context;
+            crate::highlight::DiffPreview::new(
+                self,
+                &self.workspace_file_path(&root.join(&file.path)),
+                context.changes_only.then_some(context.lines),
+                self.commit_details.review.expanded_context_for(index),
+                0,
+            )
+        });
         self.background.spawn("commit-diff", move || {
             if sender.is_cancelled() || open.as_ref().is_some_and(CancellationToken::is_cancelled) {
                 return;
@@ -960,6 +970,9 @@ impl App {
             }
             if open.as_ref().is_some_and(CancellationToken::is_cancelled) {
                 return;
+            }
+            if let (Some(preview), Ok(diff)) = (preview, &result) {
+                preview.prepare(&diff.prepared.render_cache, Some(&diff.path), &sender);
             }
             let result = DiffResult {
                 root,

@@ -743,6 +743,7 @@ pub enum BackgroundResult {
         theme_key: String,
         language: Option<String>,
         entries: Vec<FragmentHighlightEntry>,
+        provisional: Vec<FragmentHighlightEntry>,
         resume: Option<CancellationToken>,
     },
     /// Recovery content for an untitled editor, matched by its restore ID.
