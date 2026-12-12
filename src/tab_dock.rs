@@ -422,24 +422,32 @@ fn goal(strip: &Strip, view: View, position: usize, column: u16) -> Layout {
             .items
             .iter()
             .all(|item| title_width(item) <= item.width);
+        // A left-aligned strip has no leading margin. Let the tabs before
+        // the pointer compact to make room for the expanding left edge.
+        let preserve_left = preserve_titles
+            && (view.alignment == DockTabAlignment::Center || strip.width == available);
         let left_min: usize = before
             .iter()
-            .map(|item| minimum_width(item, preserve_titles))
+            .map(|item| minimum_width(item, preserve_left))
             .sum();
         let right_min: usize = after
             .iter()
             .map(|item| minimum_width(item, preserve_titles))
             .sum();
         let expanded = left_rest + desired + right_rest;
-        // Consume unused space before shrinking neighbors. Limit the margins
-        // so the pointer stays over the same tab body during a fast sweep.
-        let spare = available.saturating_sub(expanded);
-        let right_room = available.saturating_sub(column + 1 + close + right_min);
+        // Limit the margins so a fast sweep keeps the pointer on the tab body.
         let spare = match view.alignment {
-            DockTabAlignment::Center => spare
+            DockTabAlignment::Center => available
+                .saturating_sub(expanded)
                 .min(2 * column.saturating_sub(left_min) + 1)
-                .min(2 * right_room),
-            DockTabAlignment::Left => spare.min(right_room),
+                .min(2 * available.saturating_sub(column + 1 + close + right_min)),
+            DockTabAlignment::Left => {
+                // Only the right half of the growth needs trailing space.
+                // Near the first tab, send any shortfall to the right too.
+                let from_left = ((desired - focus.width) / 2).min(left_rest - left_min);
+                available
+                    .saturating_sub((expanded - from_left).max(column + 1 + close + right_rest))
+            }
         };
         let available = available - spare;
         let inset = view.inset(available);
@@ -460,7 +468,7 @@ fn goal(strip: &Strip, view: View, position: usize, column: u16) -> Layout {
             .saturating_sub(inset + (width - focus.width) / 2)
             .clamp(earliest, latest);
         layout.shift = (inset as i64 - resting_inset as i64) as f64;
-        resize_side(before.iter().rev(), left, preserve_titles, &mut layout);
+        resize_side(before.iter().rev(), left, preserve_left, &mut layout);
         layout.set_width(focus, width);
         resize_side(
             after.iter(),

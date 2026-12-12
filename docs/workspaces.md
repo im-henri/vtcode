@@ -187,7 +187,9 @@ Enable **Dock-Style Tabs** under **Settings → Workbench → Editor Management*
 (`"dockStyleTabs": true` in `settings.json`). Tabs use up to 32 columns each at
 rest. When there's extra space, **Dock Tab Alignment** defaults to **Center**.
 Choose **Left** (`"dockTabAlignment": "left"`) to start the tabs immediately
-after the sidebar and desk controls.
+after the sidebar and desk controls. In either alignment, a hovered tab
+expands to both sides when space permits. With **Left**, earlier tabs can
+briefly shorten to make room. Both alignments behave the same once the bar fills.
 
 Hover to expand a title, softly highlight nearby tabs, and animate the hovered
 tab's lower edge. Scroll arrows appear when the tabs no longer fit at their

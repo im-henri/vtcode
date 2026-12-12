@@ -190,6 +190,89 @@ fn dock_tab_alignment_moves_only_the_spare_space() {
 }
 
 #[test]
+fn left_dock_magnifies_in_both_directions_and_returns_to_the_left_edge() {
+    let mut app = app_with_tabs(320);
+    app.set_dock_tab_alignment(Left);
+    app.set_dock_style_tabs(true);
+    let area = app.tab_bar_area.unwrap();
+    for title in [
+        FILES[3],
+        "database_connection_configuration_for_local_testing.rs",
+    ] {
+        app.tabs[3].editor.file_path = Some(app.explorer.root.join(title));
+        let now = Instant::now();
+        let base = TabBarHits::new(&app, area);
+        let tab = base.tabs[3].1;
+        let column = tab.x + tab.width / 2;
+        mouse(&mut app, MouseEventKind::Moved, column, area.y);
+        paint(&app, 0, area, now);
+        for ms in [40, 90, 180] {
+            let frame = paint(&app, 0, area, now + Duration::from_millis(ms));
+            let hits = TabBarHits::new(&app, area);
+            let (index, rect, close) = hits.tab_at(column).unwrap();
+            assert_eq!(index, 3);
+            assert!(!TabBarHits::contains(close, column));
+            assert_eq!(hits.tabs[0].1.x, base.tabs[0].1.x);
+            assert!(hits.tabs[2].1.x < base.tabs[2].1.x);
+            assert!(hits.tabs[4].1.x > base.tabs[4].1.x);
+            assert!(rect.x < tab.x && rect.right() > tab.right());
+            assert!((tab.x - rect.x).abs_diff(rect.right() - tab.right()) <= 1);
+            assert_eq!(hits.new_tab, base.new_tab);
+            assert_eq!(hits.after_tabs.x, hits.tabs.last().unwrap().1.right());
+            assert!(
+                hits.tabs
+                    .windows(2)
+                    .all(|pair| pair[0].1.right() == pair[1].1.x)
+            );
+            if ms == 180 {
+                assert!(text_at(&frame, rect).contains(title));
+            }
+        }
+        mouse(&mut app, MouseEventKind::Moved, column, area.bottom());
+        paint(&app, 0, area, now + Duration::from_millis(200));
+        paint(&app, 0, area, now + Duration::from_millis(410));
+        assert_eq!(TabBarHits::new(&app, area).tabs, base.tabs);
+    }
+}
+
+#[test]
+fn filled_and_scrolling_docks_animate_identically_for_both_alignments() {
+    for (width, scroll) in [(120, 0), (50, 12)] {
+        let mut app = app_with_tabs(width);
+        app.set_dock_style_tabs(true);
+        let area = app.tab_bar_area.unwrap();
+        super::scroll_strip_by(&mut app, area, 0, scroll);
+        let base = TabBarHits::new(&app, area);
+        assert_centered(&app, area, &base);
+        assert_eq!(
+            base.tabs.last().unwrap().1.right() + base.right.width,
+            base.new_tab.x
+        );
+        let tab = base.tabs[base.tabs.len() / 2].1;
+        let column = tab.x + 1;
+        let mut frames = |alignment| {
+            app.set_dock_tab_alignment(alignment);
+            let now = Instant::now();
+            mouse(&mut app, MouseEventKind::Moved, column, area.y);
+            [0, 40, 90, 180].map(|ms| {
+                paint(&app, 0, area, now + Duration::from_millis(ms));
+                let hits = TabBarHits::new(&app, area);
+                (
+                    hits.tabs,
+                    hits.tab_clips,
+                    hits.left,
+                    hits.right,
+                    hits.new_tab,
+                )
+            })
+        };
+        let center = frames(Center);
+        assert_ne!(center[0].0, center[3].0);
+        assert_eq!(frames(Left), center);
+    }
+}
+
+#[test]
 fn dock_tabs_can_exceed_the_resting_cap_on_hover_and_stay_centered() {
     let mut app = app_with_tabs(159);
     app.tabs.truncate(3);
