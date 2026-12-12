@@ -43,11 +43,30 @@ pub(crate) struct CommitData {
     pub files: Vec<CommitFile>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileVersion {
+    Current,
+    Commit,
+    Parent,
+}
+
+impl FileVersion {
+    pub const ALL: [Self; 3] = [Self::Current, Self::Commit, Self::Parent];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Current => "Current file",
+            Self::Commit => "Commit file",
+            Self::Parent => "Commit Parent file",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Focus {
     #[default]
     Files,
-    OpenCurrentFile,
+    OpenFile(FileVersion),
     Message,
     Filter,
     Diff,
@@ -791,44 +810,88 @@ impl App {
         self.load_commit_file_diff(index, file, None);
     }
 
-    pub(crate) fn can_open_current_commit_file(&self, index: usize) -> bool {
-        self.source_control_enabled
-            && !self.commit_details.loading
-            && self.commit_details.error.is_none()
-            && index < self.commit_details.data.files.len()
+    pub(crate) fn can_open_commit_file(&self, index: usize, version: FileVersion) -> bool {
+        let details = &self.commit_details;
+        if !self.source_control_enabled || details.loading || details.error.is_some() {
+            return false;
+        }
+        let Some(file) = details.data.files.get(index) else {
+            return false;
+        };
+        match version {
+            FileVersion::Current => true,
+            FileVersion::Commit => !file.binary && file.status != 'D',
+            FileVersion::Parent => {
+                !file.binary && file.status != 'A' && !details.data.parents.is_empty()
+            }
+        }
     }
 
-    pub(crate) fn open_current_commit_file(&mut self, index: usize) {
-        if !self.can_open_current_commit_file(index) {
+    /// Convert a Git tree path to a relative editor path, including the
+    /// workspace's escaping for remote filenames.
+    fn commit_file_path(&self, path: &str) -> Result<PathBuf, String> {
+        if let Some(remote) = &self.remote_workspace {
+            let relative = crate::remote::RemotePath::default()
+                .join_relative(path.as_bytes())
+                .map_err(|error| error.to_string())?;
+            return remote
+                .view_key(&relative)
+                .strip_prefix(&remote.view_root)
+                .map(Path::to_owned)
+                .map_err(|error| error.to_string());
+        }
+        let path = Path::new(path);
+        if path.as_os_str().is_empty()
+            || !path
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return Err("Invalid repository file path".into());
+        }
+        Ok(path.to_owned())
+    }
+
+    pub(crate) fn open_commit_file(&mut self, index: usize, version: FileVersion) {
+        if !self.can_open_commit_file(index, version) {
             return;
         }
-        let file = &self.commit_details.data.files[index];
-        let root = self.commit_details_root();
-        let path = if let Some(remote) = &self.remote_workspace {
-            match remote
-                .remote_path(root)
-                .and_then(|root| root.join_relative(file.path.as_bytes()))
-            {
-                Ok(path) => remote.view_key(&path),
-                Err(error) => {
-                    self.notify_warn(error.to_string());
-                    return;
-                }
-            }
-        } else {
-            let relative = Path::new(&file.path);
-            if file.path.is_empty()
-                || !relative
-                    .components()
-                    .all(|part| matches!(part, Component::Normal(_)))
-            {
-                self.notify_warn("Invalid repository file path");
+        let data = &self.commit_details.data;
+        let file = &data.files[index];
+        let root = self.commit_details_root().to_owned();
+        let path = match self.commit_file_path(&file.path) {
+            Ok(path) => path,
+            Err(error) => {
+                self.notify_warn(error);
                 return;
             }
-            self.workspace_file_path(&root.join(relative))
+        };
+        let working_file = self.workspace_file_path(&root.join(&path));
+        let (hash, path) = match version {
+            FileVersion::Current => {
+                self.commit_details.cancel_open_diff();
+                self.open_commit_file_location(working_file);
+                return;
+            }
+            FileVersion::Commit => (data.hash.clone(), path),
+            FileVersion::Parent => {
+                let path = match file
+                    .old_path
+                    .as_deref()
+                    .map(|old| self.commit_file_path(old))
+                {
+                    Some(Ok(old)) => old,
+                    Some(Err(error)) => {
+                        self.notify_warn(error);
+                        return;
+                    }
+                    None => path,
+                };
+                (data.parents[0].clone(), path)
+            }
         };
         self.commit_details.cancel_open_diff();
-        self.open_commit_file_location(path);
+        self.cancel_remote_location();
+        crate::git_blame::open_commit_file(self, root, hash, path, working_file);
     }
 
     pub(crate) fn open_source_control_commit_details_file_diff(&mut self, index: usize) {

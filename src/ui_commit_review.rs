@@ -11,7 +11,19 @@ use crate::{
 use ratatui::{layout::Position, widgets::Clear};
 
 const FILE_ACTION_WIDTH: u16 = 3;
-const MIN_CURRENT_FILE_HEADER_WIDTH: u16 = 18;
+
+fn file_button_label(version: FileVersion, width: u16) -> &'static str {
+    match (width, version) {
+        (90.., _) => version.label(),
+        (55.., FileVersion::Current) => "Current",
+        (55.., FileVersion::Commit) => "Commit",
+        (55.., FileVersion::Parent) => "Parent",
+        (18.., FileVersion::Current) => "▤",
+        (21.., FileVersion::Commit) => "◆",
+        (21.., FileVersion::Parent) => "↑",
+        _ => "",
+    }
+}
 
 pub(super) fn draw_controls(f: &mut Frame, app: &App, view: &InspectorLayout) {
     let details = &app.commit_details;
@@ -91,13 +103,13 @@ pub(super) fn draw_controls(f: &mut Frame, app: &App, view: &InspectorLayout) {
     );
 }
 
-pub(super) fn can_focus_current_file(app: &App, files: Rect) -> bool {
+pub(super) fn can_focus_file(app: &App, files: Rect, version: FileVersion) -> bool {
     !files.is_empty()
-        && files.width.saturating_sub(1) >= MIN_CURRENT_FILE_HEADER_WIDTH
+        && !file_button_label(version, files.width.saturating_sub(1)).is_empty()
         && app
             .commit_details
             .selected_file()
-            .is_some_and(|file| app.can_open_current_commit_file(file))
+            .is_some_and(|file| app.can_open_commit_file(file, version))
 }
 
 /// Anchor the viewport by file and local row when asynchronous data replaces
@@ -163,20 +175,19 @@ fn cards(app: &mut App, area: Rect, filtered: &[usize]) -> Vec<Card> {
             area.width.saturating_sub(3),
             bottom.saturating_sub(body_y).saturating_sub(1),
         );
-        let current_width = if header.width >= MIN_CURRENT_FILE_HEADER_WIDTH {
-            FILE_ACTION_WIDTH
-        } else {
-            0
-        };
-        let open_current_file = Rect::new(
-            header.right() - current_width,
-            y,
-            current_width,
-            header.height,
-        );
+        let mut right = header.right();
+        let mut file_buttons = [Rect::default(); 3];
+        for version in FileVersion::ALL.into_iter().rev() {
+            let label = file_button_label(version, header.width);
+            if !label.is_empty() {
+                let width = label.width() as u16 + 2;
+                right -= width;
+                file_buttons[version as usize] = Rect::new(right, y, width, header.height);
+            }
+        }
         let open = if header.width >= 12 {
             Rect::new(
-                open_current_file.x - FILE_ACTION_WIDTH,
+                right - FILE_ACTION_WIDTH,
                 y,
                 FILE_ACTION_WIDTH,
                 header.height,
@@ -190,7 +201,7 @@ fn cards(app: &mut App, area: Rect, filtered: &[usize]) -> Vec<Card> {
             header,
             body,
             open,
-            open_current_file,
+            file_buttons,
             // The sticky header has its own screen row. Use the full offset
             // in the body so its last row fits above a horizontal scrollbar.
             first_row: first.saturating_sub(start),
@@ -207,10 +218,7 @@ fn header(f: &mut Frame, app: &App, card: &Card, selected: bool) {
         app.colors.ui.widget_foreground,
         bg,
         selected,
-        matches!(
-            app.commit_details.focus,
-            Focus::Files | Focus::OpenCurrentFile
-        ),
+        matches!(app.commit_details.focus, Focus::Files | Focus::OpenFile(_)),
         card.header.contains((app.mouse_col, app.mouse_row).into()),
     );
     let row_bg = style.bg.unwrap_or(bg);
@@ -221,7 +229,7 @@ fn header(f: &mut Frame, app: &App, card: &Card, selected: bool) {
     } else {
         format!("+{} −{}", file.added, file.deleted)
     };
-    let actions_width = card.open.width + card.open_current_file.width;
+    let actions_width = card.open.width + card.file_buttons.iter().map(|b| b.width).sum::<u16>();
     let text_space = card.header.width.saturating_sub(5 + actions_width);
     let stats_width = stats.width() as u16 + 2;
     let stats_width = if text_space >= stats_width + 8 {
@@ -295,20 +303,21 @@ fn header(f: &mut Frame, app: &App, card: &Card, selected: bool) {
             !file.binary,
         ),
     );
-    let focused = selected && app.commit_details.focus == Focus::OpenCurrentFile;
-    let mut button_style = app.colors.ui.button_style(
-        row_bg,
-        false,
-        focused
-            || card
-                .open_current_file
-                .contains((app.mouse_col, app.mouse_row).into()),
-        app.can_open_current_commit_file(card.file),
-    );
-    if focused {
-        button_style = button_style.add_modifier(Modifier::UNDERLINED);
+    for version in FileVersion::ALL {
+        let button = card.file_button(version);
+        let focused = selected && app.commit_details.focus == Focus::OpenFile(version);
+        let mut button_style = app.colors.ui.button_style(
+            row_bg,
+            false,
+            focused || button.contains((app.mouse_col, app.mouse_row).into()),
+            app.can_open_commit_file(card.file, version),
+        );
+        if focused {
+            button_style = button_style.add_modifier(Modifier::UNDERLINED);
+        }
+        let label = file_button_label(version, card.header.width);
+        row(f, button, format!(" {label} "), button_style);
     }
-    row(f, card.open_current_file, " ▤ ", button_style);
 }
 
 fn draw_context_buttons(f: &mut Frame, app: &App, card: &Card, buttons: &mut Vec<ContextButton>) {
@@ -822,10 +831,10 @@ pub(super) fn click_card(app: &mut App, col: u16, row: u16) -> bool {
         return true;
     }
     app.commit_details.selected = position;
-    if card.open_current_file.contains(point) {
-        if app.can_open_current_commit_file(card.file) {
-            app.commit_details.focus = Focus::OpenCurrentFile;
-            app.open_current_commit_file(card.file);
+    if let Some(version) = card.file_version_at(point) {
+        if app.can_open_commit_file(card.file, version) {
+            app.commit_details.focus = Focus::OpenFile(version);
+            app.open_commit_file(card.file, version);
         }
     } else if card.open.contains(point) {
         if app

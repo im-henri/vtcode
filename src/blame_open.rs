@@ -98,7 +98,12 @@ impl Request {
                     line.commit.summary
                 );
             }
-            Self::Revision { revision, .. } => (&revision.hash, &revision.date, &revision.summary),
+            Self::Revision { revision, .. } => {
+                if revision.summary.is_empty() && revision.date.is_empty() {
+                    return revision.short_hash().to_owned();
+                }
+                (&revision.hash, &revision.date, &revision.summary)
+            }
         };
         format!("{} · {date} · {summary}", hash.get(..7).unwrap_or(hash))
     }
@@ -251,6 +256,38 @@ pub(crate) fn open_parent_file(app: &mut App, line: usize) {
     if let Some(line) = blamed_line(app, line).filter(|line| line.commit.parent_hash.is_some()) {
         open(app, Request::Parent(line));
     }
+}
+
+/// Commit details already knows the exact tree path on each side of the
+/// change. Opening it does not depend on a blame line or an active editor.
+pub(crate) fn open_commit_file(
+    app: &mut App,
+    workdir: PathBuf,
+    hash: String,
+    path: PathBuf,
+    working_file: PathBuf,
+) {
+    let revision = Arc::new(Revision {
+        syntax_path: workdir
+            .join(".git")
+            .join("vtcode-history")
+            .join(&hash)
+            .join(&path),
+        workdir,
+        path,
+        working_file,
+        hash,
+        date: String::new(),
+        summary: String::new(),
+    });
+    open(
+        app,
+        Request::Revision {
+            revision,
+            line: 0,
+            text: None,
+        },
+    );
 }
 
 pub(crate) fn open_revision(app: &mut App, revision: Arc<Revision>, map_source: bool) {

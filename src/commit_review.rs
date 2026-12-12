@@ -3,11 +3,11 @@
 //! their source text, and offscreen caches are evicted under a bounded budget.
 use std::{ops::Range, sync::Arc};
 
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 
 use crate::{
     app::{App, DiffMode, DiffRenderCache},
-    commit_details::DiffContext,
+    commit_details::{DiffContext, FileVersion},
     ui_editor_highlight::horizontal_scrollbar_thumb,
 };
 
@@ -41,10 +41,22 @@ pub(crate) struct Card {
     pub header: Rect,
     pub body: Rect,
     pub open: Rect,
-    pub open_current_file: Rect,
+    pub file_buttons: [Rect; 3],
     pub first_row: usize,
     pub geometry: Geometry,
     pub scrollbars: [Option<HorizontalScrollbar>; 2],
+}
+
+impl Card {
+    pub fn file_button(&self, version: FileVersion) -> Rect {
+        self.file_buttons[version as usize]
+    }
+
+    pub fn file_version_at(&self, point: Position) -> Option<FileVersion> {
+        FileVersion::ALL
+            .into_iter()
+            .find(|&version| self.file_button(version).contains(point))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

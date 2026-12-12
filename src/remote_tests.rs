@@ -1941,8 +1941,21 @@ fn remote_commit_details_and_hunks_are_exact_async_and_undoable() {
     assert_eq!(app.editor().unwrap().rope.to_string(), original);
     assert!(app.editor().unwrap().read_only);
     assert!(app.should_render_diff_for_active_editor());
+    use crate::commit_details::FileVersion;
+    app.open_commit_details(workspace.view_root.clone(), details.clone());
+    assert!(!app.can_open_commit_file(card.file, FileVersion::Parent));
+    app.open_commit_file(card.file, FileVersion::Commit);
+    app.wait_for_background(Duration::from_secs(10), |app| {
+        app.editor().is_some_and(|e| e.blame.revision.is_some())
+    });
+    let editor = app.editor().unwrap();
+    let revision = editor.blame.revision.as_ref().unwrap();
+    assert_eq!(revision.file_path(), key);
+    assert_eq!(revision.summary, "initial");
+    assert_eq!(editor.rope.to_string(), original);
+    assert!(editor.read_only);
     app.open_commit_details(workspace.view_root.clone(), details);
-    app.open_current_commit_file(card.file);
+    app.open_commit_file(card.file, FileVersion::Current);
     app.wait_for_background(Duration::from_secs(10), |app| {
         app.tabs[app.active_tab].kind == crate::app::TabKind::File
             && app.editor().is_some_and(|e| !e.bg_loading)

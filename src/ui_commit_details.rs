@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     app::App,
-    commit_details::{Divider, Focus, PaneSizes},
+    commit_details::{Divider, FileVersion, Focus, PaneSizes},
     ui_pickers::truncate_to_width,
     ui_text_selection,
 };
@@ -714,8 +714,10 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
             if view.files.height > 0 {
                 stops.push(Focus::Files);
             }
-            if review::can_focus_current_file(app, view.files) {
-                stops.push(Focus::OpenCurrentFile);
+            for version in FileVersion::ALL {
+                if review::can_focus_file(app, view.files, version) {
+                    stops.push(Focus::OpenFile(version));
+                }
             }
             if view.filter.height > 0 {
                 stops.push(Focus::Filter);
@@ -744,9 +746,11 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
                 review::toggle(app, file);
             }
         }
-        KeyCode::Enter | KeyCode::Char(' ') if focus == Focus::OpenCurrentFile => {
-            if let Some(file) = app.commit_details.selected_file() {
-                app.open_current_commit_file(file);
+        KeyCode::Enter | KeyCode::Char(' ') if matches!(focus, Focus::OpenFile(_)) => {
+            if let (Focus::OpenFile(version), Some(file)) =
+                (focus, app.commit_details.selected_file())
+            {
+                app.open_commit_file(file, version);
             }
         }
         KeyCode::Left | KeyCode::Right if focus == Focus::Files => {
@@ -867,7 +871,8 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
     }
     if selected_before != app.commit_details.selected
         || app.commit_details.focus == Focus::Files && focus != Focus::Files
-        || app.commit_details.focus == Focus::OpenCurrentFile && focus != Focus::OpenCurrentFile
+        || matches!(app.commit_details.focus, Focus::OpenFile(_))
+            && focus != app.commit_details.focus
         || focus == Focus::Files
             && matches!(
                 key.code,
@@ -1080,15 +1085,16 @@ pub(crate) fn draw_tooltip(f: &mut Frame, app: &App) {
         return;
     }
     let point = (app.mouse_col, app.mouse_row).into();
-    if let Some(area) = app
-        .commit_details
-        .review
-        .visible
-        .iter()
-        .map(|card| card.open_current_file)
-        .find(|area| area.contains(point))
-    {
-        crate::ui_widgets::Tooltip::hover(vec![Line::raw("Open Current File")], &app.colors)
+    if let Some((area, version)) = app.commit_details.review.visible.iter().find_map(|card| {
+        let version = card.file_version_at(point)?;
+        Some((card.file_button(version), version))
+    }) {
+        let tooltip = match version {
+            FileVersion::Current => "Open Current File",
+            FileVersion::Commit => "Open Commit File",
+            FileVersion::Parent => "Open Commit Parent File",
+        };
+        crate::ui_widgets::Tooltip::hover(vec![Line::raw(tooltip)], &app.colors)
             .prefer_below()
             .render(f, area.x, area.y);
     }
@@ -1099,7 +1105,7 @@ pub(crate) fn hover_changed(app: &App, previous: Position) -> bool {
     app.commit_details.visible
         && !obscured(app)
         && app.commit_details.review.visible.iter().any(|card| {
-            card.open_current_file.contains(previous) != card.open_current_file.contains(point)
+            card.file_version_at(previous) != card.file_version_at(point)
                 || card
                     .scrollbars
                     .iter()
@@ -1425,7 +1431,7 @@ pub(crate) fn draw_in_area(f: &mut Frame, app: &mut App, area: Rect) {
     app.commit_details.layout = Some(view.clone());
     let focus_visible = match app.commit_details.focus {
         Focus::Files => view.files.height > 0,
-        Focus::OpenCurrentFile => review::can_focus_current_file(app, view.files),
+        Focus::OpenFile(version) => review::can_focus_file(app, view.files, version),
         Focus::Diff => view.files.height > 0,
         Focus::Message => view.overview.height > 0,
         Focus::Filter => view.filter.height > 0,

@@ -13,7 +13,8 @@ use std::{
 mod open;
 pub(crate) use open::{
     Opening, draw as draw_opening, finish_history, finish_line, finish_snapshot, interrupt,
-    open_line_file, open_parent_file, open_previous, open_revision, retry, tab_title,
+    open_commit_file, open_line_file, open_parent_file, open_previous, open_revision, retry,
+    tab_title,
 };
 
 #[derive(Debug)]
@@ -672,6 +673,19 @@ fn prepare_snapshot_cancellable(
     let commit = repo
         .find_commit(git2::Oid::from_str(&revision.hash).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
+    // Commit details supplies the tree coordinates. Resolve the real Git
+    // directory, subject and date on the repository host, including over SSH.
+    let revision = if revision.date.is_empty() && revision.summary.is_empty() {
+        let working = revision
+            .working_file
+            .strip_prefix(&revision.workdir)
+            .ok()
+            .and_then(|path| repo.workdir().map(|root| root.join(path)))
+            .unwrap_or_else(|| revision.working_file.clone());
+        revision_for(&repo, &commit, revision.path.clone(), working)?
+    } else {
+        revision
+    };
     let tree = commit.tree().map_err(|e| e.to_string())?;
     let text = tree_text(&repo, &tree, &revision.path, limit)?
         .ok_or("The file is absent from this revision.")?;

@@ -557,10 +557,10 @@ fn commit_inspector_opens_the_current_file_and_reveals_its_renamed_path() {
         .find(|card| app.commit_details.data.files[card.file].path == "src/new.txt")
         .unwrap();
     assert_ne!(app.commit_details.selected_file(), Some(card.file));
-    let button = card.open_current_file;
+    let button = card.file_button(FileVersion::Current);
     let diff_button = card.open;
     assert_eq!(button.y, card.header.y);
-    assert_eq!(button.width, 3);
+    assert_eq!(button.width, 14);
     assert!(
         app.commit_details
             .layout
@@ -573,7 +573,7 @@ fn commit_inspector_opens_the_current_file_and_reveals_its_renamed_path() {
     let label: String = (button.x..button.right())
         .map(|x| terminal.backend().buffer()[(x, button.y)].symbol())
         .collect();
-    assert_eq!(label, " ▤ ");
+    assert_eq!(label, " Current file ");
     let tooltip_visible = |terminal: &Terminal<TestBackend>| {
         terminal
             .backend()
@@ -607,7 +607,7 @@ fn commit_inspector_opens_the_current_file_and_reveals_its_renamed_path() {
         assert_eq!(tooltip_visible(&terminal), hovered);
         assert_eq!(
             terminal.backend().buffer()[(button.x + 1, button.y)].symbol(),
-            "▤"
+            "C"
         );
     }
 
@@ -648,7 +648,7 @@ fn commit_inspector_opens_the_current_file_and_reveals_its_renamed_path() {
     );
     assert_eq!(
         app.commit_details.focus,
-        crate::commit_details::Focus::OpenCurrentFile
+        Focus::OpenFile(FileVersion::Current)
     );
     crate::input_keyboard::handle_keyboard_event(
         &mut app,
@@ -678,6 +678,144 @@ fn commit_inspector_opens_the_current_file_and_reveals_its_renamed_path() {
             .iter()
             .any(|tab| tab.kind == TabKind::CommitDetails)
     );
+}
+
+#[test]
+fn commit_inspector_opens_both_sides_of_a_rename_at_the_selected_commit() {
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+    use ratatui::{Terminal, backend::TestBackend};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let repo = Repository::init(root).unwrap();
+    let before = "one\ntwo\nthree\nfour\nfive\n";
+    let after = "one\nchanged\nthree\nfour\nfive\n";
+    std::fs::write(root.join("old.txt"), before).unwrap();
+    let parent = commit(&repo, "Before rename");
+    let current = root.join("new.txt");
+    std::fs::rename(root.join("old.txt"), &current).unwrap();
+    std::fs::write(&current, after).unwrap();
+    let hash = commit(&repo, "Rename and edit");
+    std::fs::write(&current, "later commit\n").unwrap();
+    commit(&repo, "Later");
+    std::fs::write(&current, "uncommitted\n").unwrap();
+
+    let mut app = App::test_new();
+    app.explorer.root = root.to_owned();
+    let details = CommitData {
+        hash: hash.to_string(),
+        ..Default::default()
+    };
+    app.open_commit_details(root.to_owned(), details.clone());
+    app.wait_for_background(Duration::from_secs(5), |app| !app.commit_details.loading);
+    assert_eq!(app.commit_details.data.files[0].status, 'R');
+    let mut terminal = Terminal::new(TestBackend::new(175, 34)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::draw(frame, &mut app))
+        .unwrap();
+    let card = app.commit_details.review.visible[0];
+    for version in FileVersion::ALL {
+        let button = card.file_button(version);
+        let label: String = (button.x..button.right())
+            .map(|x| terminal.backend().buffer()[(x, button.y)].symbol())
+            .collect();
+        assert_eq!(label.trim(), version.label());
+    }
+    let button = card.file_button(FileVersion::Commit);
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        crate::mouse::handle_mouse(
+            &mut app,
+            MouseEvent {
+                kind,
+                column: button.x + 1,
+                row: button.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+    }
+    let loaded = |app: &App| app.editor().is_some_and(|e| e.blame.revision.is_some());
+    app.wait_for_background(Duration::from_secs(5), loaded);
+    let editor = app.editor().unwrap();
+    let revision = editor.blame.revision.as_ref().unwrap();
+    assert!(editor.read_only);
+    assert_eq!(editor.rope.to_string(), after);
+    assert_eq!(revision.hash, hash.to_string());
+    assert_eq!(revision.path, Path::new("new.txt"));
+    assert_eq!(revision.summary, "Rename and edit");
+
+    app.open_commit_details(root.to_owned(), details.clone());
+    terminal
+        .draw(|frame| crate::ui::draw(frame, &mut app))
+        .unwrap();
+    let key = |app: &mut App, code| {
+        crate::input_keyboard::handle_keyboard_event(app, KeyEvent::new(code, KeyModifiers::NONE))
+    };
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(
+        app.commit_details.focus,
+        Focus::OpenFile(FileVersion::Parent)
+    );
+    key(&mut app, KeyCode::Enter);
+    app.wait_for_background(Duration::from_secs(5), loaded);
+    let editor = app.editor().unwrap();
+    let revision = editor.blame.revision.as_ref().unwrap();
+    assert!(editor.read_only);
+    assert_eq!(editor.rope.to_string(), before);
+    assert_eq!(revision.hash, parent.to_string());
+    assert_eq!(revision.path, Path::new("old.txt"));
+    assert_eq!(revision.summary, "Before rename");
+    assert_eq!(
+        revision.working_file.canonicalize().unwrap(),
+        current.canonicalize().unwrap()
+    );
+    assert_eq!(std::fs::read_to_string(&current).unwrap(), "uncommitted\n");
+
+    let index = app.active_tab;
+    app.open_commit_details(root.to_owned(), details);
+    app.open_commit_file(0, FileVersion::Parent);
+    assert_eq!(app.active_tab, index);
+}
+
+#[test]
+fn commit_inspector_skips_missing_versions_and_can_open_a_deleted_files_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = Repository::init(dir.path()).unwrap();
+    let deleted = dir.path().join("deleted.txt");
+    std::fs::write(&deleted, "removed\n").unwrap();
+    commit(&repo, "Original");
+    std::fs::remove_file(deleted).unwrap();
+    std::fs::write(dir.path().join("added.txt"), "added\n").unwrap();
+    let hash = commit(&repo, "Add and delete");
+    let mut app = App::test_new();
+    app.explorer.root = dir.path().to_owned();
+    app.open_commit_details(
+        dir.path().to_owned(),
+        CommitData {
+            hash: hash.to_string(),
+            ..Default::default()
+        },
+    );
+    app.wait_for_background(std::time::Duration::from_secs(5), |app| {
+        !app.commit_details.loading
+    });
+    assert!(app.can_open_commit_file(0, FileVersion::Commit));
+    assert!(!app.can_open_commit_file(0, FileVersion::Parent));
+    assert!(!app.can_open_commit_file(1, FileVersion::Commit));
+    assert!(app.can_open_commit_file(1, FileVersion::Parent));
+    app.open_commit_file(0, FileVersion::Parent);
+    app.open_commit_file(1, FileVersion::Commit);
+    assert!(app.is_commit_details_tab());
+    app.open_commit_file(1, FileVersion::Parent);
+    app.wait_for_background(std::time::Duration::from_secs(5), |app| {
+        app.editor().is_some_and(|e| e.blame.revision.is_some())
+    });
+    assert_eq!(app.editor().unwrap().rope.to_string(), "removed\n");
 }
 
 #[test]

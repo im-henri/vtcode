@@ -737,11 +737,9 @@ fn commit_review_stale_header_cannot_open_a_different_filtered_file() {
     app.commit_details
         .edit_filter(KeyCode::Null, KeyModifiers::NONE, Some("review_0.rs"));
     click(&mut app, old.open.x + 1, old.open.y);
-    click(
-        &mut app,
-        old.open_current_file.x + 1,
-        old.open_current_file.y,
-    );
+    for button in old.file_buttons {
+        click(&mut app, button.x + 1, button.y);
+    }
     assert_eq!(app.tabs.len(), 1);
     assert_eq!(app.commit_details.selected_file(), Some(0));
     assert_eq!(app.commit_details.diff_file, Some(0));
@@ -1679,12 +1677,11 @@ fn commit_inspector_responsive_layout_stays_inside_terminal() {
                     }
                 }
                 for card in &app.commit_details.review.visible {
-                    if !card.open_current_file.is_empty() {
-                        assert_eq!(
-                            card.open_current_file.intersection(card.header),
-                            card.open_current_file
-                        );
-                        assert!(card.open.intersection(card.open_current_file).is_empty());
+                    let mut right = card.open.right();
+                    for button in card.file_buttons.into_iter().filter(|b| !b.is_empty()) {
+                        assert_eq!(button.intersection(card.header), button);
+                        assert!(right <= button.x);
+                        right = button.right();
                     }
                 }
             }
@@ -2344,7 +2341,11 @@ fn commit_inspector_copies_file_labels_and_toolbar_text_without_activating_them(
         (view.title.x, view.title.y, "Commit a4c8d21"),
         (view.expand_all.x + 1, view.expand_all.y, "Expand all"),
         (card.header.x + 5, card.header.y, path),
-        (card.open_current_file.x + 1, card.open_current_file.y, "▤"),
+        (
+            card.file_button(FileVersion::Current).x + 1,
+            card.header.y,
+            "Current file",
+        ),
     ] {
         let end = x + label.width() as u16;
         for (kind, column) in [
