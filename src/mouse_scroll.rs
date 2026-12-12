@@ -249,6 +249,8 @@ pub(crate) fn handle_scroll_up(app: &mut App, col: u16, row: u16, modifiers: Key
                 if row >= results_y {
                     app.global_search_scroll = app.global_search_scroll.saturating_sub(spd);
                 }
+            } else if app.sidebar_view == crate::app::SidebarView::Custom {
+                app.custom_sidebar.scroll_by(-(spd as isize));
             } else if app.sidebar_view == crate::app::SidebarView::Extensions {
                 app.extensions_scroll = app.extensions_scroll.saturating_sub(spd);
             } else if !crate::ui_chrome::scroll_open_editors(app, exp_area, row, false) {
@@ -329,6 +331,8 @@ pub(crate) fn handle_scroll_down(app: &mut App, col: u16, row: u16, modifiers: K
                 if row >= results_y {
                     app.global_search_scroll = app.global_search_scroll.saturating_add(spd);
                 }
+            } else if app.sidebar_view == crate::app::SidebarView::Custom {
+                app.custom_sidebar.scroll_by(spd as isize);
             } else if app.sidebar_view == crate::app::SidebarView::Extensions {
                 let max = crate::ui_extensions::max_scroll(
                     &crate::ui_extensions::items(app),

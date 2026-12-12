@@ -15,6 +15,7 @@ impl App {
             .diagnostic_publication
             .set_delay_ms(diagnostic_delay);
         let mut configs = Vec::new();
+        let mut providers = std::collections::HashMap::new();
         if settings.lsp_enabled.unwrap_or(true) {
             // Explicit preferences take precedence over extension defaults.
             for config in settings
@@ -32,6 +33,41 @@ impl App {
                     configs.push(config);
                 }
             }
+            if self.remote_workspace.is_none() {
+                for record in &self.extension_manager.records {
+                    let Some(server) = &record.manifest.language_server else {
+                        continue;
+                    };
+                    let Some(module) = &record.language_module else {
+                        continue;
+                    };
+                    if !record.manifest.enabled
+                        || record.user_unloaded
+                        || record.state != crate::extensions::ExtensionState::Loaded
+                        || configs
+                            .iter()
+                            .any(|config| config.language == server.language)
+                    {
+                        continue;
+                    }
+                    providers.insert(
+                        server.language.clone(),
+                        crate::lsp::wasm::Provider {
+                            module: module.clone(),
+                            extension_id: record.manifest.id.clone(),
+                            workspace_files: server.workspace_files,
+                        },
+                    );
+                    configs.push(crate::lsp::LspServerConfig {
+                        language: server.language.clone(),
+                        file_patterns: server.file_patterns.clone(),
+                        command: format!("Wasm · {}", record.manifest.name),
+                        args: vec![],
+                        init_options: None,
+                        settings: None,
+                    });
+                }
+            }
         }
         let associations: crate::file_associations::Associations = self
             .language_associations
@@ -45,6 +81,7 @@ impl App {
             .collect();
         if !restart
             && self.lsp_manager.configs == configs
+            && self.lsp_manager.wasm_servers == providers
             && *self.lsp_manager.file_associations == associations
         {
             return;
@@ -54,6 +91,7 @@ impl App {
         }
         let mut manager =
             LspManager::new_with_wake(self.explorer.root.clone(), self.background.wake_handle());
+        manager.wasm_servers = providers;
         manager.remote_workspace = self.remote_workspace.clone();
         manager.file_associations = std::sync::Arc::new(associations);
         manager
@@ -69,6 +107,7 @@ impl App {
         let previous = std::mem::replace(&mut self.lsp_manager, manager);
         self.background
             .spawn("lsp-shutdown", move || drop(previous));
+        self.custom_sidebar.invalidate();
         self.clear_lsp_syncs();
         self.pending_lsp_workspace_edits.clear();
         self.lsp_suggestions = Default::default();

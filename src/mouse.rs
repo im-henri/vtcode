@@ -1905,6 +1905,10 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                         return;
                     }
 
+                    if app.sidebar_view == crate::app::SidebarView::Custom {
+                        crate::extension_sidebar::click(app, col, row);
+                        return;
+                    }
                     // Handle extensions sidebar clicks
                     if app.sidebar_view == crate::app::SidebarView::Extensions {
                         crate::ui_extensions::handle_click(app, col, row);

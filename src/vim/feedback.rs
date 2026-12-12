@@ -65,6 +65,7 @@ pub(crate) fn context(app: &App) -> Option<&'static str> {
                 SidebarView::SourceControl => "SOURCE CONTROL",
                 SidebarView::Extensions => "EXTENSIONS",
                 SidebarView::Remote => "REMOTE",
+                SidebarView::Custom => "VIEWS",
                 SidebarView::Settings => "SETTINGS",
             });
         }

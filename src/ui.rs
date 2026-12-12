@@ -675,6 +675,9 @@ fn draw_workbench(f: &mut Frame, app: &mut App, pending_diff: bool) {
             crate::app::SidebarView::Extensions => {
                 ui_helpers::draw_extensions_sidebar(f, app, sidebar_content);
             }
+            crate::app::SidebarView::Custom => {
+                crate::extension_sidebar::draw(f, app, sidebar_content)
+            }
             crate::app::SidebarView::Remote => {
                 crate::ui_remote_targets::draw_sidebar(f, app, sidebar_content)
             }

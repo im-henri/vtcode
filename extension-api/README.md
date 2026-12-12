@@ -1,9 +1,8 @@
 # VTCode extension API
 
 VTCode runs `wasm32-unknown-unknown` extensions with the `vtcode` host imports.
-API version `2` adds custom file editors to the existing commands, views,
-overlays, settings, diagnostics, and text-edit APIs. API version `1` remains
-accepted by the host. This SDK exposes `API_VERSION = "2"`.
+API version `3` adds in-process language providers and custom sidebar views.
+The host also accepts versions `1` and `2`. This SDK exposes `API_VERSION = "3"`.
 
 Locally developed extensions can omit `repository` until their GitHub repository
 exists. A nonempty repository must still be a valid GitHub repository root.
@@ -15,6 +14,248 @@ returns an error, allowing the guest to offer an export instead of losing data.
 Host calls are available when compiling for `wasm32`. Shared editor data types
 also compile natively, so extension logic can be unit-tested without linking
 the editor's Wasm host imports into a native test executable.
+
+## Language servers in Wasm
+
+API 3 runs a language provider inside a dedicated instance of the extension's
+`main` module. This is separate from the existing `lsp` manifest entry for a
+stdio process. Select one per extension. For example, a local extension can
+use this `extension.json`:
+
+```json
+{
+  "id": "sample.notes",
+  "name": "Notes",
+  "version": "0.1.0",
+  "main": "notes.wasm",
+  "apiVersion": "3",
+  "languageServer": {
+    "language": "notes",
+    "filePatterns": ["*.notes"],
+    "workspaceFiles": false
+  },
+  "sidebarViews": [{ "id": "summary", "title": "Notes" }]
+}
+```
+
+The `language` key identifies the server. Explicit user configurations take
+precedence. The worker starts on the first matching local file when language
+servers are enabled. Reloading or disabling the extension replaces or stops the
+worker. Remote workspaces continue to use their configured servers.
+
+Implement `language::LanguageServer` in a `cdylib` with the SDK and `serde_json`:
+
+```rust
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use vtcode_extension_api::language::{LanguageServer, Update};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn vtcode_activate() -> i32 { 0 }
+
+#[derive(Default)]
+struct Notes(HashMap<String, String>);
+
+vtcode_extension_api::language_server!(Notes);
+
+impl LanguageServer for Notes {
+    fn update(&mut self, update: Update, text: &str) {
+        update.apply(self.0.entry(update.uri.clone()).or_default(), text);
+    }
+
+    fn request(&mut self, method: &str, params: &Value) -> Value {
+        let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+        match method {
+            "initialize" => json!({"capabilities":{"textDocumentSync":2,"hoverProvider":true}}),
+            "textDocument/didClose" => { self.0.remove(uri); Value::Null }
+            "textDocument/hover" => json!({"contents":format!("{} notes files", self.0.len())}),
+            "vtcode/sidebar" => json!([{"label":"Files","detail":self.0.len().to_string()}]),
+            "vtcode/inspect" => json!([{"label":"Line","detail":
+                (params["position"]["line"].as_u64().unwrap_or(0)+1).to_string()}]),
+            _ => Value::Null,
+        }
+    }
+}
+```
+
+### Data flow and limits
+
+- The UI instance runs `vtcode_activate` as usual. The language instance reuses
+  compiled code but has separate memory and state. It has no host imports
+  available for use. Keep the index in the server struct. Do not call UI host
+  functions from this instance.
+- On `initialize`, return LSP capabilities for the methods you implement. The
+  worker accepts request results and notifications in order. Return the result
+  value only. Request IDs, cancellation and LSP decoding belong to VTCode.
+  Unrecognized methods and notifications can return null. Unsolicited
+  server-to-client requests are unsupported.
+- `update` replaces didOpen and didChange. A missing range replaces the whole
+  document. Otherwise replace the half-open UTF-8 byte range in the prior
+  snapshot. A version is present for live documents. Requests and returned
+  locations use standard zero-based LSP **UTF-16** coordinates and file URIs.
+  A didClose drops the live snapshot. If indexed, the file can be supplied again
+  from disk.
+- With `workspaceFiles` enabled, VTCode supplies matching UTF-8 sources under the
+  workspace before the first query. It skips hidden entries, symlinks and
+  common build/dependency directories. No guest filesystem calls are needed.
+  File watcher changes refresh closed sources. Open unsaved snapshots win.
+  Navigation results must refer to a supplied file. Discovery is bounded at
+  100,000 entries, depth 32, 8,192 files, 32 MiB total and 8 MiB per file.
+  A worker has a 256 MiB memory limit and metered calls. Responses are limited
+  to 2 MiB. Keep large results bounded.
+- VTCode coalesces shared Rope snapshots between requests, computes changes
+  off the UI thread, and skips cancelled queries before entering Wasm.
+  Reuse parsed data across requests. Avoid rebuilding a workspace on an edit.
+- The SDK macro exports `vtcode_language_reserve(total: i32) -> i32` and
+  `vtcode_language_handle(header_len: i32) -> i64`. VTCode writes a JSON
+  method/params header followed by raw UTF-8 source bytes for `vtcode/update`
+  into the reserved input. The output packs a pointer in the high 32 bits and
+  a JSON byte length in the low 32 bits. Zero length means null. The worker
+  consumes the response before the next call.
+
+### Extension views in the sidebar
+
+Declare one or more `sidebarViews` with unique IDs. Open **Extension Views**
+from the activity bar or **View: Show Extension Views** from the palette.
+Click a tab or press Tab to switch views. A title such as `HDL · Trace` uses
+`Trace` as its tab label. Type to filter, use arrows to select, press Enter to
+jump or fold, and press Esc to clear or return to the editor. Click **Pin** or
+press Space with an empty filter to hold a language view while navigating.
+Unpin to resume updates. Switching views clears the pin.
+
+Language providers return arrays of `language::Row` for `vtcode/sidebar`
+(document outline) and `vtcode/inspect` (cursor detail). Both receive
+`view`, `textDocument.uri` and `position`. Only the latter is requested for
+cursor movement alone. Set `"inspect": false` on a manifest view that only
+depends on the document. VTCode then skips its cursor requests. Hidden or
+pinned views skip automatic refreshes. Each result accepts up to 4,096 rows.
+
+Use a short `label`, optional `detail`, and either an LSP `location` or the ID of
+an extension-owned `command`. A `section` row starts a collapsible group.
+Use `collapsed: true` for long groups. Searching also finds folded entries.
+A numeric `meter` from 0 to 100 adds a small bar when the sidebar is wide enough.
+
+```json
+[
+  { "kind": "section", "label": "Interface", "detail": "12" },
+  { "kind": "input", "label": "Inputs", "detail": "9", "meter": 75 },
+  { "kind": "output", "label": "Outputs", "detail": "3", "meter": 25 }
+]
+```
+
+### Interactive navigation
+
+A language view can return a row with `navigation` from `vtcode/inspect`.
+Click or Enter follows that link within the sidebar. The original source
+position stays fixed. An optional `location` remains available via F12 and
+the context menu. Opening source pins a navigable view. Explicit links
+continue to work while pinned.
+
+```json
+[
+  { "kind": "focus", "label": "result", "detail": "32b" },
+  { "kind": "section", "label": "Inputs", "detail": "1" },
+  { "kind": "upstream", "label": "data", "navigation": { "push": "port-7" } }
+]
+```
+
+The host sends a new `vtcode/inspect` with the original document and position
+and a `trail` array of opaque tokens. Treat a missing or empty trail as the
+root. Each link adds a nonempty string of up to 512 bytes without control
+characters. Return `"navigation": {"back": 2}` to revisit a prior node.
+Backspace with an empty filter or the Back button unwinds one step.
+Ctrl+Home returns to the root. The host restores the prior selection and
+filter and supports 64 steps. Revalidate tokens after updates. The host
+never interprets tokens as commands, paths or URLs. A new cursor or document
+version starts a fresh trail when following the editor.
+
+To expand a branch in place, set a unique `branch` string on an inspect row.
+Clicking its disclosure arrow or pressing Right requests the same trail with
+the branch key in `expanded`. Return the parent followed by its visible
+children at `depth: 1`. Continue in tree order up to depth 6. Left collapses a
+branch and clears its descendant keys. Keys must be stable for this cursor
+and trail, at most 128 bytes long and free of controls. Up to 12 branches
+can be expanded at once. Omit `branch` on leaves. A row can have both a
+branch and a navigation link. The host restores open branches on Back.
+
+The host resolves row icons and colors from the active theme at draw time.
+Kinds include `focus`, `cycle`, `control`, `history`, `more`, `module`, `instance`, `input`, `output`, `inout`, `connection`,
+`signal`, `parameter`, `file`, `function`, `reference`, `code`, `symbol`,
+`read`, `write`, `upstream`, `downstream`, `register`, `number`, `clock`,
+`info`, `success`, `warning` and `error`. For a styled hover,
+return standard LSP Hover `contents` plus an optional `vtcodeRows` array
+on the result object. The first ten rows provide a read-only presentation
+using `kind`, `label` and `detail`. Other clients can display `contents`.
+For source highlighting, use standard LSP semantic tokens so the active theme
+selects the text style.
+
+Ordinary extensions may omit `languageServer` and call
+`language::publish_sidebar(id, title, &rows)` from activation, commands or
+background callbacks. The ID must match the manifest. These views accept
+up to 256 KiB of JSON and use the same keyboard, mouse and theme behavior.
+
+### Right-click actions
+
+In API 3 a Wasm extension can add native actions to the editor menu. Add
+`editorContextMenu` to the manifest. Each entry opens one of the extension's
+own sidebar views or runs one of its registered commands.
+
+```json
+{
+  "sidebarViews": [{ "id": "outline", "title": "Notes · Outline" }],
+  "editorContextMenu": [
+    {
+      "title": "Inspect word",
+      "filePatterns": ["*.md", "*.txt"],
+      "when": "word",
+      "action": { "view": "outline" }
+    },
+    {
+      "title": "Collect selection",
+      "when": "selection",
+      "action": { "command": "notes.collect" }
+    }
+  ]
+}
+```
+
+- `when` accepts `always` (default), `word` (a letter, digit, underscore or
+  dollar sign at the clicked position) or `selection` (a nonempty selection).
+  Right-clicking inside a selection preserves it for commands.
+- File patterns match the file name exactly or use `*.suffix`. Matching is
+  case-sensitive. Omitting patterns inherits the language server patterns.
+  Extensions without either list match all file editors.
+- Register commands with `register_command` at activation. The host skips
+  unavailable commands. `cursor_position()` reports the clicked zero-based
+  line and Unicode scalar column, and the usual selection and active buffer
+  APIs are available. Sidebar providers receive the standard UTF-16 position.
+  A view shortcut unpins and clears the filter to show the clicked target.
+- Opening the menu never invokes Wasm. Dispatch checks the owner and document
+  version. The host accepts up to 16 entries per manifest and titles up to
+  80 UTF-8 bytes.
+
+For sidebar rows, add up to eight `language::RowAction` values to `actions`.
+The native menu offers a jump, copy and other view shortcuts where applicable.
+Each extra action has a short title and one `language::Action` payload. Use
+`Location` with an LSP location, `Command` with a registered command ID or
+`Copy` with text up to 32 KiB. The host prefixes copy titles with “Copy”.
+Language providers can target only files supplied by the host. A copy happens
+only when the user chooses the item.
+
+```json
+{
+  "kind": "signal",
+  "label": "clock",
+  "actions": [
+    { "title": "qualified name", "action": { "copy": "top.clock" } },
+    { "title": "Inspect timing", "action": { "command": "hdl.timing" } }
+  ]
+}
+```
+
+Right-click a row or press Shift+F10 with the sidebar focused. Ctrl+C copies
+the selected label. Left returns to a heading or folds it. Right expands a
+heading or goes to its first child. Each tab remembers its filter and folds.
 
 ## Page buttons
 

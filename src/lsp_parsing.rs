@@ -132,7 +132,7 @@ impl LspClient {
     ) -> Option<LspEvent> {
         Self::parse_value(serde_json::from_str(json).ok()?, pending_requests)
     }
-    fn parse_value(
+    pub(crate) fn parse_value(
         mut msg: Value,
         pending_requests: &Arc<Mutex<HashMap<i64, PendingRequest>>>,
     ) -> Option<LspEvent> {

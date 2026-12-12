@@ -63,6 +63,16 @@ pub(crate) enum LspEvent {
     },
     /// Server exited or error
     ServerError(()),
+    WasmError(String),
+    HoverRows {
+        id: i64,
+        rows: Vec<crate::extension_sidebar::Row>,
+    },
+    Sidebar {
+        method: String,
+        id: i64,
+        rows: Vec<crate::extension_sidebar::Row>,
+    },
     /// A single JSON-RPC request failed; the server transport remains usable.
     RequestError {
         request_id: i64,
@@ -119,7 +129,10 @@ pub(crate) enum LspEvent {
         lenses: Vec<CodeLens>,
     },
     /// Response to codeLens/resolve
-    CodeLensResolveResponse { _request_id: i64, lens: CodeLens },
+    CodeLensResolveResponse {
+        _request_id: i64,
+        lens: CodeLens,
+    },
     /// Response to prepare type hierarchy
     TypeHierarchyPrepareResponse {
         request_id: i64,
@@ -271,6 +284,11 @@ impl LspManager {
                         self.workspace_symbols_dirty = true;
                     }
                 }
+                LspEvent::HoverRows { id, rows } => {
+                    if self.active_hover_id == Some(id) {
+                        self.hover_rows = rows;
+                    }
+                }
                 LspEvent::HoverResponse {
                     request_id,
                     contents,
@@ -349,6 +367,14 @@ impl LspManager {
                         self.will_rename_edit = edit;
                         self.active_will_rename_id = None;
                     }
+                }
+                LspEvent::Sidebar { method, id, rows } => {
+                    self.sidebar_replies.insert(method, (id, rows));
+                }
+                LspEvent::WasmError(message) => {
+                    self.startup_errors
+                        .insert(self.clients[client_idx].language.clone(), message);
+                    self.clients[client_idx].server_dead = true;
                 }
                 LspEvent::ServerError(_) => {
                     if self
@@ -549,8 +575,9 @@ impl LspManager {
             let mut live = Vec::with_capacity(self.clients.len());
             for client in self.clients.drain(..) {
                 if client.server_dead {
-                    self.startup_errors.insert(
-                        client.language.clone(),
+                    self.startup_errors
+                        .entry(client.language.clone())
+                        .or_insert(
                         "Server stopped. Check its command and arguments, then Restart Servers."
                             .into(),
                     );

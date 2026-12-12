@@ -6,10 +6,10 @@ use serde::Deserialize;
 use walkdir::WalkDir;
 
 pub(crate) const MANIFEST_FILE_NAME: &str = "extension.json";
-pub(crate) const SUPPORTED_API_VERSION: &str = "2";
+pub(crate) const SUPPORTED_API_VERSION: &str = "3";
 
 pub(crate) fn supports_api(version: &str) -> bool {
-    matches!(version, "1" | SUPPORTED_API_VERSION)
+    matches!(version, "1" | "2" | SUPPORTED_API_VERSION)
 }
 
 pub(crate) fn default_enabled() -> bool {
@@ -47,6 +47,14 @@ pub(crate) struct ExtensionManifest {
     /// Optional LSP server configuration for language support
     #[serde(default)]
     pub lsp: Option<crate::lsp::LspServerConfig>,
+    /// In-process language provider implemented by the main Wasm module.
+    #[serde(default)]
+    pub language_server: Option<LanguageServer>,
+    #[serde(default)]
+    pub sidebar_views: Vec<SidebarView>,
+    /// Native editor context actions. Resolving the menu never calls the guest.
+    #[serde(default)]
+    pub editor_context_menu: Vec<EditorMenuItem>,
     /// Optional bundle configuration for self-contained extensions
     #[serde(default)]
     pub bundle: Option<BundleConfig>,
@@ -59,6 +67,51 @@ pub(crate) struct ExtensionManifest {
     /// Extra capabilities. `repository` reads the current commit and remotes.
     #[serde(default)]
     pub permissions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LanguageServer {
+    pub language: String,
+    pub file_patterns: Vec<String>,
+    #[serde(default)]
+    pub workspace_files: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SidebarView {
+    pub id: String,
+    pub title: String,
+    #[serde(default = "default_enabled")]
+    pub inspect: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EditorMenuItem {
+    pub title: String,
+    pub action: EditorMenuAction,
+    #[serde(default)]
+    pub when: MenuCondition,
+    #[serde(default)]
+    pub file_patterns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum EditorMenuAction {
+    Command(String),
+    View(String),
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum MenuCondition {
+    #[default]
+    Always,
+    Word,
+    Selection,
 }
 
 /// A manifest-declared shortcut to one of the extension's registered commands.
@@ -452,6 +505,9 @@ pub(crate) fn record_changed(
         || existing_manifest.repository != discovered.manifest.repository
         || existing_manifest.enabled != discovered.manifest.enabled
         || existing_manifest.api_version != discovered.manifest.api_version
+        || existing_manifest.language_server != discovered.manifest.language_server
+        || existing_manifest.sidebar_views != discovered.manifest.sidebar_views
+        || existing_manifest.editor_context_menu != discovered.manifest.editor_context_menu
         || existing_manifest_mtime != discovered.manifest_mtime
         || existing_wasm_mtime != discovered.wasm_mtime
 }
@@ -540,6 +596,9 @@ mod tests {
             enabled,
             api_version: api.into(),
             lsp: None,
+            language_server: None,
+            sidebar_views: Vec::new(),
+            editor_context_menu: Vec::new(),
             bundle: None,
             buttons: Vec::new(),
             services: Vec::new(),

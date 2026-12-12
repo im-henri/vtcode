@@ -708,6 +708,7 @@ impl App {
                     });
                 }
             }
+            "extension_views" => self.open_custom_views(),
             "extensions" => {
                 if self.sidebar_view == crate::app::SidebarView::Extensions
                     && self.sidebar_is_visible()
@@ -1012,6 +1013,7 @@ impl App {
                 self.navigate_forward();
             }
             "go_to_definition" => {
+                self.sync_before_navigation();
                 if let Some(ed) = self.editor() {
                     if let Some(fp) = ed.file_path.as_ref() {
                         let fp = fp.clone();
@@ -1057,6 +1059,7 @@ impl App {
                 }
             }
             "go_to_declaration" => {
+                self.sync_before_navigation();
                 if let Some(ed) = self.editor() {
                     if let Some(fp) = ed.file_path.as_ref() {
                         let fp = fp.clone();
@@ -1075,6 +1078,7 @@ impl App {
                 self.open_peek_definition();
             }
             "find_references" => {
+                self.sync_before_navigation();
                 if let Some(ed) = self.editor() {
                     if let Some(fp) = ed.file_path.as_ref() {
                         let fp = fp.clone();

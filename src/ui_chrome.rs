@@ -2396,7 +2396,9 @@ pub(crate) fn draw_menu_dropdown(f: &mut Frame, app: &mut App) {
 // Single-cell text glyphs also used elsewhere in the workbench.
 pub(crate) const TOP_ACTIVITY_ICONS: [&str; 6] = ["▤", "⌕", "⑂", "↗", "▦", "⚙"];
 const TOP_ACTIVITY_BUTTON_WIDTH: u16 = 3;
-pub(crate) const ACTIVITY_OVERFLOW_INDEX: usize = TOP_ACTIVITY_ICONS.len();
+pub(crate) const CUSTOM_ACTIVITY_INDEX: usize = TOP_ACTIVITY_ICONS.len();
+pub(crate) const ACTIVITY_OVERFLOW_INDEX: usize = CUSTOM_ACTIVITY_INDEX + 1;
+pub(crate) const CUSTOM_ACTIVITY_ICON: &str = "◈";
 const ACTIVITY_OVERFLOW_ICON: &str = "⌄";
 
 pub(crate) fn sidebar_activity_header(app: &App, sidebar: Rect) -> Option<Rect> {
@@ -2417,8 +2419,8 @@ struct TopActivityLayout {
     overflow: Option<Rect>,
 }
 
-fn top_activity_layout(area: Rect) -> TopActivityLayout {
-    let icon_count = TOP_ACTIVITY_ICONS.len();
+fn top_activity_layout(area: Rect, custom: bool) -> TopActivityLayout {
+    let icon_count = TOP_ACTIVITY_ICONS.len() + usize::from(custom);
     let wide_width = TOP_ACTIVITY_BUTTON_WIDTH + 1;
     let button_width = if area.width >= icon_count as u16 * wide_width {
         wide_width
@@ -2453,13 +2455,22 @@ pub(crate) fn activity_overflow_button(app: &App) -> Option<(Rect, usize)> {
     if app.activity_bar_position != crate::settings::ActivityBarPosition::Top {
         return None;
     }
-    let layout = top_activity_layout(app.activity_bar_area?);
+    let layout = top_activity_layout(app.activity_bar_area?, app.has_custom_views());
     Some((layout.overflow?, layout.visible))
 }
 
+#[cfg(test)]
 pub(crate) fn activity_item_regions(
     area: Rect,
     position: crate::settings::ActivityBarPosition,
+) -> Vec<(Rect, usize)> {
+    activity_regions(area, position, false)
+}
+
+pub(crate) fn activity_regions(
+    area: Rect,
+    position: crate::settings::ActivityBarPosition,
+    custom: bool,
 ) -> Vec<(Rect, usize)> {
     if area.is_empty() {
         return Vec::new();
@@ -2470,7 +2481,7 @@ pub(crate) fn activity_item_regions(
             start_x,
             button_width,
             overflow,
-        } = top_activity_layout(area);
+        } = top_activity_layout(area, custom);
         return (0..visible)
             .map(|index| {
                 (
@@ -2486,13 +2497,18 @@ pub(crate) fn activity_item_regions(
             .chain(overflow.map(|button| (button, ACTIVITY_OVERFLOW_INDEX)))
             .collect();
     }
-    let height = (area.height / (ACTIVITY_SETTINGS_INDEX as u16 + 1)).clamp(1, 3);
-    let visible = ACTIVITY_SETTINGS_INDEX.min(usize::from((area.height - height) / height));
+    let count = ACTIVITY_SETTINGS_INDEX + usize::from(custom);
+    let height = (area.height / (count as u16 + 1)).clamp(1, 3);
+    let visible = count.min(usize::from((area.height - height) / height));
     let mut regions: Vec<_> = (0..visible)
         .map(|index| {
             (
                 Rect::new(area.x, area.y + index as u16 * height, area.width, height),
-                index,
+                if index == ACTIVITY_SETTINGS_INDEX {
+                    CUSTOM_ACTIVITY_INDEX
+                } else {
+                    index
+                },
             )
         })
         .collect();
@@ -2506,7 +2522,7 @@ pub(crate) fn activity_item_regions(
 pub(crate) fn activity_item_at(app: &App, col: u16, row: u16) -> Option<usize> {
     let point = (col, row).into();
     let area = app.activity_bar_area.filter(|area| area.contains(point))?;
-    activity_item_regions(area, app.activity_bar_position)
+    activity_regions(area, app.activity_bar_position, app.has_custom_views())
         .into_iter()
         .find_map(|(item, index)| item.contains(point).then_some(index))
 }
@@ -2593,10 +2609,13 @@ pub(crate) fn draw_activity_bar(f: &mut Frame, app: &App, area: Rect) {
         }
     };
     f.render_widget(Paragraph::new("").style(Style::default().bg(bg)), area);
-    for (item_area, index) in activity_item_regions(area, position) {
+    let custom = app.has_custom_views();
+    for (item_area, index) in activity_regions(area, position, custom) {
         let active = if index == ACTIVITY_OVERFLOW_INDEX {
             app.activity_overflow_menu_open()
-                || (top_activity_layout(area).visible..TOP_ACTIVITY_ICONS.len()).any(is_active)
+                || (top_activity_layout(area, custom).visible
+                    ..TOP_ACTIVITY_ICONS.len() + usize::from(custom))
+                    .any(is_active)
         } else {
             is_active(index)
         };
@@ -2632,10 +2651,13 @@ pub(crate) fn draw_activity_bar(f: &mut Frame, app: &App, area: Rect) {
             } else {
                 style
             };
-            let icon = TOP_ACTIVITY_ICONS
-                .get(index)
-                .copied()
-                .unwrap_or(ACTIVITY_OVERFLOW_ICON);
+            let icon = TOP_ACTIVITY_ICONS.get(index).copied().unwrap_or(
+                if index == CUSTOM_ACTIVITY_INDEX {
+                    CUSTOM_ACTIVITY_ICON
+                } else {
+                    ACTIVITY_OVERFLOW_ICON
+                },
+            );
             draw_top_activity_button(
                 f,
                 item_area,
@@ -2653,6 +2675,7 @@ pub(crate) fn draw_activity_bar(f: &mut Frame, app: &App, area: Rect) {
             4 => ACTIVITY_LABEL_EXTENSIONS,
             3 => ACTIVITY_LABEL_REMOTE,
             ACTIVITY_SETTINGS_INDEX => ACTIVITY_LABEL_SETTINGS,
+            CUSTOM_ACTIVITY_INDEX => ActivityLabel(["◈", "VIEW", ""]),
             _ => continue,
         };
         f.render_widget(

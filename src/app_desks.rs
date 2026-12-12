@@ -45,6 +45,7 @@ impl DeskLayout {
             "Settings" => SidebarView::Settings,
             "Extensions" => SidebarView::Extensions,
             "Remote" => SidebarView::Remote,
+            "Custom" => SidebarView::Custom,
             _ => SidebarView::Explorer,
         }
     }

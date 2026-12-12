@@ -25,6 +25,12 @@ impl App {
             );
             return false;
         }
+        if self.lsp_manager.refresh_wasm_sources(&changes, rescan) {
+            self.custom_sidebar.invalidate();
+            self.lsp_document_links_last_version = u64::MAX;
+            self.lsp_document_links.clear();
+            has_visual_changes = true;
+        }
         if rescan
             || (structure_changed
                 && changes

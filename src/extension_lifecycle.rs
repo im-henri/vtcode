@@ -293,6 +293,7 @@ impl ExtensionManager {
 
     pub(crate) fn set_record_error(record: &mut ExtensionRecord, error: &str, status: &str) {
         record.runtime = None;
+        record.language_module = None;
         record.services = None;
         record.comments = None;
         record.event_handler = None;
@@ -441,6 +442,13 @@ impl ExtensionManager {
             });
         }
 
+        record.language_module = if record.manifest.language_server.is_some() {
+            crate::lsp::wasm::Exports::bind(&mut store, &instance)
+                .map_err(|error| format!("Invalid language server exports: {error}"))?;
+            Some(std::sync::Arc::new(module))
+        } else {
+            None
+        };
         record.commands = commands;
         record.views = sanitize_contributed_views(&store.data().views);
         record.overlays = store.data().overlays.clone();
@@ -477,6 +485,7 @@ impl ExtensionManager {
             record.status_text = "Unloaded".to_string();
         }
         record.runtime = None;
+        record.language_module = None;
         record.services = None;
         record.comments = None;
         record.event_handler = None;

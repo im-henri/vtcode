@@ -190,22 +190,34 @@ impl workspace::Workspace {
 pub(crate) enum LspProcess {
     Local(std::process::Child),
     Remote(process::Killer),
+    Wasm {
+        id: u32,
+        stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
 }
 impl LspProcess {
     pub(crate) fn id(&self) -> u32 {
         match self {
+            Self::Wasm { id, .. } => *id,
             Self::Local(child) => child.id(),
             Self::Remote(child) => 0x8000_0000 | (child.id as u32 & 0x7fff_ffff),
         }
     }
     pub(crate) fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
         match self {
+            Self::Wasm { stopped, .. } => Ok(stopped
+                .load(std::sync::atomic::Ordering::Acquire)
+                .then(exit_status)),
             Self::Local(child) => child.try_wait(),
             Self::Remote(child) => Ok(child.ended().then(exit_status)),
         }
     }
     pub(crate) fn kill(&mut self) -> io::Result<()> {
         match self {
+            Self::Wasm { stopped, .. } => {
+                stopped.store(true, std::sync::atomic::Ordering::Release);
+                Ok(())
+            }
             Self::Local(child) => child.kill(),
             Self::Remote(child) => {
                 child.kill();
@@ -215,6 +227,7 @@ impl LspProcess {
     }
     pub(crate) fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
         match self {
+            Self::Wasm { .. } => Ok(exit_status()),
             Self::Local(child) => child.wait(),
             Self::Remote(child) => {
                 child.kill();

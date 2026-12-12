@@ -186,9 +186,13 @@ pub(crate) fn draw_lsp_hover(f: &mut Frame, app: &App) {
     let hover_y = (app.lsp_hover_line.saturating_sub(editor.scroll_offset)) as u16 + code_area.y;
     let hover_x = (app.lsp_hover_col.saturating_sub(editor.horizontal_scroll)) as u16 + code_area.x;
 
-    let lines: Vec<Line> = content.lines().take(10).map(Line::raw).collect();
-
-    Tooltip::hover(lines, &app.colors)
+    let rows = &app.lsp_manager.hover_rows;
+    let tooltip = if rows.is_empty() {
+        Tooltip::hover(content.lines().take(10).map(Line::raw).collect(), &app.colors)
+    } else {
+        crate::extension_sidebar::hover(rows, &app.colors)
+    };
+    tooltip
         .max_width(64)
         .max_height(12)
         .avoid(crate::ui_lsp_completion::occupied_area(app))

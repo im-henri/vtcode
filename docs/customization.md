@@ -30,7 +30,21 @@ administrator to check that its approved CA certificate is in the system trust s
 
 ## Language servers
 
-Install a language server separately, then open **Settings → Language Servers →
+A [Wasm extension](../extension-api/README.md#language-servers-in-wasm) can
+provide a language server directly. Open a matching local file to start it.
+Use Ctrl+click or F12 to follow a definition, Shift+F12 for references, and
+Alt+Left to return. Available features depend on the provider. Extensions
+can also contribute sidebar views. Open **View: Show Extension Views** or
+click **◈** in the activity bar. Click a tab or press Tab to switch views.
+Type to filter, including inside folded sections. Press Enter to open a result
+or toggle a heading. **Pin** holds a language view while you follow links.
+With the sidebar focused and the filter empty, Space toggles the pin.
+Right-click in a matching source file for extension commands or view
+shortcuts. Right-click a sidebar row or press Shift+F10 for additional
+locations, copy actions and view controls. Ctrl+C copies the selected label.
+See the [extension menu API](../extension-api/README.md#right-click-actions).
+
+For an external process, install the server and open **Settings → Language Servers →
 Manage Servers** or click **LSP** in the status bar. Add its language ID,
 executable, file patterns, and arguments. Choose **User** or **Workspace** settings;
 the workspace server list overrides the user list.

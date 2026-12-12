@@ -423,6 +423,7 @@ pub(crate) fn record(
         manifest_mtime: None,
         wasm_mtime: None,
         runtime: None,
+        language_module: None,
         text_edit_requests: vec![],
         published_diagnostics: Default::default(),
         diagnostics_version: 0,

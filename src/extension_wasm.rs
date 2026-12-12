@@ -330,6 +330,7 @@ pub(crate) struct ExtensionRecord {
     pub(crate) manifest_mtime: Option<std::time::SystemTime>,
     pub(crate) wasm_mtime: Option<std::time::SystemTime>,
     pub(crate) runtime: Option<ExtensionRuntime>,
+    pub(crate) language_module: Option<std::sync::Arc<wasmtime::Module>>,
     pub(crate) text_edit_requests: Vec<TextEditRequest>,
     pub(crate) published_diagnostics: HashMap<String, Vec<ExtensionDiagnostic>>,
     pub(crate) diagnostics_version: u64,

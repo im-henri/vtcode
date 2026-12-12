@@ -219,6 +219,7 @@ pub(crate) fn poll_lsp_until(app: &mut App, needs_redraw: &mut bool, deadline: s
     let diagnostic_version = app.lsp_manager.diagnostics_version;
     let had_hover_content = app.lsp_manager.hover_content.is_some();
     app.lsp_manager.poll_until(deadline);
+    *needs_redraw |= app.poll_custom_sidebar();
     *needs_redraw |= app.poll_lsp_format_request();
     *needs_redraw |= link_available != app.lsp_manager.definition_link_available;
     *needs_redraw |= diagnostic_version != app.lsp_manager.diagnostics_version;

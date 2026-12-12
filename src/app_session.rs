@@ -1816,6 +1816,7 @@ impl App {
             SidebarView::Settings => "settings",
             SidebarView::Extensions => "extensions",
             SidebarView::Remote => "remote",
+            SidebarView::Custom => "custom",
         };
         crate::session::Session {
             recovery_lease: Default::default(),
@@ -2054,6 +2055,7 @@ impl App {
                 "settings" => SidebarView::Settings,
                 "extensions" => SidebarView::Extensions,
                 "remote" => SidebarView::Remote,
+                "custom" => SidebarView::Custom,
                 _ => SidebarView::Explorer,
             };
         }

@@ -102,6 +102,72 @@ fn validate_manifest_source(
     if manifest.main.is_empty() && manifest.lsp.is_none() {
         return Err("The extension must declare a Wasm main or an LSP configuration".into());
     }
+    if manifest.language_server.is_some() || !manifest.sidebar_views.is_empty() {
+        if manifest.main.is_empty() || manifest.api_version != "3" {
+            return Err("Language servers and sidebar views require a Wasm main and API 3".into());
+        }
+        let mut ids = std::collections::HashSet::new();
+        for view in &manifest.sidebar_views {
+            if view.id.trim().is_empty()
+                || !ids.insert(&view.id)
+                || view.title.trim().is_empty()
+                || view.title.len() > 80
+                || view.title.chars().any(char::is_control)
+            {
+                return Err("Sidebar views need unique IDs and a short title".into());
+            }
+        }
+    }
+    if !manifest.editor_context_menu.is_empty() {
+        use crate::extension_manifest::EditorMenuAction;
+        if manifest.main.is_empty()
+            || manifest.api_version != "3"
+            || manifest.editor_context_menu.len() > 16
+        {
+            return Err(
+                "Editor context menus require API 3, a Wasm main and at most 16 items".into(),
+            );
+        }
+        for item in &manifest.editor_context_menu {
+            let valid = match &item.action {
+                EditorMenuAction::Command(id) => !id.trim().is_empty() && id.len() <= 128,
+                EditorMenuAction::View(id) => {
+                    manifest.sidebar_views.iter().any(|view| view.id == *id)
+                }
+            };
+            if !valid
+                || item.title.trim().is_empty()
+                || item.title.len() > 80
+                || item.title.chars().any(char::is_control)
+                || item.file_patterns.iter().any(|p| {
+                    p.trim().is_empty()
+                        || p.len() > 128
+                        || p.chars().any(char::is_control)
+                        || p.contains(['/', '\\'])
+                        || p.contains('*')
+                            && (!p.starts_with("*.") || p.len() < 3 || p[1..].contains('*'))
+                })
+            {
+                return Err("Invalid editor context menu title, action, or file pattern".into());
+            }
+        }
+    }
+    if let Some(server) = &manifest.language_server {
+        if manifest.lsp.is_some()
+            || server.language.trim().is_empty()
+            || server.file_patterns.is_empty()
+            || server.file_patterns.iter().any(|pattern| {
+                !pattern.strip_prefix("*.").is_some_and(|suffix| {
+                    !suffix.is_empty()
+                        && suffix
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+                })
+            })
+        {
+            return Err("A Wasm language server needs a language and *.suffix patterns, without a separate lsp command".into());
+        }
+    }
     if let Some(bundle) = &manifest.bundle {
         for platform in bundle.platforms.values() {
             for path in [&platform.command, &platform.node_command]
@@ -432,6 +498,17 @@ fn validate_runtime(
         .any(|export| export.name() == "vtcode_activate")
     {
         return Err("Extension is missing vtcode_activate".into());
+    }
+    if manifest.language_server.is_some() {
+        for name in [
+            "memory",
+            "vtcode_language_reserve",
+            "vtcode_language_handle",
+        ] {
+            if module.get_export(name).is_none() {
+                return Err(format!("Language provider is missing export {name}"));
+            }
+        }
     }
     let mut linker = wasmtime::Linker::<crate::extension_wasm::HostState>::new(&engine);
     crate::extension_host::define_host_functions(&mut linker)?;

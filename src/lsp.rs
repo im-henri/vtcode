@@ -25,6 +25,8 @@ pub(crate) mod diagnostics;
 mod outbound;
 #[path = "lsp_transport.rs"]
 mod transport;
+#[path = "lsp_wasm.rs"]
+pub(crate) mod wasm;
 
 #[cfg(test)]
 #[path = "lsp_performance_tests.rs"]
@@ -58,7 +60,7 @@ impl LspServerConfig {
     }
 }
 
-fn matches_file_patterns(patterns: &[String], path: &Path) -> bool {
+pub(crate) fn matches_file_patterns(patterns: &[String], path: &Path) -> bool {
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
     patterns.iter().any(|pattern| {
         if pattern.starts_with("*.") {
@@ -147,6 +149,8 @@ struct JsonRpcNotification {
 }
 
 enum LspOutbound {
+    /// Local extension worker only. None requests a bounded rescan after overflow.
+    WorkspaceFiles(Option<Vec<PathBuf>>),
     Json(String),
     SyncKind(TextDocumentSyncKind),
     DidOpen {
@@ -587,6 +591,8 @@ impl LspClient {
             method,
             "textDocument/completion"
                 | "completionItem/resolve"
+                | "vtcode/sidebar"
+                | "vtcode/inspect"
                 | "textDocument/hover"
                 | "textDocument/signatureHelp"
                 | "textDocument/documentHighlight"
@@ -863,6 +869,10 @@ impl LspClient {
 
     /// Shut down the server gracefully
     pub(crate) fn shutdown(&mut self) -> Result<(), String> {
+        if let crate::remote::lsp::LspProcess::Wasm { stopped, .. } = &self.child {
+            stopped.store(true, std::sync::atomic::Ordering::Release);
+            return Ok(());
+        }
         if matches!(self.child, crate::remote::lsp::LspProcess::Remote(_)) {
             let _ = self.send_notification("exit", None);
             let _ = self.child.kill();
@@ -1086,6 +1096,8 @@ pub(crate) struct LspManager {
     pub clients: Vec<LspClient>,
     /// LSP server configs from extensions
     pub configs: Vec<LspServerConfig>,
+    pub(crate) wasm_servers: HashMap<String, wasm::Provider>,
+    pub(crate) sidebar_replies: HashMap<String, (i64, Vec<crate::extension_sidebar::Row>)>,
     pub(crate) file_associations: Arc<crate::file_associations::Associations>,
     pub(crate) startup_errors: HashMap<String, String>,
     /// Workspace root
@@ -1108,6 +1120,7 @@ pub(crate) struct LspManager {
     pub(crate) completion_response_ready: bool,
     /// Pending hover content
     pub hover_content: Option<String>,
+    pub(crate) hover_rows: Vec<crate::extension_sidebar::Row>,
     /// ID of the active completion request (to discard stale results)
     pub active_completion_id: Option<i64>,
     /// ID of the active hover request
@@ -1309,6 +1322,8 @@ impl LspManager {
             clients: Vec::new(),
             remote_workspace: None,
             configs: Vec::new(),
+            wasm_servers: HashMap::new(),
+            sidebar_replies: HashMap::new(),
             file_associations: Arc::default(),
             startup_errors: HashMap::new(),
             workspace_root,
@@ -1323,6 +1338,7 @@ impl LspManager {
             completion_revision: 0,
             completion_response_ready: false,
             hover_content: None,
+            hover_rows: Vec::new(),
             active_completion_id: None,
             active_hover_id: None,
             definition_locations: Vec::new(),
@@ -1474,9 +1490,19 @@ impl LspManager {
             if self.startup_errors.contains_key(&config.language) {
                 return None;
             }
-            let started = match &self.remote_workspace {
-                Some(remote) => LspClient::start_remote(&config, remote, self.wake.clone()),
-                None => {
+            let started = match (
+                &self.remote_workspace,
+                self.wasm_servers.get(&config.language),
+            ) {
+                (None, Some(provider)) => LspClient::start_wasm(
+                    &config,
+                    provider,
+                    &self.workspace_root,
+                    self.wake.clone(),
+                ),
+                (Some(_), Some(_)) => return None,
+                (Some(remote), None) => LspClient::start_remote(&config, remote, self.wake.clone()),
+                (None, None) => {
                     LspClient::start_with_wake(&config, &self.workspace_root, self.wake.clone())
                 }
             };
@@ -1748,6 +1774,7 @@ impl LspManager {
             if let Ok(id) = self.clients[idx].request_hover(path, line, col) {
                 self.active_hover_id = Some(id);
                 self.hover_content = None;
+                self.hover_rows.clear();
                 return true;
             }
         }

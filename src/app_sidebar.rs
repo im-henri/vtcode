@@ -8,13 +8,14 @@ use crate::ui_chrome::{ACTIVITY_SETTINGS_INDEX, TOP_ACTIVITY_ICONS, activity_ove
 pub(crate) const DEFAULT_AUTO_HIDE_ANIMATION_MS: u64 = 180;
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
-const ACTIVITY_MENU_ITEMS: [(&str, &str); 6] = [
+const ACTIVITY_MENU_ITEMS: [(&str, &str); 7] = [
     ("Explorer", "activity_bar_explorer"),
     ("Search", "activity_bar_search"),
     ("Source Control", "activity_bar_source_control"),
     ("Remote", "activity_bar_remote"),
     ("Extensions", "activity_bar_extensions"),
     ("Settings", "activity_bar_settings"),
+    ("Extension Views", "activity_bar_custom"),
 ];
 
 pub(crate) fn activity_menu_index(id: &str) -> Option<usize> {
@@ -228,6 +229,9 @@ impl App {
             1 => SidebarView::Search,
             3 => SidebarView::Remote,
             4 => SidebarView::Extensions,
+            crate::ui_chrome::CUSTOM_ACTIVITY_INDEX if self.has_custom_views() => {
+                SidebarView::Custom
+            }
             _ => return,
         };
         self.activity_bar_selected = index;
@@ -242,7 +246,7 @@ impl App {
             && (view != SidebarView::Search || search_focused)
         {
             self.show_explorer = false;
-            if view == SidebarView::Search {
+            if matches!(view, SidebarView::Search | SidebarView::Custom) {
                 self.global_search_active = false;
                 self.active_pane = ActivePane::Editor;
             }
@@ -254,6 +258,7 @@ impl App {
             SidebarView::Search => self.focus_global_search(),
             SidebarView::Remote => self.open_remote_sidebar(),
             SidebarView::Extensions => self.open_extensions_sidebar(),
+            SidebarView::Custom => self.open_custom_views(),
             SidebarView::Settings | SidebarView::SourceControl => unreachable!(),
         }
         if self.show_explorer {
@@ -267,10 +272,17 @@ impl App {
         };
         self.context_menu_items = ACTIVITY_MENU_ITEMS
             .iter()
+            .take(TOP_ACTIVITY_ICONS.len() + usize::from(self.has_custom_views()))
             .enumerate()
             .skip(visible)
             .map(|(index, &(label, id))| ContextMenuItem {
-                label: format!("{}  {label}", TOP_ACTIVITY_ICONS[index]),
+                label: format!(
+                    "{}  {label}",
+                    TOP_ACTIVITY_ICONS
+                        .get(index)
+                        .copied()
+                        .unwrap_or(crate::ui_chrome::CUSTOM_ACTIVITY_ICON)
+                ),
                 shortcut: String::new(),
                 id,
                 separator_after: false,

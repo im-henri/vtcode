@@ -354,6 +354,10 @@ pub(crate) fn handle_explorer_key(app: &mut App, code: KeyCode, modifiers: KeyMo
             return;
         }
     }
+    if app.sidebar_view == crate::app::SidebarView::Custom {
+        crate::extension_sidebar::key(app, code, modifiers);
+        return;
+    }
     // Extensions sidebar keyboard handling
     if app.sidebar_view == crate::app::SidebarView::Remote {
         crate::ui_remote_targets::sidebar_key(app, code, modifiers);

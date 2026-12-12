@@ -563,6 +563,14 @@ pub(crate) fn handle_right_button_down(app: &mut App, col: u16, row: u16) {
     if crate::ui_source_control::right_click(app, col, row) {
         return;
     }
+    if app.sidebar_view == crate::app::SidebarView::Custom
+        && app
+            .explorer_area
+            .is_some_and(|a| a.contains((col, row).into()))
+    {
+        crate::extension_sidebar::menu::sidebar(app, col, row);
+        return;
+    }
     // Right-click in explorer opens explorer context menu
     if let Some(exp_area) = app.explorer_area {
         if app.sidebar_view == crate::app::SidebarView::Explorer
@@ -633,16 +641,23 @@ pub(crate) fn handle_right_button_down(app: &mut App, col: u16, row: u16) {
                 && row < code_area.y + code_area.height
             {
                 app.active_pane = ActivePane::Editor;
-                // Move cursor to right-click position
-                if let Some(ed) = app.editor_mut() {
-                    let (clicked_line, clicked_col) =
-                        crate::mouse_drag::code_area_to_buffer_pos(ed, code_area, col, row);
-                    ed.set_mouse_cursor(clicked_line, clicked_col);
+                let Some(ed) = app.editor_mut() else { return };
+                let (line, column) =
+                    crate::mouse_drag::code_area_to_buffer_pos(ed, code_area, col, row);
+                let target = (line, column.min(ed.line_len(line)));
+                // Keep the full selection available to both native and extension actions.
+                if !ed.selection_contains(target.0, target.1) {
+                    ed.clear_selection();
+                    ed.set_mouse_cursor(line, column);
                 }
+                app.context_menu_scroll = 0;
                 app.context_menu_active = true;
                 app.context_menu_items = App::build_context_menu();
                 crate::ui_editor_folds::add_context_actions(app);
                 app.refresh_shortcut_hints();
+                if code_area.contains((col, row).into()) {
+                    crate::extension_sidebar::menu::editor(app, target);
+                }
                 app.context_menu_pos = (col, row);
                 app.context_menu_inner = None;
                 app.context_menu_selected = 0;

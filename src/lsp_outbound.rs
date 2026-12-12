@@ -60,6 +60,7 @@ impl Sender {
                         return Ok(());
                     }
                     LspOutbound::Json(_)
+                    | LspOutbound::WorkspaceFiles(_)
                     | LspOutbound::DidClose { .. }
                     | LspOutbound::SyncKind(_) => break,
                     _ => {}
@@ -75,7 +76,7 @@ impl Sender {
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::WouldBlock,
-                "Remote language server is congested; editor input remains local",
+                "Language server is congested; editor input remains local",
             ));
         }
         state.json_bytes += bytes;

@@ -3,6 +3,21 @@ use super::App;
 use std::path::PathBuf;
 
 impl App {
+    /// A navigation command can arrive in the same event batch as an edit.
+    /// Keep its request behind the snapshot on the server's ordered queue.
+    pub(crate) fn sync_before_navigation(&mut self) {
+        if let Some(editor) = self
+            .editor()
+            .filter(|ed| !ed.bg_loading && !ed.large_file_mode)
+            && let Some(path) = editor.file_path.as_ref()
+            && self.lsp_manager.last_notified_version.get(path) != Some(&editor.content_version)
+            && self.lsp_manager.document_feedback_client(path).is_some()
+        {
+            let (path, version, rope) = (path.clone(), editor.content_version, editor.rope.clone());
+            self.lsp_manager.sync_document(&path, version, rope);
+        }
+    }
+
     pub(crate) fn queue_lsp_document_sync(
         &mut self,
         path: PathBuf,

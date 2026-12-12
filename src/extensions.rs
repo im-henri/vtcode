@@ -270,6 +270,7 @@ impl ExtensionManager {
                     manifest_mtime: found.manifest_mtime,
                     wasm_mtime: found.wasm_mtime,
                     runtime: None,
+                    language_module: None,
                     text_edit_requests: Vec::new(),
                     published_diagnostics: HashMap::new(),
                     diagnostics_version: 0,
@@ -392,7 +393,12 @@ impl ExtensionManager {
                 state: record.state,
                 status_text: record.status_text.clone(),
                 commands: record.commands.clone(),
-                views: record.views.clone(),
+                views: record
+                    .views
+                    .iter()
+                    .filter(|(id, _)| !record.manifest.sidebar_views.iter().any(|v| v.id == **id))
+                    .map(|(id, view)| (id.clone(), view.clone()))
+                    .collect(),
                 buttons: record
                     .manifest
                     .buttons
@@ -427,7 +433,7 @@ impl ExtensionManager {
     pub(crate) fn lsp_configs(&self) -> Vec<crate::lsp::LspServerConfig> {
         self.records
             .iter()
-            .filter(|r| r.manifest.enabled)
+            .filter(|r| r.manifest.enabled && !r.user_unloaded)
             .filter_map(|r| {
                 let mut config = r.manifest.lsp.clone()?;
                 let ext_dir = r.manifest_path.parent()?;
@@ -1141,6 +1147,9 @@ mod tests {
                 enabled: true,
                 api_version: "1".to_string(),
                 lsp: None,
+                language_server: None,
+                sidebar_views: Vec::new(),
+                editor_context_menu: Vec::new(),
                 bundle: None,
                 buttons: Vec::new(),
                 services: Vec::new(),
@@ -1174,6 +1183,7 @@ mod tests {
             manifest_mtime: None,
             wasm_mtime: None,
             runtime: None,
+            language_module: None,
             text_edit_requests: Vec::new(),
             published_diagnostics: HashMap::new(),
             diagnostics_version: 0,

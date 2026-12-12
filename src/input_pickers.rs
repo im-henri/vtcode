@@ -240,7 +240,9 @@ pub(crate) fn handle_context_menu_key(app: &mut App, code: KeyCode) -> bool {
                 return false;
             }
             app.context_menu_active = false;
-            if let Some(index) = crate::app_sidebar::activity_menu_index(id) {
+            if id == crate::extension_sidebar::menu::ID {
+                crate::extension_sidebar::menu::execute(app);
+            } else if let Some(index) = crate::app_sidebar::activity_menu_index(id) {
                 app.activate_activity_item(index);
             } else if id == "command_palette" {
                 app.open_palette();

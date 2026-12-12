@@ -68,7 +68,21 @@ impl App {
         command_id: &str,
         context_path: Option<&std::path::Path>,
     ) -> bool {
-        let editor_context = self.extension_editor_context_snapshot();
+        self.run_extension_command_at_position(extension_id, command_id, context_path, None)
+    }
+
+    pub(crate) fn run_extension_command_at_position(
+        &mut self,
+        extension_id: &str,
+        command_id: &str,
+        context_path: Option<&std::path::Path>,
+        position: Option<(usize, usize)>,
+    ) -> bool {
+        let mut editor_context = self.extension_editor_context_snapshot();
+        if let Some((line, col)) = position {
+            editor_context.context.cursor_line = Some(line);
+            editor_context.context.cursor_col = Some(col);
+        }
         match self.extension_manager.invoke_command_async(
             extension_id,
             command_id,
@@ -294,6 +308,14 @@ impl App {
                     id: id.into(),
                 });
             }
+        }
+        self.refresh_custom_views();
+        if self.has_custom_views() {
+            commands.push(PaletteCommand {
+                name: "View: Show Extension Views".into(),
+                shortcut: String::new(),
+                id: "extension_views".into(),
+            });
         }
         self.extension_palette_action_map.clear();
         let start_index = commands.len();
@@ -727,17 +749,7 @@ impl App {
             self.notify(format!("Invalid extension command id: {id}"));
             return true;
         }
-        let editor_context = self.extension_editor_context_snapshot();
-        match self.extension_manager.invoke_command_async(
-            ext_id,
-            cmd_id,
-            &mut self.background,
-            None,
-            Some(editor_context),
-        ) {
-            Ok(()) => {}
-            Err(err) => self.notify(err),
-        }
+        self.run_extension_command_with_optional_context(ext_id, cmd_id, None);
         self.refresh_open_extension_view_tabs();
         true
     }
@@ -783,6 +795,7 @@ impl App {
         let notices = self.extension_manager.reload_all();
         self.refresh_palette_commands();
         self.refresh_open_extension_view_tabs();
+        self.refresh_language_servers(false);
         if let Some(first) = notices.first() {
             self.notify(first.clone());
         } else {
@@ -807,6 +820,7 @@ impl App {
         }
         self.refresh_palette_commands();
         self.refresh_open_extension_view_tabs();
+        self.refresh_language_servers(false);
         self.clamp_extensions_selection();
     }
 
@@ -827,6 +841,7 @@ impl App {
         }
         self.refresh_palette_commands();
         self.refresh_open_extension_view_tabs();
+        self.refresh_language_servers(false);
         self.clamp_extensions_selection();
     }
 
@@ -847,6 +862,7 @@ impl App {
         }
         self.refresh_palette_commands();
         self.refresh_open_extension_view_tabs();
+        self.refresh_language_servers(false);
         self.clamp_extensions_selection();
     }
 

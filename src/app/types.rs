@@ -2221,6 +2221,7 @@ pub enum SidebarView {
     Settings,
     Extensions,
     Remote,
+    Custom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

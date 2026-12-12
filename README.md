@@ -191,7 +191,7 @@ Tasteful by default (sliding tabs), with more if you want it. Enable effects in 
 | [Customization](docs/customization.md) | Settings, themes, syntaxes, language servers, formatters, shortcut contexts, animations |
 | [Updates](docs/updates.md) | Update from VTCode or the command line, roll back, safety, managed installs |
 | [Releasing](docs/releasing.md) | For maintainers: signing keys and publishing releases |
-| [Wasm extensions](extension-api/README.md) | Build commands, views and custom editors |
+| [Wasm extensions](extension-api/README.md) | Build commands, sidebar views, language servers and custom editors |
 
 ## Build from source
 

@@ -532,6 +532,7 @@ impl<'a> Context<'a> {
                             SidebarView::Settings => "settings",
                             SidebarView::Extensions => "extensions",
                             SidebarView::Remote => "remote",
+                            SidebarView::Custom => "custom",
                         }
                     } else if editor {
                         "editor"

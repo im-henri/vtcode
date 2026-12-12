@@ -1714,6 +1714,9 @@ fn draw_hover(f: &mut Frame, app: &mut App) {
                 }
                 3 => ("Remote".into(), "remote"),
                 crate::ui_chrome::ACTIVITY_SETTINGS_INDEX => ("Settings".into(), "settings"),
+                crate::ui_chrome::CUSTOM_ACTIVITY_INDEX => {
+                    (app.custom_view_title(), "extension_views")
+                }
                 crate::ui_chrome::ACTIVITY_OVERFLOW_INDEX => ("More Views".into(), ""),
                 _ => return,
             };

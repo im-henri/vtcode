@@ -97,6 +97,7 @@ pub(crate) fn language_id(language: &str) -> String {
 
 pub(crate) fn server_supports(server: &str, language: &str) -> bool {
     server.eq_ignore_ascii_case(language)
+        || (server == "verilog" && matches!(language, "system-verilog" | "systemverilog"))
         || (matches!(server, "c" | "cpp" | "c++")
             && matches!(language, "c" | "cpp" | "objective-c" | "objective-cpp"))
 }

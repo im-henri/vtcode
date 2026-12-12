@@ -163,6 +163,7 @@ mod extension_service_host;
 mod extension_service_policy;
 mod extension_service_vault;
 mod extension_services;
+mod extension_sidebar;
 mod extension_state;
 mod extension_surface;
 #[cfg(test)]

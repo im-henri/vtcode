@@ -1140,6 +1140,7 @@ fn explorer_key(app: &mut App, key: Key, _event: KeyEvent) -> Option<bool> {
         (
             SidebarView::Search
             | SidebarView::SourceControl
+            | SidebarView::Custom
             | SidebarView::Extensions
             | SidebarView::Remote,
             'l' | 'o',
@@ -1147,6 +1148,7 @@ fn explorer_key(app: &mut App, key: Key, _event: KeyEvent) -> Option<bool> {
         (
             SidebarView::Search
             | SidebarView::SourceControl
+            | SidebarView::Custom
             | SidebarView::Extensions
             | SidebarView::Remote,
             'g',
@@ -1157,6 +1159,7 @@ fn explorer_key(app: &mut App, key: Key, _event: KeyEvent) -> Option<bool> {
         (
             SidebarView::Search
             | SidebarView::SourceControl
+            | SidebarView::Custom
             | SidebarView::Extensions
             | SidebarView::Remote,
             'G',
@@ -2902,6 +2905,7 @@ fn revealed_sidebar(app: &App, (view, visible): (crate::app::SidebarView, bool))
             app.sidebar_view,
             SidebarView::Explorer
                 | SidebarView::SourceControl
+                | SidebarView::Custom
                 | SidebarView::Extensions
                 | SidebarView::Remote
         )
