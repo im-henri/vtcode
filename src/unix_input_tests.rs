@@ -134,7 +134,9 @@ fn unix_pty_shortcuts_and_editor_actions() {
             }
         });
         let mut output = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        // Each split exercises a fresh workbench. Watch for a stalled exchange
+        // instead of timing the whole corpus on a busy debug build.
+        let mut last_progress = Instant::now();
         let mut sent = false;
         let fragments: Vec<_> = crate::keyboard_protocol_tests::fragmented_shortcut_sequences()
             .into_iter()
@@ -169,6 +171,7 @@ fn unix_pty_shortcuts_and_editor_actions() {
                     .unwrap();
                 writer.flush().unwrap();
                 sent = true;
+                last_progress = Instant::now();
             }
             if let Some((marker, fragment)) = fragments.get(next_fragment)
                 && String::from_utf8_lossy(&output).contains(marker)
@@ -176,13 +179,14 @@ fn unix_pty_shortcuts_and_editor_actions() {
                 writer.write_all(fragment.as_bytes()).unwrap();
                 writer.flush().unwrap();
                 next_fragment += 1;
+                last_progress = Instant::now();
             }
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
             }
-            if Instant::now() >= deadline {
+            if last_progress.elapsed() >= Duration::from_secs(20) {
                 let _ = child.kill();
-                panic!("PTY test timed out: {}", String::from_utf8_lossy(&output));
+                panic!("PTY test stalled: {}", String::from_utf8_lossy(&output));
             }
         };
         reader.join().unwrap();
