@@ -6,10 +6,42 @@ use crate::{
     editor::WrappedRowInfo,
 };
 use crossterm::event::{KeyCode, KeyModifiers};
-use ratatui::{Frame, widgets::Clear};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::Style,
+    widgets::{Block, Clear, Paragraph},
+};
 use std::{ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+
+const CONTEXT_STEP: usize = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ContextExpansion {
+    FromStart,
+    All,
+    FromEnd,
+}
+
+impl ContextExpansion {
+    pub(crate) fn apply(self, ranges: &mut Vec<Range<usize>>, gap: &Range<usize>) {
+        let count = gap.len().min(CONTEXT_STEP);
+        let mut range = match self {
+            Self::FromStart => gap.start..gap.start + count,
+            Self::All => gap.clone(),
+            Self::FromEnd => gap.end - count..gap.end,
+        };
+        let first = ranges.partition_point(|existing| existing.end < range.start);
+        let end = first + ranges[first..].partition_point(|existing| existing.start <= range.end);
+        if first < end {
+            range.start = range.start.min(ranges[first].start);
+            range.end = range.end.max(ranges[end - 1].end);
+        }
+        ranges.splice(first..end, [range]);
+    }
+}
 
 impl DiffContext {
     pub(crate) fn project(
@@ -73,9 +105,13 @@ impl App {
         {
             return;
         }
-        self.commit_details
+        let ranges = self
+            .commit_details
             .review
-            .expand_context(button.file, button.expansion.range(&button.gap));
+            .expanded_context
+            .entry(button.file)
+            .or_default();
+        button.expansion.apply(ranges, &button.gap);
         self.commit_details.review.context_buttons.clear();
         self.rebuild_commit_diff_context();
     }
@@ -335,6 +371,88 @@ pub(crate) fn map_visible_rows(app: &mut App, aligned: bool) {
     if let Some(editor) = app.editor_mut() {
         editor.diff_display_rows = Some(rows);
         editor.diff_text_inset = diff_text_inset;
+    }
+}
+
+pub(crate) fn draw_context_buttons(
+    f: &mut Frame,
+    app: &App,
+    body: Rect,
+    mut record: impl FnMut(Rect, usize, &Range<usize>, ContextExpansion),
+) {
+    let cache = &app.diff_render_cache;
+    if cache.context_lines.is_none() || body.is_empty() {
+        return;
+    }
+    let scroll = &app.diff_inline_scroll;
+    let bg = app.colors.bg_dark;
+    let point = (app.mouse_col, app.mouse_row).into();
+    for offset in 0..scroll.text_area.height {
+        let logical = scroll.wrap.row_at(scroll.row + usize::from(offset)).logical;
+        let aligned_row = if scroll.aligned {
+            logical
+        } else if let Some(entry) = cache.inline_rows.get(logical) {
+            entry.aligned_row
+        } else {
+            continue;
+        };
+        let Some(gap) = cache.context_gap(aligned_row) else {
+            continue;
+        };
+        let area = Rect::new(
+            body.x,
+            scroll.text_area.y + offset,
+            body.width.saturating_sub(1),
+            1,
+        )
+        .intersection(body);
+        if area.is_empty() {
+            continue;
+        }
+        f.render_widget(Clear, area);
+        f.render_widget(Block::default().style(Style::default().bg(bg)), area);
+
+        let count = gap.len();
+        let from_start = count > CONTEXT_STEP && aligned_row > 0;
+        let from_end = count > CONTEXT_STEP && aligned_row + 1 < cache.rows.len();
+        let down = format!(" +{CONTEXT_STEP} ↓ ");
+        let up = format!(" ↑ +{CONTEXT_STEP} ");
+        let step_space =
+            usize::from(from_start) * (down.width() + 1) + usize::from(from_end) * (up.width() + 1);
+        let noun = if count == 1 { "line" } else { "lines" };
+        let label = format!(" +{count} common {noun} ");
+        let compact = format!(" +{count} ");
+        let available = usize::from(area.width);
+        let (label, show_steps) = if label.width() + step_space <= available {
+            (label, true)
+        } else if compact.width() + step_space <= available {
+            (compact, true)
+        } else if label.width() <= available {
+            (label, false)
+        } else {
+            (compact, false)
+        };
+        let total = label.width() + if show_steps { step_space } else { 0 };
+        let mut x = area.x + available.saturating_sub(total) as u16 / 2;
+        for (visible, expansion, label) in [
+            (show_steps && from_start, ContextExpansion::FromStart, down),
+            (true, ContextExpansion::All, label),
+            (show_steps && from_end, ContextExpansion::FromEnd, up),
+        ] {
+            if !visible {
+                continue;
+            }
+            let width = (label.width() as u16).min(area.right().saturating_sub(x));
+            let button = Rect::new(x, area.y, width, 1);
+            let style = app
+                .colors
+                .ui
+                .button_style(bg, false, button.contains(point), true);
+            let text = crate::ui_pickers::truncate_to_width(&label, usize::from(width));
+            f.render_widget(Paragraph::new(text).style(style), button);
+            record(button, aligned_row, gap, expansion);
+            x = button.right().saturating_add(1);
+        }
     }
 }
 

@@ -8,6 +8,7 @@ use ratatui::layout::{Position, Rect};
 use crate::{
     app::{App, DiffMode, DiffRenderCache},
     commit_details::{DiffContext, FileVersion},
+    diff_context::ContextExpansion,
     ui_editor_highlight::horizontal_scrollbar_thumb,
 };
 
@@ -181,26 +182,6 @@ pub(crate) fn capture_scrollbars(app: &App, aligned: bool) -> [Option<Horizontal
     [original, target]
 }
 
-pub(crate) const CONTEXT_STEP: usize = 10;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ContextExpansion {
-    FromStart,
-    All,
-    FromEnd,
-}
-
-impl ContextExpansion {
-    pub(crate) fn range(self, gap: &Range<usize>) -> Range<usize> {
-        let count = gap.len().min(CONTEXT_STEP);
-        match self {
-            Self::FromStart => gap.start..gap.start + count,
-            Self::All => gap.clone(),
-            Self::FromEnd => gap.end - count..gap.end,
-        }
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct ContextButton {
     pub area: Rect,
@@ -338,17 +319,6 @@ impl Review {
 
     pub fn expanded_context_for(&self, file: usize) -> &[Range<usize>] {
         self.expanded_context.get(&file).map_or(&[], Vec::as_slice)
-    }
-
-    pub fn expand_context(&mut self, file: usize, mut range: Range<usize>) {
-        let ranges = self.expanded_context.entry(file).or_default();
-        let first = ranges.partition_point(|existing| existing.end < range.start);
-        let end = first + ranges[first..].partition_point(|existing| existing.start <= range.end);
-        if first < end {
-            range.start = range.start.min(ranges[first].start);
-            range.end = range.end.max(ranges[end - 1].end);
-        }
-        ranges.splice(first..end, [range]);
     }
 }
 

@@ -1,6 +1,7 @@
 use super::*;
 use crate::commit_details::{CommitData, CommitDiff, CommitFile};
-use crate::commit_review::{ContextExpansion, DiffSide, HorizontalScrollbar};
+use crate::commit_review::{DiffSide, HorizontalScrollbar};
+use crate::diff_context::ContextExpansion;
 use ratatui::{Terminal, backend::TestBackend};
 
 fn fixture() -> App {

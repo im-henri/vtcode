@@ -612,7 +612,7 @@ pub(crate) struct DiffRenderCache {
     pub syntax_first_lines: [String; 2],
     pub(crate) syntax_sources: std::sync::Arc<crate::highlight::DiffHighlightSources>,
     pub context_lines: Option<usize>,
-    expanded_context: Vec<Range<usize>>,
+    pub(crate) expanded_context: Vec<Range<usize>>,
     // Projected aligned row and the corresponding range in the complete diff.
     context_gaps: Vec<(usize, Range<usize>)>,
     pub visible_target_lines: Vec<usize>,

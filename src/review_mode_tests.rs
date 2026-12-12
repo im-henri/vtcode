@@ -307,6 +307,88 @@ fn review_mode_opens_live_diffs_and_historical_commits_from_the_sidebar() {
 }
 
 #[test]
+fn review_mode_expands_one_gap_from_either_end_or_all_at_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap();
+    let repo = git2::Repository::init(&root).unwrap();
+    let path = root.join("source.txt");
+    let original = (0..120).map(|i| format!("line {i}\n")).collect::<String>();
+    std::fs::write(&path, &original).unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("source.txt")).unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let signature = git2::Signature::now("Review Test", "review@example.com").unwrap();
+    repo.commit(Some("HEAD"), &signature, &signature, "Baseline", &tree, &[])
+        .unwrap();
+    let modified = original
+        .replace("line 20\n", "first edit\n")
+        .replace("line 80\n", "second edit\n");
+    std::fs::write(&path, modified).unwrap();
+
+    let mut app = App::new_deferred(root);
+    app.workspace_watcher_active = true;
+    let mut terminal = Terminal::new(TestBackend::new(136, 56)).unwrap();
+    draw(&mut terminal, &mut app);
+    click_mode(&mut app);
+    app.wait_for_background(TIMEOUT, |app| {
+        app.source_control_files.len() == 1 && !app.bg_git_status_running
+    });
+    draw(&mut terminal, &mut app);
+    app.wait_for_background(TIMEOUT, App::can_mark_reviewed);
+    draw(&mut terminal, &mut app);
+
+    let press = |app: &mut App, terminal: &mut Terminal<TestBackend>, count, label: &str| {
+        let body = app.viewport.unwrap();
+        let expected = format!("+{count} common lines");
+        let (x, y) = (body.y..body.bottom())
+            .find_map(|y| {
+                let text = line(terminal.backend().buffer(), body, y);
+                if !text.contains(&expected) {
+                    return None;
+                }
+                let (before, _) = text.split_once(label)?;
+                Some((body.x + before.width() as u16, y))
+            })
+            .unwrap_or_else(|| panic!("missing {label} for {expected}"));
+        click(app, x, y);
+        draw(terminal, app);
+    };
+    let visible = |app: &App, line| app.diff_render_cache.visible_target_lines.contains(&line);
+    assert_eq!(app.diff_render_cache.visible_target_lines.len(), 14);
+    press(&mut app, &mut terminal, 53, "+10 ↓");
+    assert!(visible(&app, 33) && !visible(&app, 34));
+    press(&mut app, &mut terminal, 43, "↑ +10");
+    assert!(!visible(&app, 66) && visible(&app, 67));
+    press(&mut app, &mut terminal, 33, "+33 common lines");
+    assert_eq!(
+        app.diff_render_cache.visible_target_lines,
+        (17..84).collect::<Vec<_>>()
+    );
+    assert_eq!(app.diff_inline_scroll.row, 0);
+
+    click_action(&mut app, Action::FullFile);
+    draw(&mut terminal, &mut app);
+    assert!(
+        !app.review_mode
+            .as_ref()
+            .unwrap()
+            .actions
+            .iter()
+            .any(|(_, action)| matches!(action, Action::ExpandContext { .. }))
+    );
+    click_action(&mut app, Action::FullFile);
+    draw(&mut terminal, &mut app);
+    assert_eq!(app.diff_render_cache.visible_target_lines.len(), 14);
+    press(&mut app, &mut terminal, 17, "↑ +10");
+    assert!(visible(&app, 7) && !visible(&app, 6));
+    press(&mut app, &mut terminal, 7, "+7 common lines");
+    assert!(visible(&app, 0));
+    press(&mut app, &mut terminal, 36, "+10 ↓");
+    assert!(visible(&app, 93) && !visible(&app, 94));
+}
+
+#[test]
 fn review_mode_queues_each_file_once_and_reopens_a_worktree_comparison_after_a_write() {
     let temp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(temp.path()).unwrap();

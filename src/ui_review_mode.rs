@@ -1,6 +1,7 @@
 use crate::{
     app::{ActivePane, App, SourceControlRepositoryState, TabKind},
     app_review_mode::ReviewView,
+    diff_context::ContextExpansion,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
@@ -305,6 +306,11 @@ pub(crate) enum Action {
     Previous,
     Next,
     FullFile,
+    ExpandContext {
+        layout_id: u64,
+        aligned_row: usize,
+        expansion: ContextExpansion,
+    },
     PreviousHunk,
     NextHunk,
     Edit,
@@ -326,6 +332,13 @@ impl Action {
                 let patch = &mut app.review_mode.as_mut().unwrap().patch;
                 patch.full_file = !patch.full_file;
                 app.prepare_review_patch();
+            }
+            Self::ExpandContext {
+                layout_id,
+                aligned_row,
+                expansion,
+            } => {
+                app.expand_review_gap(layout_id, aligned_row, expansion);
             }
             Self::PreviousHunk | Self::NextHunk => {
                 app.execute_view_command(if self == Self::NextHunk {
@@ -560,7 +573,6 @@ pub(crate) fn draw_inspector(f: &mut Frame, app: &mut App, area: Rect) {
             Rect::new(x, row.y, row.right().saturating_sub(x), 1),
         );
     }
-    app.review_mode.as_mut().unwrap().actions = hits;
     let header_rows = area.height.min(3);
     let body = Rect::new(
         area.x,
@@ -572,6 +584,21 @@ pub(crate) fn draw_inspector(f: &mut Frame, app: &mut App, area: Rect) {
     if ready && !app.diff_render_cache.hunks.is_empty() {
         app.refresh_file_search_view(app.active_group);
         crate::ui_diff_display::draw_inline_diff(f, app, body);
+        crate::diff_context::draw_context_buttons(
+            f,
+            app,
+            body,
+            |area, aligned_row, _, expansion| {
+                hits.push((
+                    area,
+                    Action::ExpandContext {
+                        layout_id: app.diff_render_cache.layout_id,
+                        aligned_row,
+                        expansion,
+                    },
+                ));
+            },
+        );
     } else if change.directory {
         let message = if app.source_control_folder_loading(&change.path) {
             "Reading untracked files…"
@@ -602,6 +629,7 @@ pub(crate) fn draw_inspector(f: &mut Frame, app: &mut App, area: Rect) {
     } else {
         crate::ui_loading::draw_diff(f, app, body);
     }
+    app.review_mode.as_mut().unwrap().actions = hits;
 }
 
 fn draw_actions(

@@ -3,12 +3,10 @@
 use super::text::FilePart;
 use super::*;
 use crate::{
-    commit_review::{
-        CONTEXT_STEP, Card, ContextButton, ContextExpansion, DiffSide, Geometry, HorizontalDrag,
-    },
+    commit_review::{Card, ContextButton, DiffSide, Geometry, HorizontalDrag},
     ui_editor_highlight::{HScrollbarParams, draw_horizontal_scrollbar},
 };
-use ratatui::{layout::Position, widgets::Clear};
+use ratatui::layout::Position;
 
 const FILE_ACTION_WIDTH: u16 = 3;
 
@@ -320,88 +318,6 @@ fn header(f: &mut Frame, app: &App, card: &Card, selected: bool) {
     }
 }
 
-fn draw_context_buttons(f: &mut Frame, app: &App, card: &Card, buttons: &mut Vec<ContextButton>) {
-    let cache = &app.diff_render_cache;
-    let Some(full) = &app.commit_details.diff_full_cache else {
-        return;
-    };
-    let scroll = &app.diff_inline_scroll;
-    let bg = app.colors.bg_dark;
-    let point = (app.mouse_col, app.mouse_row).into();
-    for offset in 0..scroll.text_area.height {
-        let logical = scroll.wrap.row_at(scroll.row + usize::from(offset)).logical;
-        let aligned_row = if scroll.aligned {
-            logical
-        } else if let Some(entry) = cache.inline_rows.get(logical) {
-            entry.aligned_row
-        } else {
-            continue;
-        };
-        let Some(gap) = cache.context_gap(aligned_row) else {
-            continue;
-        };
-        let area = Rect::new(
-            card.body.x,
-            scroll.text_area.y + offset,
-            card.body.width.saturating_sub(1),
-            1,
-        )
-        .intersection(card.body);
-        if area.is_empty() {
-            continue;
-        }
-        f.render_widget(Clear, area);
-        f.render_widget(Block::default().style(Style::default().bg(bg)), area);
-
-        let count = gap.len();
-        let from_start = count > CONTEXT_STEP && gap.start > 0;
-        let from_end = count > CONTEXT_STEP && gap.end < full.rows.len();
-        let down = format!(" +{CONTEXT_STEP} ↓ ");
-        let up = format!(" ↑ +{CONTEXT_STEP} ");
-        let step_space =
-            usize::from(from_start) * (down.width() + 1) + usize::from(from_end) * (up.width() + 1);
-        let noun = if count == 1 { "line" } else { "lines" };
-        let label = format!(" +{count} common {noun} ");
-        let compact = format!(" +{count} ");
-        let available = usize::from(area.width);
-        let (label, show_steps) = if label.width() + step_space <= available {
-            (label, true)
-        } else if compact.width() + step_space <= available {
-            (compact, true)
-        } else if label.width() <= available {
-            (label, false)
-        } else {
-            (compact, false)
-        };
-        let total = label.width() + if show_steps { step_space } else { 0 };
-        let mut x = area.x + available.saturating_sub(total) as u16 / 2;
-        for (visible, expansion, label) in [
-            (show_steps && from_start, ContextExpansion::FromStart, down),
-            (true, ContextExpansion::All, label),
-            (show_steps && from_end, ContextExpansion::FromEnd, up),
-        ] {
-            if !visible {
-                continue;
-            }
-            let width = (label.width() as u16).min(area.right().saturating_sub(x));
-            let button = Rect::new(x, area.y, width, 1);
-            let style = app
-                .colors
-                .ui
-                .button_style(bg, false, button.contains(point), true);
-            row(f, button, label, style);
-            buttons.push(ContextButton {
-                area: button,
-                file: card.file,
-                aligned_row,
-                gap: gap.clone(),
-                expansion,
-            });
-            x = button.right().saturating_add(1);
-        }
-    }
-}
-
 fn draw_file_scrollbars(f: &mut Frame, app: &App, card: &Card) {
     for bar in card.scrollbars.iter().flatten() {
         let active = app
@@ -609,7 +525,20 @@ pub(super) fn draw(
                 crate::ui_diff_display::draw_inline_diff(f, app, card.body);
             }
             let first_button = context_buttons.len();
-            draw_context_buttons(f, app, card, &mut context_buttons);
+            crate::diff_context::draw_context_buttons(
+                f,
+                app,
+                card.body,
+                |area, aligned_row, gap, expansion| {
+                    context_buttons.push(ContextButton {
+                        area,
+                        file: card.file,
+                        aligned_row,
+                        gap: gap.clone(),
+                        expansion,
+                    });
+                },
+            );
             if first_button < context_buttons.len() {
                 text_blocks.push(TextBlock::capture(
                     f,

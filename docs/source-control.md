@@ -34,7 +34,7 @@ explains that the file didn’t exist yet.
 
 Click **Review** next to **Agent Chat**, or press `Ctrl+Shift+R`, to open a single review inspector. Click **Editor** to return to your tabs and splits.
 
-- **Queue** opens the first pending change and shows its hunks with three lines of context. **Full File** expands the comparison. A file with staged and unstaged edits has one row and a separate comparison for each version.
+- **Queue** opens the first pending change and shows its hunks with three lines of context. Use **+10 ↓** or **↑ +10** to reveal ten lines from either end of a gap, or **+N common lines** to show all remaining lines in that gap. **Full File** expands the entire comparison. **Changed Lines** restores the three lines of context. A file with staged and unstaged edits has one row and a separate comparison for each version.
 - **Mark & Next** or `Ctrl+Enter` marks the displayed comparison and advances to the next pending one. Marks stay with the workspace while VTCode is open. An external write puts the affected worktree comparison back in the queue. Git index and ref changes reset marks so the comparisons can be reviewed again.
 - **Files** lets you browse the workspace. **History** opens the repository's commit graph. Select a commit to inspect its changed files and compare their historical revisions.
 

@@ -1,4 +1,5 @@
 use crate::app::{ActivePane, App, DiffMode, DiffRenderCache, SidebarView, TabKind};
+use crate::diff_context::ContextExpansion;
 use ratatui::layout::Rect;
 use std::path::Path;
 use std::sync::Arc;
@@ -318,5 +319,44 @@ impl App {
             };
             self.diff_inline_scroll = Default::default();
         }
+    }
+
+    pub(crate) fn expand_review_gap(
+        &mut self,
+        layout_id: u64,
+        aligned_row: usize,
+        expansion: ContextExpansion,
+    ) {
+        let cache = &self.diff_render_cache;
+        // The queue may have refreshed or switched versions since the last paint.
+        if cache.layout_id != layout_id || !self.should_render_diff_for_active_editor() {
+            return;
+        }
+        let Some(full) = self
+            .review_mode
+            .as_ref()
+            .and_then(|mode| mode.patch.full.as_ref())
+        else {
+            return;
+        };
+        let (Some(lines), Some(gap)) = (cache.context_lines, cache.context_gap(aligned_row)) else {
+            return;
+        };
+        let mut expanded = cache.expanded_context.clone();
+        expansion.apply(&mut expanded, gap);
+        self.diff_render_cache = Arc::new(full.with_expanded_context(lines, None, &expanded));
+
+        // A visible gap can only insert rows at or below the viewport's top.
+        // Keep that visual row even when the gap itself was the scroll anchor.
+        let mut scroll = std::mem::take(&mut self.diff_inline_scroll);
+        let top = scroll.row;
+        let cache = self.diff_render_cache.clone();
+        if let Some(editor) = self.editor_mut() {
+            scroll.layout(cache, editor);
+            scroll.row = top.min(scroll.max_row());
+            scroll.sync_editor(editor);
+            editor.diff_display_rows = None;
+        }
+        self.diff_inline_scroll = scroll;
     }
 }
