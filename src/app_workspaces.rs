@@ -23,6 +23,7 @@ pub(crate) use idle::GitWork;
 #[derive(Default)]
 pub(crate) struct Observation {
     started: bool,
+    pub(crate) watcher_retry: Option<Instant>,
     assets_started: bool,
     document_services_started: bool,
     extension_services_started: bool,

@@ -73,6 +73,9 @@ struct SourceControlIdentity {
     epoch: u64,
     dirty: Dirty,
     inflight: Dirty,
+    // Hidden views keep their old contents until shown. Remember the most
+    // recent observation so that each focus check reports a change only once.
+    last_disk_probe: Option<(bool, Option<std::time::SystemTime>, Option<u64>)>,
     validating_cached: Option<std::time::Instant>,
     loading_preview: bool,
 }
@@ -745,21 +748,38 @@ impl App {
     }
 
     pub(crate) fn source_control_diff_disk_changed(
-        &self,
+        &mut self,
         change: &crate::background::WorkspacePathChange,
     ) -> bool {
-        self.tabs
+        let observed = (change.exists, change.modified, change.len);
+        let mut changed = false;
+        for tab in self
+            .tabs
             .iter()
             .chain(self.groups.iter().flat_map(|group| &group.tabs))
-            .any(|tab| {
-                self.diff_tabs.staged_for_tab(tab) == Some(false)
-                    && tab.editor.file_path.as_ref() == Some(&change.path)
-                    && !tab.editor.bg_loading
-                    && (tab.editor.disk_unavailable == change.exists
-                        || (change.exists
-                            && (tab.editor.last_disk_modified != change.modified
-                                || change.len.is_some_and(|len| len != tab.editor.file_size))))
-            })
+        {
+            let TabKind::Diff(id) = tab.kind else {
+                continue;
+            };
+            if tab.editor.bg_loading || tab.editor.file_path.as_ref() != Some(&change.path) {
+                continue;
+            }
+            let Some(origin) = self.diff_tabs.source_control.get_mut(&id) else {
+                continue;
+            };
+            if origin.staged {
+                continue;
+            }
+            if let Some(previous) = origin.last_disk_probe.replace(observed) {
+                changed |= previous != observed;
+            } else {
+                changed |= tab.editor.disk_unavailable == change.exists
+                    || (change.exists
+                        && (tab.editor.last_disk_modified != change.modified
+                            || change.len.is_some_and(|len| len != tab.editor.file_size)));
+            }
+        }
+        changed
     }
 
     pub(crate) fn cancel_source_control_diff_refresh(&mut self) {
@@ -1164,6 +1184,7 @@ impl App {
             }
             let origin = self.diff_tabs.source_control.get_mut(&id).unwrap();
             origin.loading_preview = false;
+            origin.last_disk_probe = None;
             let staged = origin.staged;
             let was_cached = origin.validating_cached.take().is_some();
             match update.result {
@@ -1885,6 +1906,7 @@ impl App {
                         Dirty::default()
                     },
                     inflight: Dirty::default(),
+                    last_disk_probe: None,
                     validating_cached: cached.as_ref().map(|cached| cached.closed),
                     loading_preview,
                 },

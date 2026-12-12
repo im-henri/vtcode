@@ -345,6 +345,7 @@ impl App {
                     self.queue_file_reload(path.clone());
                 }
                 if dirty && self.warn_file_changed_on_disk(&path) {
+                    self.note_source_control_disk_change(&path);
                     return true;
                 }
             }

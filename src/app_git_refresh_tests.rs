@@ -461,6 +461,82 @@ fn metadata_initial_discovery_and_unwatched_refreshes_still_scan_every_repositor
 }
 
 #[test]
+fn returning_to_a_stale_visible_change_list_catches_missed_events_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap();
+    init(&root);
+    let mut app = app_at(&root);
+    app.show_explorer = true;
+    full(&mut app);
+    let history = app.git_history.generation;
+    let now = Instant::now();
+    for _ in 0..10 {
+        app.recheck_source_control_on_focus(now);
+    }
+    assert!(app.git_watcher_refresh_wait(now).is_none());
+    assert!(!app.bg_git_status_running && !app.bg_git_status_pending);
+
+    // Neither file is open and neither write produced a watcher hint.
+    std::fs::write(root.join("first.txt"), "external edit\n").unwrap();
+    std::fs::write(root.join("created.txt"), "new\n").unwrap();
+    app.repositories.entries[0].last_full_read = Some(now - Duration::from_secs(31));
+    app.show_explorer = false;
+    app.recheck_source_control_on_focus(now);
+    assert!(app.git_watcher_refresh_wait(now).is_none());
+    app.show_explorer = true;
+    app.recheck_source_control_on_focus(now);
+    assert!(app.git_watcher_refresh_wait(now).is_some());
+    app.recheck_source_control_on_focus(now);
+    assert!(app.poll_git_watcher_refresh(now + Duration::from_secs(3)));
+    assert!(app.bg_git_status_passive);
+    app.recheck_source_control_on_focus(now);
+    assert!(!app.bg_git_status_pending);
+    settle(&mut app);
+    assert_matches_full(&app, &root);
+    assert_eq!(app.source_control_files.len(), 2);
+    assert_eq!(app.git_history.generation, history);
+    app.recheck_source_control_on_focus(Instant::now());
+    assert!(app.git_watcher_refresh_wait(Instant::now()).is_none());
+    assert!(!app.bg_git_status_running && !app.bg_git_status_pending);
+}
+
+#[test]
+fn disk_checks_recover_missed_writes_and_deletions_without_rescanning_unchanged_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap();
+    init(&root);
+    let path = root.join("first.txt");
+    let mut app = app_at(&root);
+    let mut editor = crate::editor::Editor::new();
+    editor.open_file(&path).unwrap();
+    app.tabs = vec![crate::app::Tab::new_file(editor)];
+    full(&mut app);
+    let baseline = app.repositories.entries[0].last_full_read;
+    let check = |app: &mut App| {
+        app.queue_file_disk_checks([path.clone()]);
+        app.wait_for_background(Duration::from_secs(10), |app| {
+            !app.background.has_active_jobs()
+                && !app.bg_git_status_running
+                && !app.pending_file_reloads.contains(&path)
+        });
+    };
+    let initial = app.source_control_last_refresh;
+    check(&mut app);
+    assert_eq!(app.source_control_last_refresh, initial);
+    std::fs::write(&path, "edited elsewhere\n").unwrap();
+    check(&mut app);
+    assert_matches_full(&app, &root);
+    assert_eq!(app.repositories.entries[0].last_full_read, baseline);
+    let after_write = app.source_control_last_refresh;
+    check(&mut app);
+    assert_eq!(app.source_control_last_refresh, after_write);
+    std::fs::remove_file(&path).unwrap();
+    check(&mut app);
+    assert_matches_full(&app, &root);
+    assert_eq!(app.repositories.entries[0].last_full_read, baseline);
+}
+
+#[test]
 fn navigation_reuses_watched_status_but_expired_full_reads_still_catch_missed_events() {
     let temp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(temp.path()).unwrap();
@@ -995,6 +1071,39 @@ fn remote_app_at(root: &Path) -> (App, crate::remote::workspace::Workspace) {
     app.remote_workspace = Some(workspace.clone());
     full(&mut app);
     (app, workspace)
+}
+
+#[test]
+fn remote_focus_check_refreshes_status_only_for_changed_content() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap();
+    init(&root);
+    let (mut app, remote) = remote_app_at(&root);
+    remote.client.set_wake(app.background.wake_handle());
+    let path = remote.target_key("first.txt").unwrap();
+    app.open_file(&path);
+    let wait = |app: &mut App| {
+        app.wait_for_background(Duration::from_secs(10), |app| {
+            app.editor().is_some_and(|editor| !editor.bg_loading)
+                && !app.pending_file_reloads.contains(&path)
+                && !app.bg_git_status_running
+        });
+    };
+    wait(&mut app);
+    std::fs::write(root.join("first.txt"), "external\n").unwrap();
+    app.queue_remote_file_change(path.clone());
+    wait(&mut app);
+    assert_eq!(app.editor().unwrap().rope, "external\n");
+    assert_eq!(app.source_control_files.len(), 1);
+    assert_eq!(app.source_control_files[0].path, "first.txt");
+    let refreshed = app.source_control_last_refresh;
+    app.queue_remote_file_change(path.clone());
+    wait(&mut app);
+    assert_eq!(app.source_control_last_refresh, refreshed);
+    remote
+        .client
+        .call(crate::remote::Command::Shutdown)
+        .unwrap();
 }
 
 #[test]

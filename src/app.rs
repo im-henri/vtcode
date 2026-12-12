@@ -3283,13 +3283,17 @@ impl App {
                         }
                         continue;
                     }
-                    if self.source_control_diff_disk_changed(&change) {
+                    let diff_changed = self.source_control_diff_disk_changed(&change);
+                    if diff_changed {
                         self.refresh_source_control_diffs_for_paths(Some(
                             &[change.path.clone()].into_iter().collect(),
                         ));
                     }
                     if !change.exists {
                         let closed = self.close_deleted_file_tabs(&change.path, false);
+                        if closed || diff_changed {
+                            self.note_source_control_disk_change(&change.path);
+                        }
                         if closed {
                             self.explorer_hover.invalidate(Some(&change.path));
                             self.explorer_hover_info_cache.remove(&change.path);
@@ -3360,6 +3364,9 @@ impl App {
                         inspect_tabs(&mut group.tabs);
                     }
 
+                    if disk_state_changed || diff_changed {
+                        self.note_source_control_disk_change(&change.path);
+                    }
                     if disk_state_changed {
                         self.explorer_hover.invalidate(Some(&change.path));
                         self.explorer_hover_info_cache.remove(&change.path);
@@ -3389,6 +3396,13 @@ impl App {
                 crate::background::BackgroundResult::FileWatcherState { root, active } => {
                     if root == self.explorer.root {
                         self.workspace_watcher_active = active;
+                        if active {
+                            self.workspace_observation.watcher_retry = None;
+                        } else {
+                            self.workspace_observation
+                                .watcher_retry
+                                .get_or_insert_with(std::time::Instant::now);
+                        }
                         self.explorer
                             .set_directory_watcher_active(self.workspace_watcher_active);
                     }
@@ -5165,6 +5179,11 @@ impl App {
         }
 
         if applied {
+            // The focused remote file is compared directly, without a
+            // FileDiskState result. Only changed bytes warrant a status read.
+            if crate::remote::workspace::is_view_key(path) {
+                self.note_source_control_disk_change(path);
+            }
             self.remote_change_warnings.remove(path);
             self.refresh_compare_diff();
             if self.editor().and_then(|editor| editor.file_path.as_deref()) == Some(path) {

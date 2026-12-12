@@ -5779,8 +5779,13 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
                 windows.note_main_resize(width, height);
                 continue;
             }
+            let was_focused = app.terminal_has_focus;
             if !windows.accept_focus(app, source, &next_event) {
                 continue;
+            }
+            // Some hosts deliver a key or click before (or instead of) FocusGained.
+            if !was_focused && app.terminal_has_focus {
+                app.recheck_source_control_on_focus(std::time::Instant::now());
             }
             if skips_screen_transition(&next_event) && app.screen_transition.skip_startup() {
                 needs_redraw = true;

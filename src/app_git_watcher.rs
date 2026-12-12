@@ -95,6 +95,57 @@ fn merge(target: &mut Option<FxHashSet<PathBuf>>, paths: Option<FxHashSet<PathBu
 }
 
 impl App {
+    /// A return to a visible change list is an opportunity to recover a lost
+    /// notification. No timer runs just because a snapshot is getting older.
+    pub(crate) fn recheck_source_control_on_focus(&mut self, now: Instant) {
+        if !self.source_control_enabled || !self.has_open_folder() || !self.workspace_is_displayed()
+        {
+            return;
+        }
+        // A failed subscription stops delivering events entirely. Both local
+        // and remote registration already send a catch-up scan. Retry only on
+        // a real focus transition and back off if the volume stays unavailable.
+        if !self.workspace_watcher_active
+            && let Some(retry) = self.workspace_observation.watcher_retry
+            && now >= retry
+        {
+            self.workspace_observation.watcher_retry = Some(now + Duration::from_secs(30));
+            self.start_workspace_watcher();
+            return;
+        }
+        if self.bg_git_status_running
+            || self.git_watcher_refresh.pending_for(&self.explorer.root)
+            || !(self.source_control_sidebar_visible()
+                || self.source_control_tab_active()
+                || self.source_control_tab_surface().is_some())
+            || !self.repositories.status_deadline_expired(now)
+        {
+            return;
+        }
+        // Share the watcher debounce with focus-time disk checks. Expiry
+        // concerns file status only, not the branch or commit history.
+        self.git_watcher_refresh
+            .queue_with_refs(self.explorer.root.clone(), None, false, now);
+    }
+
+    /// Existing open-file probes can find writes that the watcher missed.
+    /// Feed just those paths into the same bounded batch as native events.
+    pub(crate) fn note_source_control_disk_change(&mut self, path: &std::path::Path) {
+        if self.source_control_enabled
+            && self.has_open_folder()
+            && crate::native_paths::strip_prefix(path, &self.explorer.root).is_some()
+        {
+            let paths = [path.to_owned()].into_iter().collect();
+            self.invalidate_reviewed_paths(&paths, false);
+            self.git_watcher_refresh.queue_with_refs(
+                self.explorer.root.clone(),
+                Some(paths),
+                false,
+                Instant::now(),
+            );
+        }
+    }
+
     pub(crate) fn refresh_source_control_from_watcher(
         &mut self,
         paths: FxHashSet<PathBuf>,

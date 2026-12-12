@@ -855,6 +855,32 @@ fn unrelated_file_events_and_recent_navigation_do_not_schedule_diff_reads() {
 }
 
 #[test]
+fn repeated_focus_checks_of_a_hidden_diff_only_queue_new_disk_changes() {
+    let mut f = Fixture::new(false);
+    f.open(0, false);
+    f.open(1, false);
+    let probe = |f: &mut Fixture| {
+        let change = crate::background::inspect_workspace_path(f.paths[0].clone());
+        f.app
+            .background
+            .sender
+            .send(BackgroundResult::FileDiskState(change))
+            .unwrap();
+        f.app.poll_background_results();
+        f.app.git_watcher_refresh.pending_for(&f.root)
+    };
+    f.write(0, "external change\n");
+    assert!(probe(&mut f));
+    f.settle();
+    assert!(!probe(&mut f));
+    assert!(!probe(&mut f));
+    f.write(0, "second external change\n");
+    assert!(probe(&mut f));
+    f.settle();
+    assert!(!probe(&mut f));
+}
+
+#[test]
 fn hidden_dirty_diffs_wait_for_activation_and_leave_other_views_unchanged() {
     for remote in [false, true] {
         let mut f = Fixture::new(remote);

@@ -110,6 +110,64 @@ fn watcher_queue_is_bounded_and_does_not_spin_while_a_reader_is_running() {
 }
 
 #[test]
+fn focus_recovery_combines_disk_and_watcher_hints_in_one_path_batch() {
+    let mut app = App::test_new();
+    let root = app.explorer.root.clone();
+    let path = root.join("source.cc");
+    app.refresh_source_control_from_watcher([path.clone()].into_iter().collect(), false);
+    app.note_source_control_disk_change(&path);
+    app.note_source_control_disk_change(&root.join("other.cc"));
+    app.recheck_source_control_on_focus(Instant::now());
+    let pending = app.git_watcher_refresh.take_refresh(&root).unwrap();
+    assert_eq!(
+        pending.paths.unwrap(),
+        [path, root.join("other.cc")].into_iter().collect()
+    );
+    assert!(!pending.refs_changed);
+    assert!(!app.bg_git_status_running && !app.bg_git_status_pending);
+}
+
+#[test]
+fn focus_rearms_failed_workspace_watch_and_registration_catches_up_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap();
+    git2::Repository::init(&root).unwrap();
+    let mut app = App::new_deferred(root.clone());
+    app.background
+        .sender
+        .send(crate::background::BackgroundResult::FileWatcherState {
+            root: root.clone(),
+            active: false,
+        })
+        .unwrap();
+    app.poll_background_results();
+    std::fs::write(root.join("missed.txt"), "external\n").unwrap();
+    let now = Instant::now();
+    app.recheck_source_control_on_focus(now);
+    let retry = app.workspace_observation.watcher_retry.unwrap();
+    assert!(retry > now);
+    app.recheck_source_control_on_focus(now + Duration::from_secs(1));
+    assert_eq!(app.workspace_observation.watcher_retry, Some(retry));
+    assert!(app.git_watcher_refresh_wait(now).is_none());
+    assert!(!app.bg_git_status_running);
+    app.wait_for_background(Duration::from_secs(10), |app| {
+        app.workspace_watcher_active
+            && !app.bg_git_status_running
+            && app
+                .source_control_files
+                .iter()
+                .any(|file| file.path == "missed.txt")
+    });
+    assert!(app.workspace_observation.watcher_retry.is_none());
+    std::fs::write(root.join("subsequent.txt"), "watched\n").unwrap();
+    app.wait_for_background(Duration::from_secs(10), |app| {
+        app.source_control_files
+            .iter()
+            .any(|file| file.path == "subsequent.txt")
+    });
+}
+
+#[test]
 fn real_file_notifications_defer_status_but_explicit_refresh_runs_immediately() {
     let temp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(temp.path()).unwrap();
