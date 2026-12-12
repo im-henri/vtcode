@@ -155,6 +155,7 @@ fn semantic_font_styles_reach_wrapped_and_unwrapped_editor_cells() {
         let mut app = App::test_new();
         app.tabs = vec![Tab::new_file(editor)];
         app.show_semantic_tokens = true;
+        app.lsp_semantic_target = crate::lsp::SemanticTokenTarget::new(app.editor().unwrap(), 0);
         app.show_minimap = false;
         app.sticky_scroll = false;
         let (client, _server) = crate::lsp::LspClient::test_pair("rust", &["*.rs"]);

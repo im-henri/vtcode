@@ -2173,6 +2173,14 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
         && !app.rendering_inactive_editor
         && !app.status_details.open;
     let show_inactive_cursor = app.rendering_inactive_editor;
+    // A frame can be drawn before the next LSP poll, and split panes
+    // temporarily swap the editor. Check the owner once for both render paths.
+    let show_semantic_tokens = app.show_semantic_tokens
+        && !app.lsp_semantic_tokens.is_empty()
+        && app
+            .lsp_semantic_target
+            .as_ref()
+            .is_some_and(|target| target.matches(editor));
     let mut semantic_color_cache = FxHashMap::default();
     let mut folded_rows = Vec::new();
 
@@ -2687,10 +2695,7 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
             // Retain its provider slice and token cursor instead of restarting
             // the scan from column zero on each terminal row.
             if new_logical_line || reference_row_preparation() {
-                line_semantic_wrap = if editor.blame.revision.is_none()
-                    && app.show_semantic_tokens
-                    && !app.lsp_semantic_tokens.is_empty()
-                {
+                line_semantic_wrap = if show_semantic_tokens {
                     let line_u32 = line_idx as u32;
                     let start = app
                         .lsp_semantic_tokens
@@ -3662,10 +3667,7 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
 
         // Build character by character for cursor, selection, and search highlighting
         // Pre-compute semantic token ranges for this line
-        let line_semantic: &[crate::lsp::DecodedSemanticToken] = if editor.blame.revision.is_none()
-            && app.show_semantic_tokens
-            && !app.lsp_semantic_tokens.is_empty()
-        {
+        let line_semantic: &[crate::lsp::DecodedSemanticToken] = if show_semantic_tokens {
             let line_u32 = i as u32;
             let start = app
                 .lsp_semantic_tokens

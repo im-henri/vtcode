@@ -727,7 +727,7 @@ impl App {
             if !v {
                 self.lsp_semantic_tokens.clear();
             }
-            self.lsp_semantic_tokens_last_version = u64::MAX;
+            self.invalidate_semantic_tokens();
         }
         if let Some(v) = s.format_on_type {
             self.on_type_formatting_enabled = v;

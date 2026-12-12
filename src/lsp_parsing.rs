@@ -463,6 +463,12 @@ impl LspClient {
                         }
                     }
                     Some("textDocument/semanticTokens/full") => {
+                        if result.is_null() {
+                            return Some(LspEvent::SemanticTokensResponse {
+                                request_id: id,
+                                tokens: SemanticTokens::default(),
+                            });
+                        }
                         if let Ok(result) = serde_json::from_value::<SemanticTokensResult>(result) {
                             let tokens = match result {
                                 SemanticTokensResult::Tokens(t) => t,

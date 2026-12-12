@@ -1028,11 +1028,8 @@ pub(crate) struct App {
     pub show_inlay_hints: bool,
     /// Decoded semantic tokens for the current file (line, start_char, length, type_idx, modifiers)
     pub lsp_semantic_tokens: Vec<crate::lsp::DecodedSemanticToken>,
-    /// Last content version when semantic tokens were requested
-    pub lsp_semantic_tokens_last_version: u64,
-    /// Exact editor snapshot associated with the outstanding semantic-token
-    /// request. A content version alone is not unique across tabs.
-    pub(crate) lsp_semantic_tokens_request_target: Option<crate::background::EditorAnalysisTarget>,
+    /// Owns the outstanding request, worker reply and published token positions.
+    pub(crate) lsp_semantic_target: Option<crate::lsp::SemanticTokenTarget>,
     /// Whether semantic token highlighting is enabled
     pub show_semantic_tokens: bool,
     /// Cached document highlights for the current cursor position
@@ -1168,10 +1165,7 @@ pub(crate) struct App {
     /// Diffing and serialization run on each language server's writer thread.
     pending_lsp_syncs: rustc_hash::FxHashMap<PathBuf, (u64, ropey::Rope)>,
     pending_lsp_did_save: rustc_hash::FxHashSet<PathBuf>,
-    pending_lsp_semantic_decode: Option<(
-        crate::background::EditorAnalysisTarget,
-        crate::background::CancellationToken,
-    )>,
+    pending_lsp_semantic_decode: Option<(i64, crate::background::CancellationToken)>,
     /// Latest whole-document word-occurrence request. Cursor motion cancels
     /// obsolete scans so they cannot compete with syntax/layout workers.
     pub(crate) pending_word_occurrence: Option<(
@@ -2067,8 +2061,7 @@ impl App {
             lsp_inlay_hint_last_version: u64::MAX,
             show_inlay_hints: true,
             lsp_semantic_tokens: Vec::new(),
-            lsp_semantic_tokens_last_version: u64::MAX,
-            lsp_semantic_tokens_request_target: None,
+            lsp_semantic_target: None,
             show_semantic_tokens: true,
             lsp_document_highlights: Vec::new(),
             lsp_document_multiline_highlights: Vec::new(),
@@ -4792,18 +4785,25 @@ impl App {
                     self.receive_vtcomplete_model(result);
                     has_visual_changes = true;
                 }
-                crate::background::BackgroundResult::LspSemanticTokens { target, tokens } => {
-                    let is_latest = self
+                crate::background::BackgroundResult::LspSemanticTokens { request_id, tokens } => {
+                    // A -> B -> A can start a second request for the same view
+                    // and version. Only its own worker may finish that request.
+                    if self
                         .pending_lsp_semantic_decode
                         .as_ref()
-                        .is_some_and(|(pending, _)| pending == &target);
-                    if is_latest {
+                        .is_some_and(|(id, _)| *id == request_id)
+                    {
                         self.pending_lsp_semantic_decode = None;
-                    }
-                    if is_latest && self.editor_content_target().as_ref() == Some(&target) {
-                        if self.lsp_semantic_tokens != tokens {
+                        if self.show_semantic_tokens
+                            && self.lsp_semantic_target.as_ref().is_some_and(|t| {
+                                t.request_id == request_id
+                                    && self.editor().is_some_and(|e| t.matches(e))
+                            })
+                        {
                             self.lsp_semantic_tokens = tokens;
                             has_visual_changes = true;
+                        } else {
+                            self.lsp_semantic_target = None;
                         }
                     }
                 }
@@ -5746,7 +5746,7 @@ impl App {
 
     pub(crate) fn queue_lsp_semantic_decode(
         &mut self,
-        target: crate::background::EditorAnalysisTarget,
+        request_id: i64,
         data: Vec<lsp_types::SemanticToken>,
     ) {
         if let Some((_, token)) = self.pending_lsp_semantic_decode.take() {
@@ -5755,7 +5755,6 @@ impl App {
         let Some(rope) = self.editor().map(|editor| editor.rope.clone()) else {
             return;
         };
-        let request_target = target.clone();
         let sender = self.background.sender.clone();
         let token = self.background.submit_cancellable(move |cancel| {
             let Some(mut tokens) =
@@ -5779,19 +5778,20 @@ impl App {
             }
             if !cancel.is_cancelled() {
                 let _ = sender.send(crate::background::BackgroundResult::LspSemanticTokens {
-                    target: request_target,
+                    request_id,
                     tokens,
                 });
             }
         });
-        self.pending_lsp_semantic_decode = Some((target, token));
+        self.pending_lsp_semantic_decode = Some((request_id, token));
     }
 
-    pub(crate) fn cancel_lsp_semantic_decode(&mut self) {
+    pub(crate) fn invalidate_semantic_tokens(&mut self) {
         if let Some((_, token)) = self.pending_lsp_semantic_decode.take() {
             token.cancel();
         }
-        self.lsp_semantic_tokens_request_target = None;
+        self.lsp_semantic_target = None;
+        self.lsp_manager.cancel_semantic_tokens();
     }
 
     pub(crate) fn word_occurrence_target(&self) -> Option<crate::background::WordOccurrenceTarget> {
@@ -6080,7 +6080,7 @@ impl App {
         self.pending_lsp_syncs.clear();
         self.pending_lsp_did_save.clear();
         self.pending_lsp_on_type_format = None;
-        self.cancel_lsp_semantic_decode();
+        self.invalidate_semantic_tokens();
     }
 
     pub(crate) fn clear_workspace_lsp_syncs(&mut self) {

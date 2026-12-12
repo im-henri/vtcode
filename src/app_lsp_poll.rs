@@ -101,6 +101,58 @@ fn request_passive_document_feedback(app: &mut App, historical: bool) {
     }
 }
 
+fn poll_semantic_tokens(app: &mut App, historical: bool, needs_redraw: &mut bool) {
+    // Drop both pending and published positions before the new editor can
+    // claim a buffered reply. The version counter is local to each editor.
+    if let Some(target) = &app.lsp_semantic_target
+        && (historical
+            || !app.show_semantic_tokens
+            || !app.editor().is_some_and(|e| target.matches(e)))
+    {
+        *needs_redraw |= !app.lsp_semantic_tokens.is_empty();
+        app.invalidate_semantic_tokens();
+        app.lsp_semantic_tokens.clear();
+    }
+    if std::mem::take(&mut app.lsp_manager.semantic_tokens_dirty) {
+        let response = app.lsp_manager.semantic_tokens_response.take();
+        if let (Some(response), Some(id), Some(target)) = (
+            response,
+            app.lsp_manager.active_semantic_tokens_id.take(),
+            &app.lsp_semantic_target,
+        ) && target.request_id == id
+            && !response.data.is_empty()
+        {
+            app.queue_lsp_semantic_decode(id, response.data);
+        }
+    }
+    // A completed, empty or failed request also counts as handled. Polling
+    // while stationary must not keep re-requesting the same document.
+    if historical
+        || !app.show_semantic_tokens
+        || app.lsp_semantic_target.is_some()
+        || app.lsp_manager.clients.is_empty()
+        || app.last_edit_time.elapsed() < LSP_EDIT_QUIET_PERIOD
+    {
+        return;
+    }
+    let Some(editor) = app
+        .tabs
+        .get(app.active_tab)
+        .map(|t| &t.editor)
+        .filter(|e| !e.large_file_mode && !e.bg_loading && e.blame.revision.is_none())
+    else {
+        return;
+    };
+    if let Some(path) = editor.file_path.as_deref()
+        && app.lsp_manager.last_notified_version.get(path) == Some(&editor.content_version)
+        && app.lsp_manager.request_semantic_tokens_full(path)
+        && let Some(id) = app.lsp_manager.active_semantic_tokens_id
+    {
+        app.lsp_semantic_tokens.clear();
+        app.lsp_semantic_target = crate::lsp::SemanticTokenTarget::new(editor, id);
+    }
+}
+
 fn inlay_response_is_current(
     app: &App,
     target: &crate::lsp::DocumentFeedbackRequest,
@@ -260,7 +312,6 @@ pub(crate) fn poll_lsp_until(app: &mut App, needs_redraw: &mut bool, deadline: s
             "textDocument/signatureHelp" => app.lsp_signature_active = false,
             "textDocument/codeAction" => app.lsp_code_action_active = false,
             "textDocument/onTypeFormatting" => app.lsp_on_type_format_target = None,
-            "textDocument/semanticTokens/full" => app.lsp_semantic_tokens_request_target = None,
             "workspace/executeCommand" => {
                 app.notify_error("The language server could not execute the code action")
             }
@@ -403,52 +454,7 @@ pub(crate) fn poll_lsp_until(app: &mut App, needs_redraw: &mut bool, deadline: s
             }
         }
     }
-    // Request semantic tokens when content changes
-    if app.show_semantic_tokens && !app.lsp_manager.clients.is_empty() {
-        let is_large = historical
-            || app
-                .editor()
-                .is_some_and(|e| e.large_file_mode || e.bg_loading);
-        if !is_large {
-            if let Some(ed) = app.editor() {
-                let cv = ed.content_version;
-                if let Some(fp) = ed.file_path.as_ref() {
-                    let document_is_synced = app
-                        .lsp_manager
-                        .last_notified_version
-                        .get(fp)
-                        .is_some_and(|version| *version == cv);
-                    if cv != app.lsp_semantic_tokens_last_version
-                        && document_is_synced
-                        && app.last_edit_time.elapsed() >= LSP_EDIT_QUIET_PERIOD
-                        && app.lsp_manager.clients.iter().any(|client| {
-                            client.initialized
-                                && client.handles_file(fp)
-                                && client.supports_request("textDocument/semanticTokens/full")
-                        })
-                    {
-                        let fp = fp.clone();
-                        let request_target = app.editor_content_target();
-                        if app.lsp_manager.request_semantic_tokens_full(&fp) {
-                            app.lsp_semantic_tokens_last_version = cv;
-                            app.lsp_semantic_tokens_request_target = request_target;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // Process semantic token responses
-    if app.lsp_manager.semantic_tokens_dirty {
-        app.lsp_manager.semantic_tokens_dirty = false;
-        let response = app.lsp_manager.semantic_tokens_response.take();
-        let target = app.lsp_semantic_tokens_request_target.take();
-        if let (Some(response), Some(target)) = (response, target) {
-            if app.editor_content_target().as_ref() == Some(&target) {
-                app.queue_lsp_semantic_decode(target, response.data);
-            }
-        }
-    }
+    poll_semantic_tokens(app, historical, needs_redraw);
     // Request document highlights when cursor position changes
     if !app.lsp_manager.clients.is_empty() {
         let is_large = historical

@@ -1122,3 +1122,166 @@ fn on_type_formatting_cannot_edit_another_tab_with_the_same_version() {
     poll(&mut app);
     assert_eq!(app.editor().unwrap().rope.to_string(), "other text");
 }
+
+const SEMANTIC: &str = "textDocument/semanticTokens/full";
+
+fn semantic_fixture() -> (App, TestLspServer, tempfile::TempDir) {
+    let (mut app, server, directory, _) = fixture();
+    app.show_semantic_tokens = true;
+    app.show_minimap = false;
+    app.sticky_scroll = false;
+    app.lsp_manager.semantic_token_legend = Some(lsp_types::SemanticTokensLegend {
+        token_types: vec![lsp_types::SemanticTokenType::VARIABLE],
+        token_modifiers: vec![],
+    });
+    app.semantic_theme_colors = Some(crate::semantic_theme::SemanticTheme::from_iter([(
+        "variable".into(),
+        (15, 140, 230),
+    )]));
+    // Same language, server, version and byte length. An identifier in the
+    // first file occupies the columns of a comment in the second file.
+    let path = directory.path().join("second.rs");
+    let text = "// -----------\n".repeat(300);
+    let mut second = Editor::test_with_text(&text);
+    second.file_path = Some(path.clone());
+    second.content_version = 1;
+    assert_eq!(
+        second.rope.len_bytes(),
+        app.editor().unwrap().rope.len_bytes()
+    );
+    app.tabs.push(Tab::new_file(second));
+    app.lsp_manager.sync_document_owned(&path, 1, text);
+    server.take_messages();
+    (app, server, directory)
+}
+
+fn semantic_cell(app: &mut App, wrap: bool) -> ratatui::style::Color {
+    app.editor_mut().unwrap().word_wrap = wrap;
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(88, 16)).unwrap();
+    term.draw(|f| crate::ui_editor::draw_editor(f, app, f.area()))
+        .unwrap();
+    let code = app.code_area.unwrap();
+    term.backend().buffer()[(code.x + 5, code.y + 1)].fg
+}
+
+#[test]
+fn semantic_colors_are_shared_only_by_splits_of_the_same_snapshot() {
+    let mut source = Editor::test_with_text("let value = 1;");
+    source.file_path = Some("test.rs".into());
+    let mut split = Editor::new();
+    split.file_path = source.file_path.clone();
+    split.content_version = source.content_version;
+    split.rope = source.rope.clone();
+    let target = crate::lsp::SemanticTokenTarget::new(&source, 1).unwrap();
+    assert!(target.matches(&split));
+    split.rope.remove(0..1);
+    split.rope.insert(0, "x");
+    assert!(!target.matches(&split));
+}
+
+#[test]
+fn semantic_colors_follow_the_document_before_and_after_a_same_version_tab_switch() {
+    let (mut app, server, _dir) = semantic_fixture();
+    poll(&mut app);
+    let first = request_id(&server.take_messages(), SEMANTIC);
+    server.respond(json!({"id":first,"result":{"data":[1,4,5,0,0]}}));
+    poll(&mut app);
+    app.wait_for_background(Duration::from_secs(5), |a| {
+        !a.lsp_semantic_tokens.is_empty()
+    });
+    let accent = ratatui::style::Color::Rgb(15, 140, 230);
+    for wrap in [false, true] {
+        app.active_tab = 0;
+        assert_eq!(semantic_cell(&mut app, wrap), accent);
+        app.active_tab = 1;
+        assert_ne!(
+            semantic_cell(&mut app, wrap),
+            accent,
+            "first frame, wrap={wrap}"
+        );
+    }
+    poll(&mut app);
+    assert!(app.lsp_semantic_tokens.is_empty());
+    let requests = server.take_messages();
+    let second = request_id(&requests, SEMANTIC);
+    assert_ne!(first, second);
+    server.respond(json!({"id":second,"result":null}));
+    poll(&mut app);
+    assert!(app.lsp_manager.active_semantic_tokens_id.is_none());
+    for _ in 0..5 {
+        poll(&mut app);
+    }
+    assert!(
+        !server
+            .take_messages()
+            .iter()
+            .any(|r| r["method"] == SEMANTIC)
+    );
+    app.active_tab = 0;
+    poll(&mut app);
+    assert_ne!(request_id(&server.take_messages(), SEMANTIC), first);
+}
+
+#[test]
+fn semantic_tokens_ignore_buffered_replies_and_cancel_superseded_decodes() {
+    let (mut app, server, _dir) = semantic_fixture();
+    poll(&mut app);
+    let first = request_id(&server.take_messages(), SEMANTIC);
+    server.respond(json!({"id":first,"result":{"data":[1,4,5,0,0]}}));
+    app.lsp_manager.poll();
+    assert!(app.lsp_manager.semantic_tokens_dirty);
+    app.active_tab = 1;
+    poll(&mut app);
+    let second = request_id(&server.take_messages(), SEMANTIC);
+    assert!(!app.lsp_manager.semantic_tokens_dirty);
+    server.respond(json!({"id":second,"result":{"data":[2,1,1,0,0]}}));
+    poll(&mut app);
+    // Switch back before applying the background result.
+    app.active_tab = 0;
+    poll(&mut app);
+    let third = request_id(&server.take_messages(), SEMANTIC);
+    server.queue_event(LspEvent::SemanticTokensResponse {
+        request_id: first,
+        tokens: serde_json::from_value(json!({"data":[9,1,2,0,0]})).unwrap(),
+    });
+    poll(&mut app);
+    assert_eq!(app.lsp_manager.active_semantic_tokens_id, Some(third));
+    server.respond(json!({"id":third,"result":{"data":[3,4,5,0,0]}}));
+    poll(&mut app);
+    app.wait_for_background(Duration::from_secs(5), |a| {
+        !a.lsp_semantic_tokens.is_empty()
+    });
+    assert_eq!(app.lsp_semantic_tokens[0].line, 3);
+}
+
+#[test]
+fn semantic_tokens_retire_on_edits_and_reopening_the_same_path() {
+    let (mut app, server, _dir) = semantic_fixture();
+    poll(&mut app);
+    let first = request_id(&server.take_messages(), SEMANTIC);
+    let mut replacement = Editor::test_with_text(&"let value = 1;\n".repeat(300));
+    replacement.file_path = app.editor().unwrap().file_path.clone();
+    replacement.content_version = 1;
+    app.tabs[0] = Tab::new_file(replacement);
+    poll(&mut app);
+    let messages = server.take_messages();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["method"] == "$/cancelRequest" && m["params"]["id"] == first)
+    );
+    let second = request_id(&messages, SEMANTIC);
+    server.respond(json!({"id":second,"result":{"data":[1,4,5,0,0]}}));
+    poll(&mut app);
+    app.wait_for_background(Duration::from_secs(5), |a| {
+        !a.lsp_semantic_tokens.is_empty()
+    });
+    app.editor_mut().unwrap().content_version = 2;
+    assert_ne!(
+        semantic_cell(&mut app, false),
+        ratatui::style::Color::Rgb(15, 140, 230)
+    );
+    poll(&mut app);
+    assert!(app.lsp_semantic_target.is_none());
+    assert!(app.lsp_semantic_tokens.is_empty());
+}

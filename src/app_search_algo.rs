@@ -767,8 +767,7 @@ impl App {
 
         self.pin_preview_tab();
         self.last_edit_time = std::time::Instant::now();
-        self.cancel_lsp_semantic_decode();
-        self.lsp_semantic_tokens_last_version = u64::MAX;
+        self.invalidate_semantic_tokens();
         self.lsp_inlay_hint_last_version = u64::MAX;
         self.lsp_on_type_format_target = None;
         if let Some(path) = after.file_path {

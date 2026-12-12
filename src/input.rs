@@ -1698,6 +1698,7 @@ mod tests {
         app.tabs.push(Tab::new_file(editor));
         app.active_tab = 0;
         app.lsp_manager.diagnostics.insert(path.clone(), Vec::new());
+        app.lsp_semantic_target = crate::lsp::SemanticTokenTarget::new(app.editor().unwrap(), 1);
         app.lsp_semantic_tokens
             .push(crate::lsp::DecodedSemanticToken {
                 line: 0,
@@ -1720,7 +1721,7 @@ mod tests {
             app.lsp_inlay_hints,
             vec![crate::app::InlayHintDisplay::new(0, 3, ": i32", None)]
         );
-        assert_eq!(app.lsp_semantic_tokens_last_version, u64::MAX);
+        assert!(app.lsp_semantic_target.is_none());
     }
 
     #[test]

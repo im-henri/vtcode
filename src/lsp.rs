@@ -84,6 +84,35 @@ pub(crate) struct DecodedSemanticToken {
     pub _token_modifiers: u32,
 }
 
+/// Only views sharing this exact source snapshot can use these positions.
+/// Cloning a Rope and checking its identity are constant-time operations.
+pub(crate) struct SemanticTokenTarget {
+    pub(crate) request_id: i64,
+    path: PathBuf,
+    version: u64,
+    source: Rope,
+}
+
+impl SemanticTokenTarget {
+    pub(crate) fn new(editor: &crate::editor::Editor, request_id: i64) -> Option<Self> {
+        Some(Self {
+            request_id,
+            path: editor.file_path.clone()?,
+            version: editor.content_version,
+            source: editor.rope.clone(),
+        })
+    }
+
+    pub(crate) fn matches(&self, editor: &crate::editor::Editor) -> bool {
+        self.version == editor.content_version
+            && self.source.is_instance(&editor.rope)
+            && editor.file_path.as_ref() == Some(&self.path)
+            && !editor.bg_loading
+            && !editor.large_file_mode
+            && editor.blame.revision.is_none()
+    }
+}
+
 /// Decode LSP semantic tokens from relative encoding to absolute positions
 #[cfg(test)]
 pub(crate) fn decode_semantic_tokens(data: &[SemanticToken]) -> Vec<DecodedSemanticToken> {
@@ -1613,10 +1642,7 @@ impl LspManager {
             .edited(path, std::time::Instant::now());
 
         self.cancel_document_feedback_for(path);
-        let id = self.active_semantic_tokens_id.take();
-        self.cancel_request_id(id);
-        self.semantic_tokens_response = None;
-        self.semantic_tokens_dirty = false;
+        self.cancel_semantic_tokens();
         let id = self.active_on_type_format_id.take();
         self.cancel_request_id(id);
         self.on_type_format_dirty = false;
@@ -2050,17 +2076,26 @@ impl LspManager {
         false
     }
 
-    /// Request semantic tokens for the full document
+    pub(crate) fn cancel_semantic_tokens(&mut self) {
+        let id = self.active_semantic_tokens_id.take();
+        self.cancel_request_id(id);
+        self.semantic_tokens_response = None;
+        self.semantic_tokens_dirty = false;
+    }
+
+    /// Retire the previous response as well as its request. A reply might
+    /// already have been drained from the server while the workspace was hidden.
     pub(crate) fn request_semantic_tokens_full(&mut self, path: &Path) -> bool {
-        if let Some(idx) = self
-            .clients
-            .iter_mut()
-            .position(|c| c.handles_file(path) && c.is_file_open(path))
-        {
-            if let Ok(id) = self.clients[idx].request_semantic_tokens_full(path) {
-                self.active_semantic_tokens_id = Some(id);
-                return true;
-            }
+        let Some(idx) = self.document_feedback_client(path) else {
+            return false;
+        };
+        if !self.clients[idx].supports_request("textDocument/semanticTokens/full") {
+            return false;
+        }
+        self.cancel_semantic_tokens();
+        if let Ok(id) = self.clients[idx].request_semantic_tokens_full(path) {
+            self.active_semantic_tokens_id = Some(id);
+            return true;
         }
         false
     }

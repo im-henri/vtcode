@@ -153,7 +153,7 @@ impl App {
                 if !self.show_semantic_tokens {
                     self.lsp_semantic_tokens.clear();
                 }
-                self.lsp_semantic_tokens_last_version = u64::MAX;
+                self.invalidate_semantic_tokens();
             }
             "toggle_sticky_scroll" => {
                 self.sticky_scroll = !self.sticky_scroll;

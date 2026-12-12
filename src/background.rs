@@ -990,7 +990,7 @@ pub enum BackgroundResult {
     VtCompleteModel(crate::app_vtcomplete_model::ModelResult),
     /// Full semantic-token response decoded away from the event loop.
     LspSemanticTokens {
-        target: EditorAnalysisTarget,
+        request_id: i64,
         tokens: Vec<crate::lsp::DecodedSemanticToken>,
     },
     /// Visual-row prefix tree prepared from a Rope snapshot. Installation is

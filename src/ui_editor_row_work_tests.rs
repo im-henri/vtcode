@@ -29,6 +29,7 @@ fn fixture(pattern: &str, repetitions: usize) -> App {
     app.sticky_scroll = false;
     app.show_minimap = false;
     app.show_semantic_tokens = true;
+    app.lsp_semantic_target = crate::lsp::SemanticTokenTarget::new(app.editor().unwrap(), 0);
     app.lsp_manager.semantic_token_legend = Some(lsp_types::SemanticTokensLegend {
         token_types: vec![
             lsp_types::SemanticTokenType::VARIABLE,

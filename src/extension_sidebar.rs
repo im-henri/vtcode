@@ -1989,6 +1989,133 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "requires VTCODE_RTL_DIR and scratch/basecore_RV"]
+    fn rtl_semantic_wasm_same_version_navigation() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scratch/basecore_RV");
+        let dir = PathBuf::from(std::env::var_os("VTCODE_RTL_DIR").unwrap());
+        let (found, notices) = crate::extension_manifest::discover_extensions(&[dir]);
+        let mut app = App::test_new();
+        app.explorer.root = root.clone();
+        let notices = app.extension_manager.sync_discovered(found, notices);
+        app.refresh_palette_commands();
+        app.refresh_language_servers(false);
+        assert!(app.has_custom_views(), "{notices:?}");
+        app.tabs.clear();
+        app.last_edit_time = Instant::now() - Duration::from_secs(2);
+        app.show_semantic_tokens = true;
+        app.show_minimap = false;
+        app.sticky_scroll = false;
+        app.show_inlay_hints = false;
+        app.active_pane = ActivePane::Editor;
+        app.semantic_theme_colors = Some(crate::semantic_theme::SemanticTheme::from_iter([
+            ("parameter".into(), (245, 134, 31)),
+            ("variable".into(), (82, 195, 244)),
+        ]));
+        for file in ["control/Decoder.sv", "TOP_basecore_RV.sv"] {
+            let path = root.join(file);
+            let mut ed = Editor::test_with_text(&std::fs::read_to_string(&path).unwrap());
+            ed.file_path = Some(path.clone());
+            ed.content_version = 1;
+            ed.set_cursor(431, 10);
+            ed.scroll_offset = 411;
+            ed.word_wrap = false;
+            app.lsp_manager.sync_document(&path, 1, ed.rope.clone());
+            app.tabs.push(Tab::new_file(ed));
+        }
+        let await_tokens = |app: &mut App, tab| {
+            app.active_tab = tab;
+            let start = Instant::now();
+            loop {
+                crate::app_lsp_poll::poll_lsp(app, &mut false);
+                app.poll_background_results();
+                if !app.lsp_semantic_tokens.is_empty()
+                    && app
+                        .lsp_semantic_target
+                        .as_ref()
+                        .is_some_and(|t| t.matches(app.editor().unwrap()))
+                {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "semantic tokens: {tab}"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        await_tokens(&mut app, 0);
+        for line in [417, 424, 431] {
+            assert!(
+                app.lsp_semantic_tokens
+                    .iter()
+                    .any(|t| t.line == line && t.start_char == 54)
+            );
+        }
+        app.active_tab = 1;
+        let ed = app.editor().unwrap();
+        let rope = ed.rope.clone();
+        let path = ed.file_path.clone().unwrap();
+        let job = app
+            .highlighter
+            .prepare_job(
+                &rope,
+                &path,
+                1,
+                None,
+                400..450,
+                None,
+                app.syntax_theme.as_str(),
+            )
+            .unwrap();
+        let (syntaxes, themes) = app.highlighter.shared_sets();
+        app.highlighter
+            .apply_batch(job.run(&rope, &syntaxes, &themes, || false));
+        let paint = |app: &mut App, id: &str| {
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 25)).unwrap();
+            term.draw(|f| crate::ui_editor::draw_editor(f, app, f.area()))
+                .unwrap();
+            let area = app.code_area.unwrap();
+            let buf = term.backend().buffer();
+            let row = area.y + (424 - app.editor().unwrap().scroll_offset) as u16;
+            assert_eq!(buf[(area.x + 54, row)].symbol(), "-");
+            let comment = buf[(area.x + 7, row)].fg;
+            assert!(
+                (8..80).all(|x| buf[(area.x + x, row)].fg == comment),
+                "stale colors on line 425: {id}"
+            );
+            for line in [418, 432] {
+                let text = rope.line(line - 1).to_string();
+                let start = text.find("] ").unwrap() as u16 + 2;
+                let end = text.find(';').unwrap() as u16;
+                let y = area.y + (line - 1 - app.editor().unwrap().scroll_offset) as u16;
+                let signal = buf[(area.x + start, y)].fg;
+                assert_ne!(signal, comment);
+                assert!(
+                    (start..end).all(|x| buf[(area.x + x, y)].fg == signal),
+                    "partial identifier coloring on line {line}: {id}"
+                );
+                if id == "top" {
+                    assert_eq!(signal, ratatui::style::Color::Rgb(82, 195, 244));
+                }
+            }
+            if std::env::var_os("VTCODE_DUMP_VIEWS").is_some() {
+                dump(id, "dark-plus", buf);
+            }
+        };
+        paint(&mut app, "first-frame");
+        await_tokens(&mut app, 1);
+        assert!(!app.lsp_semantic_tokens.iter().any(|t| t.line == 424));
+        paint(&mut app, "top");
+        await_tokens(&mut app, 0);
+        assert!(
+            app.lsp_semantic_tokens
+                .iter()
+                .any(|t| t.line == 424 && t.start_char == 54)
+        );
+    }
+
     // Runs the separately built extension via real activation, Wasmtime and LSP.
     #[test]
     #[ignore = "set VTCODE_RTL_DIR to the built extension and put CPS designs in scratch"]
@@ -2125,6 +2252,8 @@ mod tests {
                             .unwrap();
                         let signal_col = binding.rfind("cps_actions").unwrap();
                         app.lsp_semantic_tokens = crate::lsp::decode_semantic_tokens(&tokens.data);
+                        app.lsp_semantic_target =
+                            crate::lsp::SemanticTokenTarget::new(app.editor().unwrap(), 0);
                         app.show_minimap = false;
                         app.sticky_scroll = false;
                         app.show_inlay_hints = true;
