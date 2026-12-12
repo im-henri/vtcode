@@ -231,6 +231,50 @@ fn dock_tabs_can_exceed_the_resting_cap_on_hover_and_stay_centered() {
 }
 
 #[test]
+fn dock_tabs_keep_readable_titles_still_during_hover_and_release() {
+    // Five and seven cells of growth put the two edges on different rounding steps.
+    for (name, width) in [("settings.rs", 151), ("editor_workspace.rs", 152)] {
+        let mut app = app_with_tabs(width);
+        app.tabs.truncate(3);
+        for (tab, title) in app.tabs.iter_mut().zip(["lib.rs", name, "run.rs"]) {
+            tab.editor.file_path = Some(app.explorer.root.join(title));
+        }
+        app.set_dock_style_tabs(true);
+        let area = app.tab_bar_area.unwrap();
+        for alignment in [Center, Left] {
+            app.set_dock_tab_alignment(alignment);
+            let now = Instant::now();
+            let resting = TabBarHits::new(&app, area).tabs[1].1;
+            let label = Rect {
+                width: resting.width - super::tab_trailing_padding(&app.tabs[1]).len() as u16,
+                ..resting
+            };
+            let text = text_at(&paint(&app, 0, area, now), label);
+            assert!(text.contains(name));
+            let column = resting.x + 1;
+            for (offset, row) in [(0, area.y), (200, area.bottom())] {
+                mouse(&mut app, MouseEventKind::Moved, column, row);
+                for elapsed in (0..=200).step_by(8) {
+                    let frame = paint(&app, 0, area, now + Duration::from_millis(offset + elapsed));
+                    assert_eq!(
+                        text_at(&frame, label),
+                        text,
+                        "{alignment:?} {name} at {} ms",
+                        offset + elapsed
+                    );
+                }
+                let rect = TabBarHits::new(&app, area).tabs[1].1;
+                if row == area.y {
+                    assert!(rect.width > resting.width);
+                } else {
+                    assert_eq!(rect, resting);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn dock_tabs_magnify_readable_titles_and_keep_neighbors_compact() {
     use ratatui::style::Color;
 
@@ -267,8 +311,8 @@ fn dock_tabs_magnify_readable_titles_and_keep_neighbors_compact() {
     assert!(growing.width > tab.width);
     assert_eq!(hits.tabs[0].1.width, resting.tabs[0].1.width);
     assert_eq!(hits.tabs[2].1.width, resting_neighbor.width);
-    assert!((0.0..1.0).contains(&hits.tab_emphasis[1].depth));
-    assert!((0.0..0.18).contains(&hits.tab_emphasis[2].nearby));
+    assert!((0.0..1.0).contains(&hits.dock_visuals[1].emphasis.depth));
+    assert!((0.0..0.18).contains(&hits.dock_visuals[2].emphasis.nearby));
     assert_ne!(
         first[(growing.x, area.y)].bg,
         resting_frame[(tab.x, area.y)].bg
@@ -327,7 +371,7 @@ fn dock_tabs_magnify_readable_titles_and_keep_neighbors_compact() {
     assert!(hits.tabs[1].1.width < magnified.width);
     assert!(hits.tabs[2].1.width > neighbor.width);
     for &index in &[1, 2] {
-        let depth = hits.tab_emphasis[index].depth;
+        let depth = hits.dock_visuals[index].emphasis.depth;
         assert!(depth > 0.0 && depth < 1.0);
     }
 

@@ -297,9 +297,15 @@ pub(super) fn present(
     let hits = strip.project(view, Some(&pane.painted));
     pane.drops.clear();
     pane.drops
-        .extend(hits.tabs.iter().zip(&hits.tab_emphasis).filter_map(
-            |(&(_, rect, _), emphasis)| (emphasis.depth > 0.08).then_some((rect, emphasis.depth)),
-        ));
+        .extend(
+            hits.tabs
+                .iter()
+                .zip(&hits.dock_visuals)
+                .filter_map(|(&(_, rect, _), visual)| {
+                    let depth = visual.emphasis.depth;
+                    (depth > 0.08).then_some((rect, depth))
+                }),
+        );
     if pane.pointer == Pointer::Outside && !pane.magnified() {
         dock.panes.remove(&group);
     }

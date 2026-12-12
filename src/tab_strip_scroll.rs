@@ -3,7 +3,7 @@ use std::{hash::BuildHasher, time::Instant};
 
 use unicode_width::UnicodeWidthStr;
 
-use super::{App, CloseButton, Rect, TabBarHits, TabLabels, tab_label_width};
+use super::{App, CloseButton, DockTabVisual, Rect, TabBarHits, TabLabels, tab_label_width};
 use crate::app::Tab;
 use crate::settings::DockTabAlignment;
 
@@ -479,7 +479,7 @@ impl Strip {
             after_tabs: empty,
             tab_clips: Vec::new(),
             tab_widths: Vec::new(),
-            tab_emphasis: Vec::new(),
+            dock_visuals: Vec::new(),
             group_clips: Vec::new(),
             new_tab_clip: 0,
         };
@@ -514,7 +514,8 @@ impl Strip {
         let mut extra = layout.map_or(0.0, |layout| layout.shift);
         let mut shift = round_columns(extra);
         for item in &self.items {
-            let start = origin + item.start as i64 + shift;
+            let resting_start = origin + item.start as i64;
+            let start = resting_start + shift;
             let motion = match (item.kind, layout) {
                 (Kind::Tab { id, .. }, Some(layout)) => {
                     let motion = layout.tab(id);
@@ -532,7 +533,10 @@ impl Strip {
             }
             match item.kind {
                 Kind::Tab {
-                    index, closable, ..
+                    index,
+                    closable,
+                    full_width,
+                    ..
                 } => {
                     let close = if closable {
                         CloseButton::trailing(width).rect(rect, inset)
@@ -543,7 +547,13 @@ impl Strip {
                     hits.tab_clips.push(inset);
                     hits.tab_widths.push(width);
                     if let Some(motion) = motion {
-                        hits.tab_emphasis.push(motion.emphasis);
+                        // Keep the label at its resting column while it fits. Halving
+                        // the rounded width makes it wobble as the edges step apart.
+                        let left_growth = (resting_start - start).max(0) as usize;
+                        hits.dock_visuals.push(DockTabVisual {
+                            leading_padding: left_growth.min(width.saturating_sub(full_width)),
+                            emphasis: motion.emphasis,
+                        });
                     }
                 }
                 Kind::Group(id) => {

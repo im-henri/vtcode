@@ -87,9 +87,15 @@ pub(crate) struct TabBarHits {
     pub groups: Vec<(u64, Rect)>,
     tab_clips: Vec<usize>,
     tab_widths: Vec<usize>,
-    tab_emphasis: Vec<TabEmphasis>,
+    dock_visuals: Vec<DockTabVisual>,
     group_clips: Vec<(usize, usize)>,
     new_tab_clip: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct DockTabVisual {
+    leading_padding: usize,
+    emphasis: TabEmphasis,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -133,7 +139,7 @@ impl TabBarHits {
             after_tabs: Rect::default(),
             tab_clips: Vec::new(),
             tab_widths: Vec::new(),
-            tab_emphasis: Vec::new(),
+            dock_visuals: Vec::new(),
             group_clips: Vec::new(),
             new_tab_clip: 0,
         };
@@ -1055,12 +1061,12 @@ pub(crate) fn draw_tab_bar_for_group(
         let compact_name = names.label(app, area, group, i, tab);
         let name_width =
             hits.tab_widths[position].saturating_sub(tab_label_width_with_icon(tab, "", icon));
-        let emphasis = hits.tab_emphasis.get(position).copied().unwrap_or_default();
+        let DockTabVisual {
+            emphasis,
+            leading_padding,
+        } = hits.dock_visuals.get(position).copied().unwrap_or_default();
         let display_name = names.expand(i, name_width, compact_name);
         let display_width = display_name.width();
-        let leading_padding = names
-            .full_width(i)
-            .map_or(0, |full| name_width.saturating_sub(full) / 2);
         let mut tab_bg = if focused {
             if selected || highlighted {
                 app.colors.ui.bg_tab_hover
@@ -1134,7 +1140,6 @@ pub(crate) fn draw_tab_bar_for_group(
                     emphasis.depth * 0.52,
                 ));
         }
-        // Split the space around a magnified label so it opens around its contents.
         let mut spans = Vec::new();
         if leading_padding > 0 {
             spans.push(Span::styled(crate::helpers::spaces(leading_padding), style));
