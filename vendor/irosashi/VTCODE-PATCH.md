@@ -14,6 +14,11 @@ The tokenizer has three language-independent corrections to match
 The application resolves token themes with the VS Code trie in
 `src/textmate_theme.rs`; it does not use Irosashi's theme-rule ranking.
 
+`Session::advance_line` computes the outgoing TextMate stack for offscreen
+lines. It skips token emission, match-only scopes, and nested capture rendering.
+Capture tokenization uses its own temporary stack. The outer scanner still
+processes injections, begin and end rules, backreferences, and while conditions.
+
 Filename detection preserves exact extension mappings before falling back to a
 case-insensitive match. A registration for `.C` must not overwrite `.c`, nor
 `.M` overwrite `.m`. This applies to grammar file types, builder registrations,

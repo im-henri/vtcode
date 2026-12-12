@@ -221,6 +221,30 @@ impl Session {
         is_first_line: bool,
         options: TokenizeOptions,
     ) -> LineResult {
+        self.scan_line(line, state, is_first_line, options, true)
+    }
+
+    /// Advance the grammar across an offscreen line without constructing
+    /// display tokens. Begin/end and while rules still update the full stack.
+    pub fn advance_line(
+        &mut self,
+        line: &str,
+        state: &StateStack,
+        is_first_line: bool,
+        options: TokenizeOptions,
+    ) -> StateStack {
+        self.scan_line(line, state, is_first_line, options, false)
+            .state
+    }
+
+    fn scan_line(
+        &mut self,
+        line: &str,
+        state: &StateStack,
+        is_first_line: bool,
+        options: TokenizeOptions,
+        emit_tokens: bool,
+    ) -> LineResult {
         if let Some(max) = options.max_line_length
             && line.len() > max
         {
@@ -238,6 +262,7 @@ impl Session {
 
         let mut stack = WorkStack::from_snapshot(state);
         let mut out = TokenBuilder::new(0);
+        out.emit_tokens = emit_tokens;
         let Session {
             grammar,
             resolver,

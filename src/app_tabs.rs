@@ -861,7 +861,11 @@ impl App {
         }
         let file_path = editor.highlight_path();
         let scroll = editor.scroll_offset;
-        let viewport_height = editor.viewport_height.max(50);
+        let viewport_height = if editor.viewport_height == 0 || diff_active {
+            editor.viewport_height.max(50)
+        } else {
+            editor.viewport_height
+        };
         let language = editor.syntax_language_token();
         let content_version = editor.content_version;
         let changed_range = editor.syntax_dirty_range();
@@ -1047,56 +1051,37 @@ impl App {
             );
             return;
         };
-        let provisional_job = (self.provisional_highlight_key.as_ref() != Some(&key))
-            .then(|| self.highlighter.prepare_provisional_job(&job))
-            .flatten();
-        let submit_provisional =
-            provisional_job.is_some() && self.provisional_highlight_key.as_ref() != Some(&key);
         self.visible_highlight_key = Some(key.clone());
-        let (syntax_set, theme_set) = self.highlighter.shared_sets();
-        let sender = self.background.sender.clone();
-        if submit_provisional {
-            self.provisional_highlight_key = Some(key);
-            if let Some(token) = self.provisional_highlight_cancel_token.take() {
-                token.cancel();
-            }
-        }
-        if let Some(provisional_job) = provisional_job.filter(|_| submit_provisional) {
-            let provisional_rope = rope.clone();
-            let provisional_syntax_set = std::sync::Arc::clone(&syntax_set);
-            let provisional_theme_set = std::sync::Arc::clone(&theme_set);
-            let provisional_sender = sender.clone();
+        let mut submit = |job: crate::highlight::HighlightJob, rope: ropey::Rope, label| {
+            let (syntax_set, theme_set) = self.highlighter.shared_sets();
+            let sender = self.background.sender.clone();
             let activity = self
                 .background
                 .activity
-                .start("Highlighting preview", activity_path.as_deref());
-            let token = self.background.submit_interactive(move |cancel| {
+                .start(label, activity_path.as_deref());
+            self.background.submit_interactive(move |cancel| {
                 let _activity = activity.cancellable(cancel.clone()).running();
-                let batch = provisional_job.run(
-                    &provisional_rope,
-                    &provisional_syntax_set,
-                    &provisional_theme_set,
+                job.run_for_viewport(
+                    &rope,
+                    &syntax_set,
+                    &theme_set,
+                    visible_end,
                     || cancel.is_cancelled(),
+                    |batch| {
+                        let _ =
+                            sender.send(crate::background::BackgroundResult::HighlightBatch(batch));
+                    },
                 );
-                if !cancel.is_cancelled() {
-                    let _ = provisional_sender
-                        .send(crate::background::BackgroundResult::HighlightBatch(batch));
-                }
-            });
-            self.provisional_highlight_cancel_token = Some(token);
+            })
+        };
+        if self.provisional_highlight_key.is_none()
+            && let Some(preview) = self.highlighter.prepare_provisional_job(&job, &rope)
+        {
+            self.provisional_highlight_key = Some(key);
+            self.provisional_highlight_cancel_token =
+                Some(submit(preview, rope.clone(), "Highlighting preview"));
         }
-        let activity = self
-            .background
-            .activity
-            .start("Highlighting", activity_path.as_deref());
-        let token = self.background.submit_interactive(move |cancel| {
-            let _activity = activity.cancellable(cancel.clone()).running();
-            let batch = job.run(&rope, &syntax_set, &theme_set, || cancel.is_cancelled());
-            if !cancel.is_cancelled() {
-                let _ = sender.send(crate::background::BackgroundResult::HighlightBatch(batch));
-            }
-        });
-        self.visible_highlight_cancel_token = Some(token);
+        self.visible_highlight_cancel_token = Some(submit(job, rope, "Highlighting"));
     }
 
     pub(crate) fn insert_tab_after_active(&mut self, tab: Tab) -> usize {

@@ -22,6 +22,8 @@ const DEFAULT_WORK_BUDGET: Duration = Duration::from_millis(40);
 /// paint the viewport from a fresh TextMate state while the exact state catches
 /// up in the background. The provisional spans are replaced automatically.
 const PROVISIONAL_DISTANCE_LINES: usize = 256;
+// A few dozen wide lines can cost more to scan than hundreds of short ones.
+const PROVISIONAL_DISTANCE_BYTES: usize = 32 * 1024;
 const MAX_CACHED_LINES_PER_DOCUMENT: usize = 5_000;
 const CACHED_LINES_AFTER_EVICTION: usize = 4_000;
 const MAX_CACHED_DOCUMENTS: usize = 16;
@@ -183,6 +185,9 @@ struct DocumentCache {
     /// intermediate version are mixed with older rows after their frontier.
     base_version: u64,
     checkpoints: LineIndex<CachedCheckpoint, 0>,
+    /// Only for extending an overlapping preview while scrolling. This state
+    /// may lack multiline context and must never seed an exact pass.
+    preview_end: Option<(usize, Arc<TextMateState>)>,
     lines: LineIndex<CachedLine>,
     line_bytes: usize,
     last_used: u64,
@@ -214,6 +219,7 @@ impl DocumentCache {
             unchanged_prefix: 0,
             base_version: version,
             checkpoints: LineIndex::default(),
+            preview_end: None,
             lines: LineIndex::default(),
             line_bytes: 0,
             last_used: 0,
@@ -269,6 +275,23 @@ impl DocumentCache {
         line < self.unchanged_prefix
             || version == self.version
             || (version == self.base_version && self.dirty_from.is_some_and(|from| line < from))
+    }
+
+    /// Keep the full viewport protected from eviction, but only generate
+    /// spans from the first through the last missing row. In particular,
+    /// scrolling up usually exposes just a short prefix of the viewport.
+    fn missing_lines(&self, visible: Range<usize>, preview: bool) -> Option<Range<usize>> {
+        let mut missing = visible.filter(|line| {
+            self.lines.get(line).is_none_or(|entry| {
+                if preview {
+                    !self.line_is_current(*line, entry.display_version)
+                } else {
+                    !entry.authoritative || !self.line_is_current(*line, entry.version)
+                }
+            })
+        });
+        let first = missing.next()?;
+        Some(first..missing.next_back().unwrap_or(first) + 1)
     }
 
     fn checkpoint_is_current(&self, line: usize, version: u64) -> bool {
@@ -343,6 +366,7 @@ impl DocumentCache {
         changed_from: usize,
         changed_through: usize,
     ) {
+        self.preview_end = None;
         let line_count = rope.len_lines();
         let changed_from = changed_from.min(line_count);
         let changed_through = changed_through.max(changed_from).min(line_count);
@@ -487,6 +511,8 @@ pub(crate) struct HighlightJob {
     content_version: u64,
     line_count: usize,
     visible: Range<usize>,
+    missing: Range<usize>,
+    screen_end: Option<usize>,
     parse_start: usize,
     start_state: Option<Arc<TextMateState>>,
     start_line_offset: i128,
@@ -542,6 +568,42 @@ impl HighlightApplyOutcome {
 }
 
 impl HighlightJob {
+    /// Publish the complete screen before expensive lookahead rows. Applying
+    /// an exact batch already schedules its continuation. A preview needs to
+    /// finish its own lookahead without interrupting the exact worker.
+    pub(crate) fn run_for_viewport(
+        mut self,
+        rope: &Rope,
+        syntax_set: &SyntaxRegistry,
+        theme_set: &ThemeSet,
+        screen_end: usize,
+        mut cancelled: impl FnMut() -> bool,
+        mut publish: impl FnMut(HighlightBatch),
+    ) {
+        let split = self.missing.start < screen_end && screen_end < self.missing.end;
+        let tail = (split && self.provisional).then(|| self.clone());
+        self.screen_end = split.then_some(screen_end);
+        let batch = self.run(rope, syntax_set, theme_set, &mut cancelled);
+        if cancelled() {
+            return;
+        }
+        let resume = tail
+            .filter(|_| batch.parsed_to == screen_end)
+            .and_then(|mut tail| {
+                tail.parse_start = screen_end;
+                tail.missing.start = screen_end;
+                tail.start_state = Some(Arc::clone(&batch.checkpoints.last()?.2));
+                Some(tail)
+            });
+        publish(batch);
+        if let Some(tail) = resume {
+            let batch = tail.run(rope, syntax_set, theme_set, &mut cancelled);
+            if !cancelled() {
+                publish(batch);
+            }
+        }
+    }
+
     fn hard_end(
         parse_start: usize,
         visible: &Range<usize>,
@@ -613,22 +675,27 @@ impl HighlightJob {
         // This work remains cancellable per line and stays off the UI thread.
         let hard_end = Self::hard_end(
             self.parse_start,
-            &self.visible,
+            &self.missing,
             self.line_count.min(rope.len_lines()),
             self.provisional,
         );
         let mut checkpoints = Vec::new();
-        let mut entries = Vec::with_capacity(self.visible.end.saturating_sub(self.visible.start));
+        let mut entries = Vec::with_capacity(hard_end.saturating_sub(self.missing.start));
         let mut line = self.parse_start.min(hard_end);
         let mut converged_at = None;
         let mut stale_index = 0usize;
         let mut text = String::new();
+        let mut lines = rope.lines_at(line);
 
         while line < hard_end {
+            // Avoid an extra result and worker handoff for cheap viewports.
+            if self.screen_end == Some(line) && started.elapsed() >= Duration::from_millis(8) {
+                break;
+            }
             // Provisional work is already bounded to the viewport. Completing
             // it in one worker pass avoids repeatedly repainting only its first
             // few lines when an expensive grammar exhausts the normal slice.
-            let inside_visible = self.visible.contains(&line);
+            let inside_visible = self.missing.contains(&line);
             let cancel = cancelled();
             if cancel || (!self.provisional && !inside_visible && started.elapsed() >= budget) {
                 // A slice that ran out of time resumes exactly here instead
@@ -678,9 +745,9 @@ impl HighlightJob {
                 checkpoints.push((line, self.start_line_offset, Arc::new(state.clone())));
             }
 
-            let rope_line = rope.line(line);
+            let rope_line = lines.next().expect("bounded by the rope's line count");
             if rope_line.len_chars() > MAX_SYNTAX_LINE_CHARS {
-                if self.visible.contains(&line) {
+                if inside_visible {
                     let mut text = rope_line.slice(..MAX_SYNTAX_LINE_CHARS).to_string();
                     Highlighter::normalize_line_for_highlighting(&mut text);
                     let hash = Highlighter::line_hash(&text);
@@ -701,23 +768,27 @@ impl HighlightJob {
                 // Carrying a partially parsed state into later lines would be
                 // misleading. A fresh state gives fast, deterministic recovery
                 // on the next ordinary line.
-                state = TextMateState::new(syntax, theme);
+                state = state.initial();
                 line += 1;
                 continue;
             }
 
-            text.clear();
-            for chunk in rope_line.chunks() {
-                text.push_str(chunk);
-            }
-            Highlighter::normalize_line_for_highlighting(&mut text);
-            let hash = if inside_visible {
-                Highlighter::line_hash(&text)
+            // TextMate consumes bare lines. Only display spans and hashes need
+            // a normalized LF. Most rows already occupy a contiguous rope slice.
+            let source = if let Some(source) = rope_line.as_str()
+                && (!inside_visible || (source.ends_with('\n') && !source.ends_with("\r\n")))
+            {
+                source
             } else {
-                0
+                text.clear();
+                for chunk in rope_line.chunks() {
+                    text.push_str(chunk);
+                }
+                Highlighter::normalize_line_for_highlighting(&mut text);
+                &text
             };
             let mut comment_ranges = Vec::new();
-            let ranges = state.line(&text, inside_visible, &mut comment_ranges);
+            let ranges = state.line(source, inside_visible, &mut comment_ranges);
             if inside_visible {
                 let spans: HighlightSpans = ranges
                     .into_iter()
@@ -725,7 +796,7 @@ impl HighlightJob {
                     .collect();
                 entries.push(HighlightEntry {
                     line,
-                    hash,
+                    hash: Highlighter::line_hash(source),
                     span_char_lengths: span_char_lengths(&spans),
                     comment_ranges,
                     spans,
@@ -777,8 +848,7 @@ impl HighlightJob {
 
     fn plain_batch(self, rope: &Rope) -> HighlightBatch {
         let entries = self
-            .visible
-            .clone()
+            .missing
             .filter(|line| *line < rope.len_lines())
             .map(|line| {
                 let rope_line = rope.line(line);
@@ -1601,20 +1671,11 @@ impl Highlighter {
             cache.advance_version(content_version, rope, changed_from, changed_through);
         }
 
-        let visible = visible.start.min(line_count)..visible.end.min(line_count);
-        if visible.is_empty() {
-            return None;
-        }
-        let first_missing = visible.clone().find(|line| {
-            cache.lines.get(line).is_none_or(|entry| {
-                !cache.line_is_current(*line, entry.version) || !entry.authoritative
-            })
-        });
-        let needed = first_missing?;
+        let missing = cache.missing_lines(visible.clone(), false)?;
 
         let (parse_start, start_state, start_line_offset) = cache
             .checkpoints
-            .last_before_where(needed, |line, checkpoint| {
+            .last_before_where(missing.start, |line, checkpoint| {
                 cache.checkpoint_is_current(line, checkpoint.version)
             })
             .map_or((0, None, 0), |(line, checkpoint)| {
@@ -1627,7 +1688,7 @@ impl Highlighter {
         // A slice can only converge at checkpoints it can reach. Copying the
         // entire document suffix on every key/scroll competes with input while
         // the parser is still catching up. Include the final boundary check.
-        let hard_end = HighlightJob::hard_end(parse_start, &visible, line_count, false);
+        let hard_end = HighlightJob::hard_end(parse_start, &missing, line_count, false);
         #[cfg(test)]
         let hard_end = if REFERENCE_ALL_CHECKPOINTS.get() {
             usize::MAX
@@ -1652,6 +1713,8 @@ impl Highlighter {
             content_version,
             line_count,
             visible,
+            missing,
+            screen_end: None,
             parse_start,
             start_state,
             start_line_offset,
@@ -1706,31 +1769,31 @@ impl Highlighter {
 
     /// Build a bounded best-effort viewport pass when the exact parser state
     /// is still far away. This is still TextMate highlighting; it simply starts
-    /// with the grammar's initial state. The authoritative job remains queued
-    /// and replaces these lines after resolving multiline context.
+    /// with the grammar's initial state or extends an overlapping preview.
+    /// The authoritative job replaces these lines after resolving multiline context.
     pub(crate) fn prepare_provisional_job(
         &self,
         authoritative: &HighlightJob,
+        rope: &Rope,
     ) -> Option<HighlightJob> {
+        let start = authoritative.visible.start;
+        let from = authoritative.parse_start;
         if authoritative.provisional
-            || authoritative
-                .visible
-                .start
-                .saturating_sub(authoritative.parse_start)
-                <= PROVISIONAL_DISTANCE_LINES
+            || from >= start
+            || (start - from <= PROVISIONAL_DISTANCE_LINES
+                && rope.line_to_byte(start) - rope.line_to_byte(from) <= PROVISIONAL_DISTANCE_BYTES)
         {
             return None;
         }
         let cache = self.documents.get(&authoritative.file_path)?;
-        let needs_visible_spans = authoritative.visible.clone().any(|line| {
-            cache
-                .lines
-                .get(&line)
-                .is_none_or(|entry| !cache.line_is_current(line, entry.display_version))
-        });
-        if !needs_visible_spans {
-            return None;
-        }
+        let missing = cache.missing_lines(authoritative.visible.clone(), true)?;
+        let (parse_start, start_state) = cache
+            .preview_end
+            .as_ref()
+            .filter(|(line, _)| (start..=missing.start).contains(line))
+            .map_or((start, None), |(line, state)| {
+                (*line, Some(Arc::clone(state)))
+            });
 
         Some(HighlightJob {
             registry_generation: authoritative.registry_generation,
@@ -1742,8 +1805,10 @@ impl Highlighter {
             content_version: authoritative.content_version,
             line_count: authoritative.line_count,
             visible: authoritative.visible.clone(),
-            parse_start: authoritative.visible.start,
-            start_state: None,
+            missing,
+            screen_end: None,
+            parse_start,
+            start_state,
             start_line_offset: 0,
             invalidated_through: None,
             stale_checkpoints: Vec::new(),
@@ -1784,6 +1849,13 @@ impl Highlighter {
         }
 
         if batch.provisional {
+            if let Some((line, _, state)) = batch.checkpoints.last()
+                && !cache.checkpoints.get(line).is_some_and(|checkpoint| {
+                    cache.checkpoint_is_current(*line, checkpoint.version)
+                })
+            {
+                cache.preview_end = Some((*line, Arc::clone(state)));
+            }
             let mut visual_changes = false;
             for entry in batch.entries {
                 let current = cache
@@ -1820,6 +1892,13 @@ impl Highlighter {
         }
 
         let mut visual_changes = false;
+        if cache
+            .preview_end
+            .as_ref()
+            .is_some_and(|(line, _)| *line <= batch.parsed_to)
+        {
+            cache.preview_end = None;
+        }
         for (line, line_offset, state) in batch.checkpoints {
             cache.checkpoints.insert(
                 line,
@@ -3334,7 +3413,7 @@ mod tests {
         let exact = highlighter
             .prepare_job(&rope, path, 0, None, 15_000..15_050, None, "dark-plus")
             .unwrap();
-        let provisional = highlighter.prepare_provisional_job(&exact).unwrap();
+        let provisional = highlighter.prepare_provisional_job(&exact, &rope).unwrap();
         assert!(provisional.provisional);
         assert_eq!(provisional.parse_start, 15_000);
 
@@ -3359,7 +3438,11 @@ mod tests {
         assert!(!still_exact.provisional);
         assert_eq!(still_exact.parse_start, 0);
         // Nor should the same viewport enqueue duplicate provisional work.
-        assert!(highlighter.prepare_provisional_job(&still_exact).is_none());
+        assert!(
+            highlighter
+                .prepare_provisional_job(&still_exact, &rope)
+                .is_none()
+        );
     }
 
     #[test]
@@ -3390,7 +3473,7 @@ mod tests {
             )
             .unwrap();
         let provisional = highlighter
-            .prepare_provisional_job(&authoritative)
+            .prepare_provisional_job(&authoritative, &edited)
             .expect("distant viewport should receive a provisional pass");
         let (syntax_set, theme_set) = highlighter.shared_sets();
         let batch = provisional.run(&edited, &syntax_set, &theme_set, || false);
@@ -3419,7 +3502,7 @@ mod tests {
         let exact = highlighter
             .prepare_job(&rope, path, 0, None, 300..320, None, "dark-plus")
             .unwrap();
-        let provisional = highlighter.prepare_provisional_job(&exact).unwrap();
+        let provisional = highlighter.prepare_provisional_job(&exact, &rope).unwrap();
         let (syntax_set, theme_set) = highlighter.shared_sets();
         let late_batch = provisional.run(&rope, &syntax_set, &theme_set, || false);
 
@@ -3445,7 +3528,7 @@ mod tests {
         let exact = highlighter
             .prepare_job(&rope, path, 0, None, 200..220, None, "dark-plus")
             .unwrap();
-        assert!(highlighter.prepare_provisional_job(&exact).is_none());
+        assert!(highlighter.prepare_provisional_job(&exact, &rope).is_none());
     }
 
     #[test]

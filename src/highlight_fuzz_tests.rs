@@ -226,7 +226,7 @@ impl Driver {
             }
             return;
         };
-        if let Some(provisional) = self.highlighter.prepare_provisional_job(&job) {
+        if let Some(provisional) = self.highlighter.prepare_provisional_job(&job, &self.rope) {
             let batch = self.run(provisional, Duration::from_secs(10));
             self.pending.push(batch);
         }

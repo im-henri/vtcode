@@ -20,7 +20,9 @@ pub(crate) fn handle_captures(
     grammar: &Arc<Grammar>,
     depth: usize,
 ) {
-    if rules.is_empty() || captures.is_empty() {
+    // Capture retokenization has a private stack that ends with the capture.
+    // Its scopes cannot affect the state carried into the next line.
+    if !out.emit_tokens || rules.is_empty() || captures.is_empty() {
         return;
     }
     let Some((capture_start, max_end)) = captures[0] else {

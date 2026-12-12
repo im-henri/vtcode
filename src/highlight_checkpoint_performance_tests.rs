@@ -1,6 +1,250 @@
 use super::*;
 
 #[test]
+fn scrolling_extends_preview_context_without_seeding_exact_checkpoints() {
+    let mut highlighter = Highlighter::new();
+    let (syntaxes, themes) = highlighter.shared_sets();
+    let path = Path::new("scroll.rs");
+    let mut rope =
+        Rope::from_str(&("let a = 1;\n".repeat(300) + "/* open\n" + &"let a = 1;\n".repeat(120)));
+    let job = highlighter
+        .prepare_job(&rope, path, 1, None, 300..350, None, "dark-plus")
+        .unwrap();
+    let preview = highlighter.prepare_provisional_job(&job, &rope).unwrap();
+    assert!(highlighter.apply_batch(preview.run(&rope, &syntaxes, &themes, || false)));
+    let job = highlighter
+        .prepare_job(&rope, path, 1, None, 330..380, None, "dark-plus")
+        .unwrap();
+    assert_eq!(job.parse_start, 0);
+    let preview = highlighter.prepare_provisional_job(&job, &rope).unwrap();
+    assert_eq!(preview.parse_start, 350);
+    let batch = preview.run(&rope, &syntaxes, &themes, || false);
+    assert_eq!(batch.entries.len(), 30);
+    assert!(
+        batch
+            .entries
+            .iter()
+            .all(|entry| !entry.comment_ranges.is_empty())
+    );
+    assert!(highlighter.apply_batch(batch));
+    // No preview may jump over missing rows when scrolling back.
+    let back = highlighter
+        .prepare_job(&rope, path, 1, None, 290..390, None, "dark-plus")
+        .unwrap();
+    let preview = highlighter.prepare_provisional_job(&back, &rope).unwrap();
+    assert_eq!(preview.parse_start, 290);
+    let reverse = highlighter
+        .prepare_job(&rope, path, 1, None, 270..340, None, "dark-plus")
+        .unwrap();
+    let preview = highlighter
+        .prepare_provisional_job(&reverse, &rope)
+        .unwrap();
+    assert_eq!(preview.missing, 270..300);
+    assert_eq!(
+        preview
+            .run(&rope, &syntaxes, &themes, || false)
+            .entries
+            .len(),
+        30
+    );
+    rope.insert(0, "// edited\n");
+    let changed = highlighter
+        .prepare_job(&rope, path, 2, Some((0, 1)), 350..400, None, "dark-plus")
+        .unwrap();
+    assert!(highlighter.documents[path].preview_end.is_none());
+    assert_eq!(
+        highlighter
+            .prepare_provisional_job(&changed, &rope)
+            .unwrap()
+            .parse_start,
+        350
+    );
+}
+
+#[test]
+fn scrolling_up_only_highlights_new_rows_and_keeps_the_whole_viewport_cached() {
+    let mut highlighter = Highlighter::new();
+    let (syntaxes, themes) = highlighter.shared_sets();
+    let path = Path::new("up.rs");
+    let rope = Rope::from_str(&"let a = 1;\r\n".repeat(200));
+    let job = highlighter
+        .prepare_job(&rope, path, 1, None, 60..160, None, "dark-plus")
+        .unwrap();
+    assert!(highlighter.apply_batch(job.run(&rope, &syntaxes, &themes, || false)));
+    let reverse = highlighter
+        .prepare_job(&rope, path, 1, None, 30..130, None, "dark-plus")
+        .unwrap();
+    let batch = reverse.run(&rope, &syntaxes, &themes, || false);
+    assert_eq!(batch.parsed_to, 60);
+    assert_eq!(batch.entries.len(), 30);
+    assert_eq!(batch.visible, 30..130);
+    assert!(highlighter.apply_batch(batch));
+    assert!(
+        highlighter
+            .prepare_job(&rope, path, 1, None, 30..160, None, "dark-plus")
+            .is_none()
+    );
+}
+
+#[test]
+fn wide_rows_get_a_preview_and_publish_the_screen_before_lookahead() {
+    let mut highlighter = Highlighter::new();
+    let (syntaxes, themes) = highlighter.shared_sets();
+    let path = Path::new("wide.rs");
+    let rope = Rope::from_str(
+        &(format!("// {}\n", "a".repeat(1000)).repeat(50) + "/*\n" + &"let a = 1;\n".repeat(30)),
+    );
+    let job = highlighter
+        .prepare_job(&rope, path, 1, None, 50..80, None, "dark-plus")
+        .unwrap();
+    let preview = highlighter.prepare_provisional_job(&job, &rope).unwrap();
+    let mut batches = Vec::new();
+    let mut first = true;
+    preview.run_for_viewport(
+        &rope,
+        &syntaxes,
+        &themes,
+        70,
+        || {
+            // Simulate a slow grammar without relying on the speed of this machine.
+            if std::mem::take(&mut first) {
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            false
+        },
+        |batch| batches.push(batch),
+    );
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batches[0].entries.len(), 20);
+    assert_eq!(batches[0].parsed_to, 70);
+    assert_eq!(batches[1].entries.len(), 10);
+    assert_eq!(batches[1].entries[0].line, 70);
+    assert!(!batches[1].entries[0].comment_ranges.is_empty());
+    for batch in batches {
+        assert!(highlighter.apply_batch(batch));
+    }
+    assert!(highlighter.apply_batch(job.run_with_budget(
+        &rope,
+        &syntaxes,
+        &themes,
+        &mut || false,
+        Duration::MAX
+    )));
+    assert!(highlighter.documents[path].preview_end.is_none());
+    assert!(
+        highlighter
+            .prepare_job(&rope, path, 1, None, 50..80, None, "dark-plus")
+            .is_none()
+    );
+}
+
+#[test]
+#[ignore = "manual large document syntax latency benchmark"]
+fn benchmark_large_document_highlighting() {
+    let mut highlighter = Highlighter::new();
+    let (syntaxes, themes) = highlighter.shared_sets();
+    let cpp: String = (0..100_000)
+        .map(|i| format!("    auto result_{i} = items[{i}].value() + 42; // item\n"))
+        .collect();
+    for (name, source) in [
+        ("unique.cpp", cpp),
+        (
+            "repeated.cpp",
+            "    auto result = items[i].value() + 42; // item\n".repeat(100_000),
+        ),
+        ("editor.rs", include_str!("editor.rs").repeat(30)),
+        (
+            "wide.json",
+            format!("[{}0]\n", "1234, ".repeat(600)).repeat(4000),
+        ),
+    ] {
+        let rope = Rope::from_str(&source);
+        let path = Path::new(name);
+        let start = rope.len_lines() - 150;
+        let before = Instant::now();
+        let first = highlighter
+            .prepare_job(&rope, path, 1, None, 0..75, None, "dark-plus")
+            .unwrap();
+        let syntax = first.syntax_name.clone();
+        let mut open = None;
+        first.run_for_viewport(
+            &rope,
+            &syntaxes,
+            &themes,
+            50,
+            || false,
+            |batch| {
+                assert!(highlighter.apply_batch(batch));
+                open.get_or_insert_with(|| before.elapsed());
+            },
+        );
+        let open = open.unwrap();
+        let before = Instant::now();
+        let job = highlighter
+            .prepare_job(&rope, path, 1, None, start..start + 100, None, "dark-plus")
+            .unwrap();
+        let preview = highlighter.prepare_provisional_job(&job, &rope).unwrap();
+        let mut jump = None;
+        preview.run_for_viewport(
+            &rope,
+            &syntaxes,
+            &themes,
+            start + 75,
+            || false,
+            |batch| {
+                assert!(highlighter.apply_batch(batch));
+                jump.get_or_insert_with(|| before.elapsed());
+            },
+        );
+        let jump = jump.unwrap();
+        let before = Instant::now();
+        let scrolled = highlighter
+            .prepare_job(
+                &rope,
+                path,
+                1,
+                None,
+                start + 30..start + 130,
+                None,
+                "dark-plus",
+            )
+            .unwrap();
+        let preview = highlighter
+            .prepare_provisional_job(&scrolled, &rope)
+            .unwrap();
+        assert_eq!(preview.parse_start, start + 100);
+        assert!(highlighter.apply_batch(preview.run(&rope, &syntaxes, &themes, || false)));
+        let scroll = before.elapsed();
+        let before = Instant::now();
+        let mut next = Some(job);
+        let mut slices = 0;
+        while let Some(job) = next {
+            let batch = job.run(&rope, &syntaxes, &themes, || false);
+            assert!(highlighter.apply_batch(batch));
+            slices += 1;
+            next = highlighter.prepare_job(
+                &rope,
+                path,
+                1,
+                None,
+                start..start + 100,
+                None,
+                "dark-plus",
+            );
+            if before.elapsed() > Duration::from_secs(30) {
+                break;
+            }
+        }
+        eprintln!(
+            "{name} ({syntax}, {} lines): open {open:?}, jump preview {jump:?}, scroll {scroll:?}, exact {:?}, {slices} slices, complete={}",
+            rope.len_lines(),
+            before.elapsed(),
+            next.is_none()
+        );
+    }
+}
+
+#[test]
 fn prepared_workers_preserve_grammar_identity_when_names_are_duplicated() {
     let mut highlighter = Highlighter::new();
     let mut builder = highlighter.syntax_set.as_ref().clone().into_builder();
@@ -388,14 +632,19 @@ fn checkpoint_prefetch_makes_far_jumps_resume_nearby_with_exact_colors() {
     assert_eq!(reference.parse_start, 0);
     let reference =
         reference.run_with_budget(&rope, &syntaxes, &themes, &mut || false, Duration::MAX);
-    let spans = |batch: &HighlightBatch| {
-        batch
-            .entries
-            .iter()
-            .map(|entry| (entry.line, entry.spans.clone()))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(spans(&resumed), spans(&reference));
+    // Prefetch already rendered the final row. Verify the resumed worker
+    // leaves it alone and the combined viewport matches a fresh parse.
+    assert_eq!(resumed.parsed_to, end - 1);
+    assert_eq!(resumed.entries.len(), 59);
+    assert_eq!(reference.entries.len(), 60);
+    for (actual, expected) in resumed.entries.iter().zip(&reference.entries) {
+        assert_eq!(actual.line, expected.line);
+        assert_eq!(actual.spans, expected.spans);
+    }
+    let (last, _) = highlighter
+        .highlighted_line_by_index_if_cached(end - 1, Some(path), None, "dark-plus", 1)
+        .unwrap();
+    assert_eq!(*last, reference.entries.last().unwrap().spans);
     // After an edit, the pass repairs stale checkpoints and converges again.
     let mut edited = rope.clone();
     edited.insert(edited.line_to_char(10), "let added = 1;\n");

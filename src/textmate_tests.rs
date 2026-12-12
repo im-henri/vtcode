@@ -3,6 +3,29 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 #[test]
+fn offscreen_scans_preserve_the_full_state_of_every_bundled_grammar() {
+    let registry = SyntaxRegistry::embedded();
+    for syntax in registry.syntaxes() {
+        let mut session = syntax.engine.session(&syntax.id).unwrap();
+        let mut state = session.initial_state();
+        for (i, line) in include_str!("testdata/theme_scope_corpus.txt")
+            .lines()
+            .enumerate()
+        {
+            let next = session.advance_line(line, &state, i == 0, Default::default());
+            let full = session.tokenize_line(line, &state, i == 0, Default::default());
+            assert!(
+                next == full.state,
+                "state mismatch in {} at line {}",
+                syntax.id,
+                i + 1
+            );
+            state = next;
+        }
+    }
+}
+
+#[test]
 fn every_bundled_grammar_matches_vscode_colors_and_styles() {
     let registry =
         crate::syntax_assets::build_syntax_set(&[
@@ -261,6 +284,31 @@ fn feature_parser(grammar: Value) -> crate::textmate_backend::State {
         registry.find_syntax_by_scope("source.feature").unwrap(),
         &theme,
     )
+}
+
+#[test]
+fn repeated_lines_use_their_incoming_context_and_keep_first_line_anchors() {
+    let mut parser = feature_parser(json!({"scopeName":"source.feature","patterns":[
+        {"match":"\\Aword","name":"entity.name.tag.feature"},
+        {"begin":"^open (.+)$","end":"^\\1$","name":"comment.block.feature"},
+        {"match":"word","name":"keyword.control.feature"}
+    ]}));
+    let first = parser.line("word", true, &mut Vec::new());
+    let ordinary = parser.line("word", true, &mut Vec::new());
+    assert_ne!(first, ordinary);
+    assert_eq!(ordinary, parser.line("word", true, &mut Vec::new()));
+    assert_eq!(first, parser.initial().line("word", true, &mut Vec::new()));
+
+    for end in ["end", "other", "end"] {
+        parser.line(&format!("open {end}"), false, &mut Vec::new());
+        parser.line("word", false, &mut Vec::new());
+        let mut comments = Vec::new();
+        let inside = parser.line("word", true, &mut comments);
+        assert_ne!(ordinary, inside);
+        assert_eq!(comments, [(0, 4)]);
+        parser.line(end, false, &mut Vec::new());
+        assert_eq!(ordinary, parser.line("word", true, &mut Vec::new()));
+    }
 }
 
 #[test]

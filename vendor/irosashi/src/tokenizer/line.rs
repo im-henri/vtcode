@@ -43,6 +43,7 @@ impl LineCtx<'_> {
 pub(crate) struct TokenBuilder {
     tokens: Vec<Token>,
     pub last_end: usize,
+    pub emit_tokens: bool,
 }
 
 impl TokenBuilder {
@@ -50,11 +51,12 @@ impl TokenBuilder {
         Self {
             tokens: Vec::new(),
             last_end: start,
+            emit_tokens: true,
         }
     }
 
     pub fn produce(&mut self, end: usize, scopes: ScopeListId) {
-        if end <= self.last_end {
+        if !self.emit_tokens || end <= self.last_end {
             return;
         }
         self.tokens.push(Token {
@@ -198,7 +200,9 @@ pub(crate) fn run_line(
                 let rule_ref = RuleRef::new(compiled.grammar, compiled.rule);
                 match rule_ref.grammar.rule(rule_ref.rule) {
                     Rule::Match { .. } => {
-                        handle_match_rule(cx, scan, &m, &rule_ref, stack, out, depth);
+                        if out.emit_tokens {
+                            handle_match_rule(cx, scan, &m, &rule_ref, stack, out, depth);
+                        }
                         if !has_advanced {
                             stack.safe_pop();
                             out.produce(token_end, stack.scopes());

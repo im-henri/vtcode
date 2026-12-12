@@ -196,7 +196,7 @@ fn typing_preserves_prefix_snapshots_without_visiting_or_restamping_them() {
         .prepare_job(&rope, path, 1, None, 3_450..3_550, None, "dark-plus")
         .unwrap();
     assert_eq!(job.parse_start, 3_328);
-    assert!(highlighter.prepare_provisional_job(&job).is_none());
+    assert!(highlighter.prepare_provisional_job(&job, &rope).is_none());
 }
 
 #[test]
