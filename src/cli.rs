@@ -32,6 +32,9 @@ pub(crate) const HELP: &str = concat!(
     "  --remote HOST               Edit over SSH, using a local editor and buffers.\n",
     "                               HOST is [user@]hostname or an SSH config alias.\n",
     "                               Defaults: ssh -e none -tt HOST 'vtcode --headless'.\n\n",
+    "  --remote-gui[=clipboard]    Show remote X11 windows locally. Add =clipboard\n",
+    "                               to share text with applications on this host.\n\n",
+    "  --end-remote-gui            End the display and its apps from a GUI terminal.\n\n",
     "  --remote-folder PATH        Open this folder on the remote host.\n",
     "                               Omit to use the remote working directory.\n\n",
     "  --remote-install-dir PATH   Remote directory containing the vtcode executable.\n",
@@ -114,12 +117,28 @@ enum Mode {
     RemoteTarget,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum GuiMode {
+    #[default]
+    Off,
+    Windows,
+    Clipboard,
+}
+
+impl GuiMode {
+    pub fn enabled(self) -> bool {
+        self != Self::Off
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RemoteStartup {
     pub folder: String,
     pub install_dir: String,
     pub launch_prefix: String,
     pub shell: String,
+    pub gui: GuiMode,
 }
 
 #[derive(Clone, Copy)]
@@ -153,6 +172,17 @@ pub(crate) fn quote_remote_path(path: &str) -> String {
 }
 
 impl RemoteStartup {
+    pub(crate) fn has_launch_settings(&self) -> bool {
+        [
+            &self.folder,
+            &self.install_dir,
+            &self.launch_prefix,
+            &self.shell,
+        ]
+        .iter()
+        .any(|s| !s.is_empty())
+    }
+
     pub(crate) fn command(&self) -> Result<String, (StartupField, String)> {
         use StartupField::*;
         for (field, value) in [
@@ -271,7 +301,7 @@ impl RemoteOptions {
         // Remote shell syntax belongs to the server's shell. Pass it as one
         // argument, preserving a full override byte for byte.
         let command = match self.command {
-            Some(_) if self.startup != RemoteStartup::default() => return Err(
+            Some(_) if self.startup.has_launch_settings() => return Err(
                 "--remote-command cannot be combined with --remote-folder, --remote-install-dir, --remote-launch-prefix or --remote-shell".into(),
             ),
             Some(command) => command,
@@ -383,6 +413,19 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
             }
             "-h" | "--help" if inline.is_none() => help = true,
             "-V" | "--version" if inline.is_none() => version = true,
+            "--remote-gui" => {
+                if !matches!(mode, Mode::Editor | Mode::Remote) || value.is_some() {
+                    return Err("--remote-gui requires --remote HOST".into());
+                }
+                if remote.startup.gui.enabled() {
+                    return Err("--remote-gui may only be specified once".into());
+                }
+                remote.startup.gui = match inline {
+                    None => GuiMode::Windows,
+                    Some("clipboard") => GuiMode::Clipboard,
+                    _ => return Err("Use --remote-gui or --remote-gui=clipboard".into()),
+                };
+            }
             "--remote-command"
             | "--ssh-command"
             | "--remote-folder"

@@ -36,6 +36,43 @@ fn add(app: &mut App, name: &str, host: &str) {
 }
 
 #[test]
+fn remote_gui_settings_follow_the_target_and_reset_clipboard_on_disable() {
+    use crate::gui::Mode;
+    let (_temp, mut app) = fixture();
+    add(&mut app, "GUI", "example");
+    key(&mut app, KeyCode::F(2));
+    crate::ui_remote_targets::activate(&mut app, Action::Advanced);
+    for _ in 0..4 {
+        key(&mut app, KeyCode::Tab);
+    }
+    assert_eq!(app.remote_targets.form.as_ref().unwrap().focus, Form::GUI);
+    key(&mut app, KeyCode::Char(' '));
+    assert_eq!(
+        app.remote_targets.form.as_ref().unwrap().target().gui,
+        Mode::Windows
+    );
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    app.save_remote_target(false);
+    app.reload_remote_targets();
+    assert_eq!(
+        app.remote_targets.store.as_ref().unwrap().targets[0].gui,
+        Mode::Clipboard
+    );
+    key(&mut app, KeyCode::F(2));
+    let screen = draw(&mut app, 132, 52);
+    assert!(screen.contains("[x] Show remote X11 windows locally"));
+    assert!(screen.contains("[x] Share text clipboard"));
+    crate::ui_remote_targets::activate(&mut app, Action::ToggleGui);
+    assert!(!draw(&mut app, 132, 52).contains("Share text clipboard"));
+    key(&mut app, KeyCode::Char(' '));
+    assert_eq!(
+        app.remote_targets.form.as_ref().unwrap().target().gui,
+        Mode::Windows
+    );
+}
+
+#[test]
 fn keyboard_form_creates_edits_and_reloads_a_target_without_touching_local_buffers() {
     let (_temp, mut app) = fixture();
     let screen = draw(&mut app, 120, 35);

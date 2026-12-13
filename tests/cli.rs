@@ -80,6 +80,8 @@ fn help_lists_arguments_without_starting_the_editor() {
             "--install-theme",
             "--headless",
             "--remote HOST",
+            "--remote-gui[=clipboard]",
+            "--end-remote-gui",
             "--remote-target NAME",
             "--remote-install-dir",
             "--remote-folder",
@@ -105,6 +107,7 @@ fn command_help_never_launches_a_service_or_connection() {
         vec!["--remote-target", "--help"],
         vec!["--remote-target", "must-not-load-configuration", "--help"],
         vec!["--remote", "user@host", "-h"],
+        vec!["--remote", "user@host", "--remote-gui=clipboard", "--help"],
         vec![
             "--remote",
             "user@host",
@@ -131,6 +134,11 @@ fn command_help_never_launches_a_service_or_connection() {
 fn invalid_arguments_exit_with_an_actionable_error_before_ui_startup() {
     for (args, error) in [
         (vec!["--bad-argument"], "unknown option"),
+        (vec!["--remote-gui"], "require --remote HOST"),
+        (
+            vec!["--remote", "test", "--remote-gui=invalid"],
+            "Use --remote-gui",
+        ),
         (vec!["-x"], "unknown option"),
         (vec!["file.rs", "--bad-argument"], "unknown option"),
         (vec!["--help", "--bad-argument"], "unknown option"),

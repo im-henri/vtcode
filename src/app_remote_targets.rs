@@ -34,6 +34,7 @@ pub(crate) struct Form {
     pub original: Option<Target>,
     pub focus: usize,
     pub advanced: bool,
+    pub gui: crate::gui::Mode,
     pub launch_mode: LaunchMode,
     pub error: Option<String>,
     pub scroll: usize,
@@ -49,6 +50,8 @@ impl Form {
     pub(crate) const CANCEL: usize = Self::CONNECT + 1;
     pub(crate) const RELOAD: usize = Self::CANCEL + 1;
     pub(crate) const SAVE_COPY: usize = Self::RELOAD + 1;
+    pub(crate) const GUI: usize = Self::SAVE_COPY + 1;
+    pub(crate) const CLIPBOARD: usize = Self::GUI + 1;
 
     pub(crate) fn title(&self) -> &'static str {
         if self.original.is_some() {
@@ -60,6 +63,7 @@ impl Form {
 
     pub(crate) fn target(&self) -> Target {
         let mut target = Target {
+            gui: self.gui,
             name: self.fields[field::NAME].text.trim().into(),
             host: self.fields[field::HOST].text.trim().into(),
             ssh_command: self.fields[field::SSH_COMMAND].text.clone(),
@@ -96,6 +100,10 @@ impl Form {
                 order.extend([field::LAUNCH_PREFIX, field::SHELL]);
             }
             order.push(field::SSH_COMMAND);
+            order.push(Self::GUI);
+            if self.gui.enabled() {
+                order.push(Self::CLIPBOARD);
+            }
         }
         order.extend(if self.conflict {
             [Self::RELOAD, Self::SAVE_COPY, Self::CANCEL]
@@ -122,6 +130,8 @@ pub(crate) enum Action {
     Menu(usize),
     LaunchMode(LaunchMode),
     Advanced,
+    ToggleGui,
+    ToggleClipboard,
     Save(bool),
     CloseForm,
     Cancel,
@@ -455,9 +465,11 @@ impl App {
             } else {
                 LaunchMode::FullCommand
             },
-            advanced: [&target.launch_prefix, &target.shell, &target.ssh_command]
-                .iter()
-                .any(|value| !value.trim().is_empty()),
+            gui: target.gui,
+            advanced: target.gui.enabled()
+                || [&target.launch_prefix, &target.shell, &target.ssh_command]
+                    .iter()
+                    .any(|value| !value.trim().is_empty()),
             fields: [
                 target.name,
                 target.host,

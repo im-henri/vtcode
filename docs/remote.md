@@ -138,6 +138,62 @@ options above for an ad hoc connection. Saved state for ad hoc connections is
 keyed by the SSH invocation, including the remote command.
 Use `F1` for the command palette if its other shortcut is intercepted.
 
+## Remote X11 windows
+
+On Windows or an X11/XWayland Linux desktop, turn on **Show remote X11 windows
+locally** under **Advanced** in a saved target. For a one-off connection, run
+
+```sh
+vtcode --remote user@host --remote-gui
+```
+
+Open a new VTCode terminal on the remote host and run an X11 application as
+usual. Each window appears on your desktop with **VTCode Remote** in its title.
+The application and its libraries must already be on the host. A matching
+x86-64 Linux VTCode includes Xvfb, its keyboard maps and core fonts. It needs
+no system X server, GPU, extra listening port or internet access. The display
+runs where the headless service runs, including inside a scheduler allocation.
+A separate job on another node cannot use that display.
+
+The private display handles X11 requests there. VTCode can reuse matching
+rows in the local window when you scroll. It sends changes over the existing
+SSH connection and returns keyboard and pointer input. Update both ends
+together when the GUI protocol changes. During congestion, rapidly changing
+images may briefly lose detail.
+Applications that require GLX, direct GPU access or Wayland may fail to start.
+The virtual screen is 3840 × 2160. Linux clients need a working local X
+desktop with XKB support.
+
+**Share text clipboard with remote apps** or `--remote-gui=clipboard` enables
+automatic two-way sharing of text up to 1 MiB. This includes text already on
+your clipboard and text copied in unrelated apps. Only use it with a trusted
+host. Sharing is off by default. Apps on the same display share an X11 trust
+boundary, including keyboard events.
+
+### Disconnect and reconnect
+
+Close the remote connection to detach. To survive a shell hangup, launch
+long-running applications independently of the terminal, for example
+
+```sh
+nohup my-app </dev/null >my-app.log 2>&1 &
+```
+
+Reconnect with the same launch settings and workspace on the same node.
+Only one viewer can attach at a time. The display ends after the last X
+client disconnects. Jobs and login policies can also end processes on logout.
+
+To end the display deliberately, save your work first. The following command
+disconnects **all** its applications and can discard unsaved changes. Run it
+inside a terminal opened on that display.
+
+```sh
+"$VTCODE_GUI_EXE" --end-remote-gui
+```
+
+Reconnect to start a fresh display. With GUI support off, ordinary SSH
+sessions start no display or viewer.
+
 ## Clipboard
 
 Over SSH, copying reaches your local clipboard through OSC 52 when your terminal

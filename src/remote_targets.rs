@@ -24,6 +24,8 @@ pub(crate) struct Target {
     pub remote_command: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ssh_command: String,
+    #[serde(default, skip_serializing_if = "crate::gui::Mode::disabled")]
+    pub gui: crate::gui::Mode,
 }
 
 pub(crate) mod field {
@@ -76,6 +78,7 @@ impl Target {
             ));
         }
         let startup = RemoteStartup {
+            gui: self.gui,
             folder: self.folder.clone(),
             install_dir: self.install_dir.clone(),
             launch_prefix: self.launch_prefix.clone(),
@@ -112,7 +115,13 @@ impl Target {
             {
                 return Err((field::REMOTE_COMMAND, "Clear the full remote command to use the install directory, launch prefix or startup shell.".into()));
             }
-            (self.remote_command.clone(), RemoteStartup::default())
+            (
+                self.remote_command.clone(),
+                RemoteStartup {
+                    gui: self.gui,
+                    ..Default::default()
+                },
+            )
         };
         cli::ssh_invocation(
             self.host.clone().into(),

@@ -66,6 +66,9 @@ ring = "0.17"
 ureq = { version = "3.4", features = ["platform-verifier"] }
 zeroize = "1.9"
 url = "2"
+zstd = "0.13"
+winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen"] }
 
 [features]
 # End-to-end update tests only: use a local server, a test key and a made-up
@@ -100,7 +103,7 @@ signal-hook = { version = "0.3.18", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tar = { version = "0.4", default-features = false }
-x11rb = { version = "0.13", features = ["xinput"] }
+x11rb = { version = "0.13", features = ["xinput", "composite", "damage", "xtest", "xfixes"] }
 
 [profile.dev.package.regex]
 opt-level = 3

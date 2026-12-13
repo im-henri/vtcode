@@ -18,6 +18,58 @@ const OUTPUT_BLOCK: usize = 32 * 1024;
 const MAX_PROCESSES: usize = 16;
 type Output = mpsc::SyncSender<Response>;
 
+// Display packets already have frame acknowledgements. Returning process
+// credit for every key, frame and acknowledgement can cost more than the
+// pixels. Combine credits in both directions without delaying the data.
+// Even the smaller 64 KiB window has room for another full output block
+// while a partial credit is outstanding. Terminals need immediate feedback.
+pub(super) struct CreditBatch {
+    pending: usize,
+    threshold: usize,
+}
+impl CreditBatch {
+    pub(super) fn new(program: &str, args: &[String], terminal: Option<(u16, u16)>) -> Self {
+        let display = terminal.is_none()
+            && program == "/proc/self/exe"
+            && matches!(args, [cmd, _] if cmd == "--gui-serve");
+        Self {
+            pending: 0,
+            threshold: if display { WINDOW / 4 } else { 1 },
+        }
+    }
+
+    fn consume(&mut self, count: usize) -> Option<usize> {
+        self.pending += count;
+        (self.pending >= self.threshold).then(|| std::mem::take(&mut self.pending))
+    }
+}
+
+#[test]
+fn remote_display_credits_leave_room_for_the_next_block() {
+    let args = ["--gui-serve".to_string(), "session".to_string()];
+    let program = "/proc/self/exe";
+    for mut regular in [
+        CreditBatch::new(program, &args, Some((80, 24))),
+        CreditBatch::new("other", &args, None),
+        CreditBatch::new(program, &[], None),
+    ] {
+        assert_eq!(regular.consume(1), Some(1));
+    }
+    let mut display = CreditBatch::new(program, &args, None);
+    let mut remaining = WINDOW;
+    for n in [1, 200, BLOCK, OUTPUT_BLOCK].into_iter().cycle().take(400) {
+        assert!(remaining >= n);
+        remaining -= n;
+        if let Some(returned) = display.consume(n) {
+            assert_eq!(returned, WINDOW - remaining);
+            remaining += returned;
+        } else {
+            assert!(remaining >= OUTPUT_BLOCK);
+        }
+    }
+    assert_eq!(display.consume(1), None);
+}
+
 struct Flow {
     credit: usize,
     window: usize,
@@ -267,6 +319,7 @@ impl Manager {
         };
         let input_child = child.clone();
         let input_output = self.output.clone();
+        let mut credits = CreditBatch::new(program, args, terminal);
         std::thread::Builder::new()
             .name("remote-tool-input".into())
             .spawn(move || {
@@ -280,12 +333,15 @@ impl Manager {
                         input_child.lock().unwrap().kill();
                         break;
                     }
+                    let Some(consumed) = credits.consume(bytes.len()) else {
+                        continue;
+                    };
                     if input_output
                         .send(Response {
                             id: 0,
                             result: Ok(Reply::ProcessInputConsumed {
                                 process: id,
-                                bytes: bytes.len(),
+                                bytes: consumed,
                             }),
                         })
                         .is_err()
@@ -416,6 +472,7 @@ pub(crate) struct RemoteProcess {
     pub reader: Reader,
 }
 pub(crate) struct Reader {
+    pub(super) credits: CreditBatch,
     pub(super) stream: Arc<Stream>,
     pub(super) id: u64,
     pub(super) client: client::Client,
@@ -556,7 +613,9 @@ impl Reader {
             }
             state.bytes -= count;
             drop(state);
-            self.client.credit(self.id, count);
+            if let Some(bytes) = self.credits.consume(count) {
+                self.client.credit(self.id, bytes);
+            }
             Ok(count)
         } else if let Some(error) = state.error.take() {
             Err(io::Error::other(error))

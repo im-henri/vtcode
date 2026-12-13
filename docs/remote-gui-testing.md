@@ -1,0 +1,119 @@
+# Testing remote GUI
+
+See the [Firefox and xterm benchmarks](remote-gui-app-benchmarks.md) for
+native viewer measurements, including standalone TigerVNC and X0tigervnc.
+
+Run `cargo test --locked --bin vtcode remote` on each client platform. On
+Linux x86-64, also run `cargo test --locked --test remote_gui`. This opens
+a private embedded display and checks access control, input, exact pixels,
+backpressure, recovery of image detail, resize, reconnect and shutdown.
+The scroll test reconstructs every frame, including reversals, a stationary
+header and footer, a moving region with an independent edit, and short edge
+tiles. It also checks that the server actually reuses pixels.
+It does not use a desktop session or an installed X server.
+
+## Native window over SSH
+
+Build VTCode on both ends. Use a disposable workspace and an SSH host that
+can run the matching Linux executable and xterm. Run on a test desktop.
+On Linux use a dedicated X display without a reparenting window manager.
+The test moves keyboard focus to a test window and injects Return.
+
+Set `VTCODE_GUI_TEST_EXE` to the absolute path of the local VTCode binary.
+Set `VTCODE_GUI_TEST_ARGS` to a JSON array of normal VTCode arguments, for
+example
+
+```json
+["--remote", "test", "--remote-gui", "--remote-folder", "/tmp/disposable-workspace"]
+```
+
+Run `cargo test --locked --bin vtcode remote_gui_ssh_native_window -- --ignored --nocapture`.
+The test launches xterm from a VTCode terminal, verifies its native window
+and the title change caused by typing, checks the editor connection, and
+closes the window and display.
+
+## Local capture comparison
+
+On Linux with libX11, build a release binary and run
+
+```sh
+cargo build --locked --release --bin vtcode
+python3 scripts/tests/benchmark_remote_gui.py --vtcode target/release/vtcode \
+    --vnc /path/to/X0tigervnc --xvfb /path/to/Xvfb --samples 30 --extended --check-scroll
+```
+
+For VTCode alone omit `--vnc`, `--xvfb` and `--check-scroll`. The external
+programs are only needed for the comparison. TigerVNC uses lossless ZRLE
+by default. Repeat with `--encoding tight` to test lossless Tight. Both
+allow CopyRect. Run on an idle machine with the same Xvfb build for both sides.
+
+Both servers receive the same 1024 × 768 X11 repaints on a private 4K
+display. The original cases change one row and scroll text forward.
+`--extended` adds reverse scrolling, a pane moving three lines at a time
+with stationary content above and below, and a multicolor chart moving
+five pixels at a time. `--check-scroll` fails if VTCode exceeds TigerVNC
+in mean response bytes or median latency on any scrolling workload.
+
+Timing starts at key injection and ends at receipt of the final encoded
+update. A 60 ms quiet interval between samples is excluded. Mean bytes
+include server-to-client display protocol headers and frame boundaries.
+Input, acknowledgements, the outer VTCode transport, SSH framing and client
+rendering are excluded. CPU time and proportional resident memory include
+the X server and capture processes. Results describe these workloads only.
+`--rtt-ms 60 --mbps 5` adds a simple transfer-time estimate. Test actual
+network conditions separately through the SSH test, including under
+simultaneous load. Record the machine and build profile with results.
+
+## Checking actual SSH traffic
+
+Use one dedicated SSH connection per backend. For VTCode use the normal
+remote editor and viewer so the measurement includes process messages and
+flow control. For TigerVNC transport the private RFB stream over SSH as
+well. Keep the editor idle and use the same scroll sequence on both.
+
+On Linux, take the difference in `bytes_received` and `bytes_sent` from
+`ss -tin` on the client connection, starting after the initial window has
+settled and ending after the last update and acknowledgements. Divide by the
+number of scrolls. Report each direction and the total. These counters
+include SSH overhead and exclude network packet headers. For a constrained
+link, record the configured bandwidth and round-trip delay separately.
+
+## Release measurements
+
+Measured on an i7-12700 in Ubuntu under WSL2, with Rust 1.98, TigerVNC
+1.15.0 and the same Xvfb 21.1.24-1 executable on both sides. Each run
+used 30 samples per workload. The final build used Cargo release at
+optimization level 3 with `--config profile.release.package.vtcode.codegen-units=16`.
+The original VTCode baseline used the default release profile.
+
+Mean encoded response bytes and median key-to-update time are shown
+together. The VTCode column gives the range across the two paired runs.
+
+| Workload | VTCode | TigerVNC ZRLE | TigerVNC Tight |
+|---|---:|---:|---:|
+| Single row | 77 B / 1.97–2.48 ms | 87 B / 9.31 ms | 90 B / 9.85 ms |
+| Forward | 239 B / 3.73–4.38 ms | 923 B / 14.82 ms | 1,080 B / 19.48 ms |
+| Reverse | 212 B / 3.78 ms | 838 B / 15.16 ms | 1,004 B / 20.26 ms |
+| Pane | 336 B / 3.79–3.97 ms | 699 B / 12.59 ms | 865 B / 15.39 ms |
+| Chart | 384 B / 3.86–3.87 ms | 8,090 B / 17.67 ms | 9,092 B / 22.78 ms |
+
+The original VTCode release used 4,045–4,122 B per forward scroll in two
+runs. In the final ZRLE comparison, forward scrolling took 6.33 ms of
+server CPU per sample for VTCode and 8.67 ms for TigerVNC. A single-row
+edit used more CPU on VTCode in that run (2.67 ms versus 1.33 ms).
+
+Separate forward-scroll tests used the native Linux viewer and an SSH
+connection for each backend. All 90 VTCode frames matched the source
+window pixel for pixel. The table counts mean encrypted bytes per event,
+including input and acknowledgements, with each direction rounded separately.
+
+| SSH test | VTCode down / up | ZRLE down / up | VTCode total | ZRLE total |
+|---|---:|---:|---:|---:|
+| Loopback, key | 645 / 432 | 1,271 / 96 | 1,077 | 1,367 |
+| Loopback, wheel | 651 / 433 | 1,319 / 96 | 1,084 | 1,415 |
+| 60 ms RTT, 5 Mbps, key | 669 / 442 | 1,383 / 96 | 1,111 | 1,479 |
+
+The constrained link used a local delay and rate limiter in each direction.
+It did not simulate packet loss. Use the local capture test for comparable
+timings since the SSH test checked the native VTCode window but stopped at
+receipt of the encoded response for TigerVNC.

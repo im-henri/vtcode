@@ -12,6 +12,7 @@ enum Row {
     Hint(String),
     Mode(LaunchMode),
     Advanced,
+    Toggle(usize, bool, &'static str, Action),
     Gap,
 }
 
@@ -190,6 +191,26 @@ fn rows(form: &Form, widths: [u16; 2], inline_modes: bool) -> Rows {
             FullCommand => [ssh, ("", &[])],
         };
         append_sections(&mut rows, sections, widths);
+        rows.push([
+            Row::Toggle(
+                Form::GUI,
+                form.gui.enabled(),
+                "Show remote X11 windows locally",
+                Action::ToggleGui,
+            ),
+            Row::Gap,
+        ]);
+        if form.gui.enabled() {
+            rows.push([
+                Row::Toggle(
+                    Form::CLIPBOARD,
+                    form.gui == crate::gui::Mode::Clipboard,
+                    "Share text clipboard with remote apps",
+                    Action::ToggleClipboard,
+                ),
+                Row::Gap,
+            ]);
+        }
     }
     rows
 }
@@ -366,6 +387,7 @@ pub(crate) fn draw_form_tab(f: &mut Frame, app: &mut App, area: Rect) {
                 Row::Input(id, _) => *id == focus,
                 Row::Mode(mode) => focus == Form::LAUNCH_MODE && *mode == launch_mode,
                 Row::Advanced => focus == Form::ADVANCED,
+                Row::Toggle(id, ..) => focus == *id,
                 _ => false,
             })
         }) {
@@ -452,6 +474,15 @@ pub(crate) fn draw_form_tab(f: &mut Frame, app: &mut App, area: Rect) {
                     Action::Advanced,
                     false,
                     focused && focus == Form::ADVANCED,
+                ),
+                Row::Toggle(id, checked, text, action) => form_button(
+                    f,
+                    app,
+                    Rect::new(body.x, y, body.width.min(text.width() as u16 + 8), 1),
+                    &format!("[{}] {text}", if *checked { 'x' } else { ' ' }),
+                    *action,
+                    false,
+                    focused && focus == *id,
                 ),
                 Row::Gap => {}
             }

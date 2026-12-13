@@ -202,6 +202,7 @@ mod git_repositories;
 mod git_status;
 mod git_tasks;
 mod git_trust;
+mod gui;
 mod helpers;
 mod highlight;
 mod hunk_preview;
@@ -458,6 +459,9 @@ fn main() {
 /// Returns the restart record when VTCode should start again.
 fn run_main() -> io::Result<Option<PathBuf>> {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(result) = gui::helper(&args) {
+        return result.map(|()| None);
+    }
     let restarted = match relaunch::take(&args) {
         Ok(restarted) => restarted,
         Err(error) => {

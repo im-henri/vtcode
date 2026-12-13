@@ -1,0 +1,1071 @@
+//! A compositing manager for the private X display. X11 replies stay on the
+//! compute node. Dirty tiles accumulate locally while the viewer is behind.
+use super::{
+    display,
+    wire::{self, Area, Input, Update, Window},
+    *,
+};
+use anyhow::Result;
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    time::Instant,
+};
+use x11rb::{
+    CURRENT_TIME, NONE,
+    connection::Connection,
+    protocol::{
+        Event,
+        composite::{ConnectionExt as _, Redirect},
+        damage::{ConnectionExt as _, ReportLevel},
+        xfixes::{ConnectionExt as _, CursorNotifyMask, SelectionEventMask},
+        xproto::{self as x, ConnectionExt as _},
+        xtest::ConnectionExt as _,
+    },
+    rust_connection::RustConnection as X,
+    wrapper::ConnectionExt as _,
+};
+
+pub(super) fn run(key: &str) -> io::Result<()> {
+    let mut output = io::BufWriter::new(io::stdout());
+    let start = || -> Result<_> {
+        let (conn, lock) = display::connect(key)?;
+        let wm = Desktop::new(conn)?;
+        Ok((wm, lock))
+    };
+    let (mut wm, _lock) = match start() {
+        Ok(pair) => pair,
+        Err(e) => {
+            wire::send(&mut output, &wire::Hello::new(Some(e.to_string())))?;
+            return output.flush();
+        }
+    };
+    wire::send(&mut output, &wire::Hello::new(None))?;
+    output.flush()?;
+    let (tx, rx) = mpsc::sync_channel(256);
+    thread::spawn(move || {
+        let mut stdin = io::stdin().lock();
+        while let Ok(event) = wire::read::<Input>(&mut stdin) {
+            if tx.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    wm.serve(&mut output, rx).map_err(describe)
+}
+
+x11rb::atom_manager! {
+    Atoms: AtomsCookie {
+        WM_PROTOCOLS, WM_DELETE_WINDOW, WM_NAME, WM_TRANSIENT_FOR, WM_STATE,
+        UTF8_STRING, _NET_WM_NAME, _NET_ACTIVE_WINDOW, _NET_SUPPORTED,
+        CLIPBOARD, TARGETS, VTCODE_CLIPBOARD,
+    }
+}
+
+const TILE: u16 = 128;
+const BATCH_LIMIT: usize = 96 * 1024;
+struct Surface {
+    info: Window,
+    pixmap: u32,
+    damage: u32,
+    dirty: VecDeque<(u16, u16)>,
+    queued: BTreeSet<(u16, u16)>,
+    refresh: BTreeMap<(u16, u16), Instant>,
+    previous: BTreeMap<(u16, u16), Vec<u8>>,
+    // Source y minus destination y, used only to propose the next match.
+    scroll: i16,
+}
+
+// Toolkits frequently repaint entire rows for a single keystroke. Narrow
+// the transfer to the changed pixels, including at the short edge tiles.
+fn changes(tile: Area, before: &[u8], after: &[u8]) -> Option<Area> {
+    let width = usize::from(tile.w);
+    let stride = width * 4;
+    let (mut left, mut top, mut right, mut bottom) = (width, usize::from(tile.h), 0, 0);
+    for (row, (old, new)) in before
+        .chunks_exact(stride)
+        .zip(after.chunks_exact(stride))
+        .enumerate()
+    {
+        if old == new {
+            continue;
+        }
+        top = top.min(row);
+        bottom = row + 1;
+        let (old, new) = (old.as_chunks::<4>().0, new.as_chunks::<4>().0);
+        if left != 0
+            && let Some(x) = old[..left].iter().zip(new).position(|(a, b)| a != b)
+        {
+            left = x;
+        }
+        if right != width
+            && let Some(x) = old[right..]
+                .iter()
+                .zip(&new[right..])
+                .rposition(|(a, b)| a != b)
+        {
+            right += x + 1;
+        }
+    }
+    if right == 0 {
+        return None;
+    }
+    Some(Area {
+        x: tile.x + left as u16,
+        y: tile.y + top as u16,
+        w: (right - left) as u16,
+        h: (bottom - top) as u16,
+    })
+}
+
+fn crop(tile: Area, area: Area, pixels: &[u8]) -> Vec<u8> {
+    let stride = usize::from(tile.w) * 4;
+    let left = usize::from(area.x - tile.x) * 4;
+    let top = usize::from(area.y - tile.y);
+    let mut data = Vec::with_capacity(area.bytes());
+    for row in top..top + usize::from(area.h) {
+        let start = row * stride + left;
+        data.extend_from_slice(&pixels[start..start + usize::from(area.w) * 4]);
+    }
+    data
+}
+impl Surface {
+    // Try to replace a prefix or suffix of the dirty rectangle with one
+    // in-window copy. The source may cross a tile boundary. previous holds
+    // exactly the pixels sent so far, in stream order, never a lossy preview.
+    fn moved_rows(&self, tile: Area, changed: Area, old: &[u8], new: &[u8]) -> Option<(Area, u16)> {
+        const PROBE: u16 = 8;
+        if changed.h < 2 * PROBE || changed.bytes() < 512 {
+            return None;
+        }
+        let stride = usize::from(tile.w) * 4;
+        let top = changed.y - tile.y;
+        let end = top + changed.h;
+        let col = tile.x / TILE;
+        let verify = |shift: i16| {
+            let matches = |&row: &u16| {
+                let Some(src) = (tile.y + row).checked_add_signed(shift) else {
+                    return false;
+                };
+                let source = if src / TILE == tile.y / TILE {
+                    old
+                } else if let Some(other) = self.previous.get(&(src / TILE, col)) {
+                    other.as_slice()
+                } else {
+                    return false;
+                };
+                let from = usize::from(src % TILE) * stride;
+                let to = usize::from(row) * stride;
+                source.get(from..from + stride) == Some(&new[to..to + stride])
+            };
+            // Verify every byte, including the anchor. A wrong prediction
+            // or missing neighbour simply leaves more rows to send.
+            let prefix = (top..end).take_while(matches).count() as u16;
+            let suffix = if prefix * 2 >= changed.h {
+                0
+            } else {
+                (top..end).rev().take_while(matches).count() as u16
+            };
+            let h = prefix.max(suffix);
+            if h < PROBE || h * 2 < changed.h {
+                return None;
+            }
+            let y = if prefix >= suffix {
+                changed.y
+            } else {
+                changed.y + changed.h - h
+            };
+            Some((Area { y, h, ..changed }, y.checked_add_signed(shift)?))
+        };
+        if self.scroll != 0
+            && let Some(found) = verify(self.scroll)
+        {
+            return Some(found);
+        }
+
+        // Search only this tile for a short run of matching scanlines. The
+        // first and last dirty lines cannot match their old positions.
+        let probe = |row: u16, other: u16| {
+            let a = usize::from(row) * stride;
+            let b = usize::from(other) * stride;
+            let len = usize::from(PROBE) * stride;
+            old[a..a + len] == new[b..b + len]
+        };
+        if let Some(src) = (top + 1..=tile.h - PROBE).find(|&y| probe(y, top))
+            && let Some(found) = verify((src - top) as i16)
+        {
+            return Some(found);
+        }
+        let bottom = end - PROBE;
+        let src = (0..bottom).rev().find(|&y| probe(y, bottom))?;
+        verify(-((bottom - src) as i16))
+    }
+
+    // Keep the first position of a tile even when new damage supersedes
+    // its pixels. Continuous motion at the top must not starve the bottom.
+    fn enqueue(&mut self, tile: (u16, u16)) {
+        if self.queued.insert(tile) {
+            self.dirty.push_back(tile);
+        }
+    }
+    fn sharpen(&mut self, now: Instant) {
+        self.refresh.retain(|tile, deadline| {
+            if now < *deadline {
+                return true;
+            }
+            if self.queued.insert(*tile) {
+                self.dirty.push_back(*tile);
+            }
+            false
+        });
+    }
+    fn mark(&mut self, r: x::Rectangle) {
+        let x = r.x.max(0) as u16;
+        let y = r.y.max(0) as u16;
+        // Read from the leading edge of a scroll first so that the next
+        // tile's source has not already been overwritten in the viewer.
+        let first = y / TILE;
+        let end = y.saturating_add(r.height).min(self.info.h).div_ceil(TILE);
+        for index in first..end {
+            let row = if self.scroll < 0 {
+                end - 1 - (index - first)
+            } else {
+                index
+            };
+            for col in x / TILE..x.saturating_add(r.width).min(self.info.w).div_ceil(TILE) {
+                self.enqueue((row, col));
+            }
+        }
+    }
+    fn capture(
+        &mut self,
+        c: &X,
+        encoder: &mut zstd::bulk::Compressor<'_>,
+        batch: &mut Vec<u8>,
+        congested: bool,
+    ) -> Result<()> {
+        // Pipeline local X requests, but keep the work per window bounded.
+        // Stop at the same batch limit even for incompressible images.
+        let depth = if congested || self.scroll == 0 { 2 } else { 8 };
+        let mut requests = Vec::with_capacity(depth);
+        for &(row, col) in self.dirty.iter().take(depth) {
+            let x = col * TILE;
+            let y = row * TILE;
+            let area = Area {
+                x,
+                y,
+                w: TILE.min(self.info.w - x),
+                h: TILE.min(self.info.h - y),
+            };
+            let request = c.get_image(
+                x::ImageFormat::Z_PIXMAP,
+                self.pixmap,
+                x as i16,
+                y as i16,
+                area.w,
+                area.h,
+                u32::MAX,
+            )?;
+            requests.push((area, request));
+        }
+        for (area, request) in requests {
+            let tile = self.dirty.pop_front().unwrap();
+            self.queued.remove(&tile);
+            let pixels = match request.reply() {
+                Ok(reply) => reply.data,
+                Err(x11rb::errors::ReplyError::X11Error(_)) => continue, // Unmapped during capture.
+                Err(e) => return Err(e.into()),
+            };
+            if pixels.len() != area.bytes() {
+                continue;
+            }
+            self.encode(tile, area, pixels, encoder, batch, congested)?;
+            if batch.len() >= BATCH_LIMIT {
+                break;
+            }
+        }
+        Ok(())
+    }
+    fn encode(
+        &mut self,
+        tile: (u16, u16),
+        area: Area,
+        pixels: Vec<u8>,
+        encoder: &mut zstd::bulk::Compressor<'_>,
+        batch: &mut Vec<u8>,
+        congested: bool,
+    ) -> Result<()> {
+        let diff = if let Some(previous) = self.previous.get(&tile) {
+            let Some(mut changed) = changes(area, previous, &pixels) else {
+                return Ok(());
+            };
+            if let Some((dest, source)) = self.moved_rows(area, changed, previous, &pixels) {
+                wire::copy_rows(batch, self.info.id, dest, source);
+                self.scroll = source as i16 - dest.y as i16;
+                if dest.h == changed.h {
+                    self.previous.insert(tile, pixels);
+                    return Ok(());
+                }
+                if dest.y == changed.y {
+                    changed.y += dest.h;
+                }
+                changed.h -= dest.h;
+            }
+            Some((changed, crop(area, changed, &pixels)))
+        } else {
+            None
+        };
+        let (part, data) = diff
+            .as_ref()
+            .map(|(r, p)| (*r, p.as_slice()))
+            .unwrap_or((area, &pixels));
+        // Text and simple graphics stay lossless. For busy, photographic
+        // regions reduce detail while the network is behind. A preview
+        // never counts as final, even if motion stops immediately.
+        if congested
+            && data.len() > 12 * 1024
+            && (diff.is_some() || self.refresh.contains_key(&tile))
+            && encoder.compress(data)?.len() > 12 * 1024
+        {
+            let mut preview = data.to_vec();
+            let stride = usize::from(part.w) * 4;
+            for rows in preview.chunks_mut(stride * 4) {
+                let (first, rest) = rows.split_at_mut(stride);
+                for block in first.chunks_mut(16) {
+                    let (p, others) = block.split_at_mut(4);
+                    for pixel in others.as_chunks_mut::<4>().0 {
+                        pixel.copy_from_slice(p);
+                    }
+                }
+                for line in rest.chunks_exact_mut(stride) {
+                    line.copy_from_slice(first);
+                }
+            }
+            wire::append(batch, self.info.id, part, &preview);
+            self.previous.remove(&tile);
+            self.refresh
+                .insert(tile, Instant::now() + Duration::from_millis(180));
+        } else {
+            wire::append(batch, self.info.id, part, data);
+            self.refresh.remove(&tile);
+            self.previous.insert(tile, pixels);
+        }
+        Ok(())
+    }
+}
+fn flush_batch(
+    out: &mut impl Write,
+    encoder: &mut zstd::bulk::Compressor<'_>,
+    batch: &mut Vec<u8>,
+) -> Result<usize> {
+    if batch.is_empty() {
+        return Ok(0);
+    }
+    let len = wire::send_batch(out, encoder, batch)?;
+    batch.clear();
+    Ok(len)
+}
+struct Desktop {
+    c: X,
+    root: u32,
+    atoms: Atoms,
+    region: u32,
+    hidden: u32,
+    windows: BTreeMap<u32, Surface>,
+    focus: u32,
+    clipboard: Option<String>,
+    keymap: Vec<u32>,
+    stride: usize,
+    min_key: u8,
+    held: BTreeMap<u8, u8>,
+    mouse: BTreeSet<u8>,
+    pending: VecDeque<(u64, Instant)>,
+    interval: Duration,
+    next_frame: u64,
+    screen: (u16, u16),
+}
+
+impl Desktop {
+    fn new(c: X) -> Result<Self> {
+        let screen = &c.setup().roots[0];
+        let root = screen.root;
+        let screen = (screen.width_in_pixels, screen.height_in_pixels);
+        let atoms = Atoms::new(&c)?.reply()?;
+        c.composite_query_version(0, 4)?.reply()?;
+        c.damage_query_version(1, 1)?.reply()?;
+        c.xfixes_query_version(5, 0)?.reply()?;
+        c.xfixes_select_cursor_input(root, CursorNotifyMask::DISPLAY_CURSOR)?
+            .check()?;
+        c.xtest_get_version(2, 2)?.reply()?;
+        c.composite_redirect_subwindows(root, Redirect::MANUAL)?
+            .check()?;
+        c.change_window_attributes(
+            root,
+            &x::ChangeWindowAttributesAux::new().event_mask(
+                x::EventMask::SUBSTRUCTURE_NOTIFY | x::EventMask::SUBSTRUCTURE_REDIRECT,
+            ),
+        )?
+        .check()?;
+        let region = c.generate_id()?;
+        c.xfixes_create_region(region, &[])?.check()?;
+        let hidden = c.generate_id()?;
+        c.create_window(
+            0,
+            hidden,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            x::WindowClass::INPUT_ONLY,
+            0,
+            &Default::default(),
+        )?
+        .check()?;
+        c.change_property32(
+            x::PropMode::REPLACE,
+            root,
+            atoms._NET_SUPPORTED,
+            x::AtomEnum::ATOM,
+            &[atoms._NET_ACTIVE_WINDOW],
+        )?;
+        let min_key = c.setup().min_keycode;
+        let layout = c
+            .get_keyboard_mapping(min_key, c.setup().max_keycode - min_key + 1)?
+            .reply()?;
+        // A transport may have died without forwarding key/button releases.
+        let keys = c.query_keymap()?.reply()?.keys;
+        for code in min_key..=c.setup().max_keycode {
+            if keys[(code / 8) as usize] & (1 << (code % 8)) != 0 {
+                c.xtest_fake_input(x::KEY_RELEASE_EVENT, code, CURRENT_TIME, NONE, 0, 0, 0)?;
+            }
+        }
+        for b in 1..=9 {
+            c.xtest_fake_input(x::BUTTON_RELEASE_EVENT, b, CURRENT_TIME, NONE, 0, 0, 0)?;
+        }
+        Ok(Self {
+            c,
+            root,
+            atoms,
+            hidden,
+            region,
+            screen,
+            windows: BTreeMap::new(),
+            focus: 0,
+            clipboard: None,
+            held: Default::default(),
+            mouse: Default::default(),
+            keymap: layout.keysyms,
+            min_key,
+            stride: usize::from(layout.keysyms_per_keycode).max(1),
+            pending: VecDeque::new(),
+            interval: Duration::from_millis(16),
+            next_frame: 0,
+        })
+    }
+
+    fn serve(&mut self, out: &mut impl Write, rx: mpsc::Receiver<Input>) -> Result<()> {
+        let mut encoder = zstd::bulk::Compressor::new(1)?;
+        let mut batch = Vec::new();
+        let mut next = Instant::now();
+        let mut interactive = next;
+        let windows = self.c.query_tree(self.root)?.reply()?.children;
+        for id in windows {
+            self.track(id, out)?;
+        }
+        let result = (|| -> Result<()> {
+            loop {
+                for _ in 0..512 {
+                    let Some(event) = self.c.poll_for_event()? else {
+                        break;
+                    };
+                    self.event(event, out)?;
+                }
+                if Instant::now() >= next && self.pending.len() < 3 {
+                    let mut size = 0;
+                    let now = Instant::now();
+                    let congested =
+                        self.pending.len() >= 2 || self.interval >= Duration::from_millis(25);
+                    for s in self.windows.values_mut() {
+                        s.sharpen(now);
+                    }
+                    let deadline = Instant::now() + Duration::from_millis(9);
+                    // Round robin across all dirty windows, avoiding a long
+                    // burst on the same connection as the editor.
+                    loop {
+                        let mut work = false;
+                        for s in self.windows.values_mut().filter(|s| !s.dirty.is_empty()) {
+                            work = true;
+                            s.capture(&self.c, &mut encoder, &mut batch, congested)?;
+                            if batch.len() >= BATCH_LIMIT {
+                                size += flush_batch(out, &mut encoder, &mut batch)?;
+                            }
+                            if size >= BATCH_LIMIT || Instant::now() >= deadline {
+                                break;
+                            }
+                        }
+                        if !work || size >= BATCH_LIMIT || Instant::now() >= deadline {
+                            break;
+                        }
+                    }
+                    size += flush_batch(out, &mut encoder, &mut batch)?;
+                    if size > 0 {
+                        self.next_frame += 1;
+                        wire::send(out, &Update::Present(self.next_frame))?;
+                        self.pending.push_back((self.next_frame, Instant::now()));
+                        // Continue unfinished frames promptly. Only throttle
+                        // the next repaint once the current one is delivered.
+                        next = if self.windows.values().any(|w| !w.dirty.is_empty()) {
+                            Instant::now()
+                        } else {
+                            now + self.interval
+                        };
+                    }
+                }
+                out.flush()?;
+                self.c.flush()?;
+                let busy =
+                    self.pending.len() < 3 && self.windows.values().any(|w| !w.dirty.is_empty());
+                let timeout = if busy {
+                    next.saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(6))
+                } else {
+                    Duration::from_millis(if self.windows.is_empty() {
+                        50
+                    } else if Instant::now() < interactive {
+                        1
+                    } else {
+                        6
+                    })
+                };
+                match rx.recv_timeout(timeout) {
+                    Ok(e) => {
+                        if matches!(e, Input::Key(..) | Input::Button(..) | Input::Wheel(..)) {
+                            interactive = Instant::now() + Duration::from_millis(35);
+                            next = Instant::now();
+                        }
+                        self.input(e)?;
+                        for e in rx.try_iter().take(128) {
+                            self.input(e)?;
+                        }
+                        self.c.flush()?;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+            Ok(())
+        })();
+        self.release_keys()?;
+        self.c.flush()?;
+        result
+    }
+
+    fn title(&self, id: u32) -> Result<String> {
+        for atom in [self.atoms._NET_WM_NAME, self.atoms.WM_NAME] {
+            if let Ok(p) = self
+                .c
+                .get_property(false, id, atom, x::AtomEnum::ANY, 0, 512)?
+                .reply()
+                && !p.value.is_empty()
+            {
+                return Ok(String::from_utf8_lossy(&p.value)
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect());
+            }
+        }
+        Ok("Remote application".into())
+    }
+    fn track(&mut self, id: u32, out: &mut impl Write) -> Result<()> {
+        if id == self.hidden || self.windows.contains_key(&id) || self.windows.len() >= 128 {
+            return Ok(());
+        }
+        let Ok(a) = self.c.get_window_attributes(id)?.reply() else {
+            return Ok(());
+        };
+        if a.class == x::WindowClass::INPUT_ONLY || a.map_state != x::MapState::VIEWABLE {
+            return Ok(());
+        }
+        let Ok(g) = self.c.get_geometry(id)?.reply() else {
+            return Ok(());
+        };
+        let allocated: usize = self
+            .windows
+            .values()
+            .map(|s| usize::from(s.info.w) * usize::from(s.info.h))
+            .sum();
+        if !wire::dimensions(g.width, g.height)
+            || !matches!(g.depth, 24 | 32)
+            || allocated + usize::from(g.width) * usize::from(g.height) > wire::MAX_PIXELS * 3
+        {
+            return Ok(());
+        }
+        let pixmap = self.c.generate_id()?;
+        if self
+            .c
+            .composite_name_window_pixmap(id, pixmap)?
+            .check()
+            .is_err()
+        {
+            return Ok(());
+        }
+        let damage = self.c.generate_id()?;
+        if self
+            .c
+            .damage_create(damage, id, ReportLevel::NON_EMPTY)?
+            .check()
+            .is_err()
+        {
+            self.c.free_pixmap(pixmap)?;
+            return Ok(());
+        }
+        self.c.change_window_attributes(
+            id,
+            &x::ChangeWindowAttributesAux::new().event_mask(x::EventMask::PROPERTY_CHANGE),
+        )?;
+        let owner = self
+            .c
+            .get_property(
+                false,
+                id,
+                self.atoms.WM_TRANSIENT_FOR,
+                x::AtomEnum::WINDOW,
+                0,
+                1,
+            )?
+            .reply()
+            .ok()
+            .and_then(|p| p.value32()?.next())
+            .filter(|p| *p != self.root);
+        let info = Window {
+            id,
+            title: self.title(id)?,
+            x: g.x,
+            y: g.y,
+            w: g.width,
+            h: g.height,
+            popup: a.override_redirect,
+            parent: owner
+                .or_else(|| (a.override_redirect && self.focus != 0).then_some(self.focus)),
+        };
+        wire::send(out, &Update::Show(info.clone()))?;
+        let mut s = Surface {
+            info,
+            pixmap,
+            damage,
+            dirty: Default::default(),
+            queued: Default::default(),
+            refresh: Default::default(),
+            previous: Default::default(),
+            scroll: 0,
+        };
+        s.mark(x::Rectangle {
+            x: 0,
+            y: 0,
+            width: g.width,
+            height: g.height,
+        });
+        self.windows.insert(id, s);
+        if !a.override_redirect {
+            self.c.change_property32(
+                x::PropMode::REPLACE,
+                id,
+                self.atoms.WM_STATE,
+                self.atoms.WM_STATE,
+                &[1, 0],
+            )?;
+            self.activate(id)?;
+        }
+        Ok(())
+    }
+    fn forget(&mut self, id: u32) -> Result<bool> {
+        if let Some(s) = self.windows.remove(&id) {
+            self.c.damage_destroy(s.damage)?;
+            self.c.free_pixmap(s.pixmap)?;
+            if self.focus == id {
+                self.focus = 0;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    fn event(&mut self, event: Event, out: &mut impl Write) -> Result<()> {
+        match event {
+            Event::MapRequest(e) => {
+                self.c.map_window(e.window)?;
+            }
+            Event::MapNotify(e) => self.track(e.window, out)?,
+            Event::UnmapNotify(x::UnmapNotifyEvent { window, .. })
+            | Event::DestroyNotify(x::DestroyNotifyEvent { window, .. }) => {
+                if self.forget(window)? {
+                    wire::send(out, &Update::Hide(window))?;
+                }
+            }
+            Event::ConfigureRequest(e) => {
+                let mut a = x::ConfigureWindowAux::from_configure_request(&e);
+                if let Some(w) = a.width {
+                    a.width = Some(w.clamp(1, self.screen.0.into()));
+                }
+                if let Some(h) = a.height {
+                    a.height = Some(h.clamp(1, self.screen.1.into()));
+                }
+                self.c.configure_window(e.window, &a)?;
+            }
+            Event::ConfigureNotify(e) => {
+                if let Some(s) = self.windows.get_mut(&e.window) {
+                    if (s.info.w, s.info.h) != (e.width, e.height) {
+                        self.forget(e.window)?;
+                        self.track(e.window, out)?;
+                        if !self.windows.contains_key(&e.window) {
+                            wire::send(out, &Update::Hide(e.window))?;
+                        }
+                    } else if (s.info.x, s.info.y) != (e.x, e.y) {
+                        s.info.x = e.x;
+                        s.info.y = e.y;
+                        wire::send(out, &Update::Show(s.info.clone()))?;
+                    }
+                }
+            }
+            Event::PropertyNotify(e)
+                if e.atom == self.atoms._NET_WM_NAME || e.atom == self.atoms.WM_NAME =>
+            {
+                if self.windows.contains_key(&e.window) {
+                    let title = self.title(e.window)?;
+                    if let Some(s) = self.windows.get_mut(&e.window)
+                        && title != s.info.title
+                    {
+                        s.info.title = title;
+                        wire::send(out, &Update::Show(s.info.clone()))?;
+                    }
+                }
+            }
+            Event::DamageNotify(e) => {
+                if let Some(s) = self.windows.get_mut(&e.drawable)
+                    && s.damage == e.damage
+                {
+                    self.c.damage_subtract(e.damage, NONE, self.region)?;
+                    if let Ok(reg) = self.c.xfixes_fetch_region(self.region)?.reply() {
+                        if reg.rectangles.len() > 256 {
+                            s.mark(reg.extents);
+                        } else {
+                            for rect in reg.rectangles {
+                                s.mark(rect);
+                            }
+                        }
+                    }
+                }
+            }
+            Event::ClientMessage(e) if e.type_ == self.atoms._NET_ACTIVE_WINDOW => {
+                self.activate(e.window)?
+            }
+            Event::XfixesCursorNotify(_) => {
+                let image = self.c.xfixes_get_cursor_image()?.reply()?;
+                if image.width <= 128
+                    && image.height <= 128
+                    && image.xhot < image.width
+                    && image.yhot < image.height
+                {
+                    wire::send(
+                        out,
+                        &Update::Cursor {
+                            width: image.width,
+                            height: image.height,
+                            x: image.xhot,
+                            y: image.yhot,
+                            argb: image.cursor_image,
+                        },
+                    )?;
+                }
+            }
+            Event::XfixesSelectionNotify(e)
+                if self.clipboard.is_some() && e.owner != NONE && e.owner != self.hidden =>
+            {
+                self.c.convert_selection(
+                    self.hidden,
+                    self.atoms.CLIPBOARD,
+                    self.atoms.UTF8_STRING,
+                    self.atoms.VTCODE_CLIPBOARD,
+                    CURRENT_TIME,
+                )?;
+            }
+            Event::SelectionNotify(e)
+                if e.requestor == self.hidden
+                    && e.property == self.atoms.VTCODE_CLIPBOARD
+                    && self.clipboard.is_some() =>
+            {
+                let p = self
+                    .c
+                    .get_property(
+                        true,
+                        self.hidden,
+                        e.property,
+                        self.atoms.UTF8_STRING,
+                        0,
+                        (wire::MAX_CLIP / 4) as u32,
+                    )?
+                    .reply()?;
+                if p.bytes_after == 0
+                    && p.format == 8
+                    && let Ok(text) = String::from_utf8(p.value)
+                {
+                    self.clipboard = Some(text.clone());
+                    wire::send(out, &Update::Clipboard(text))?;
+                }
+            }
+            Event::SelectionRequest(e)
+                if e.owner == self.hidden && e.selection == self.atoms.CLIPBOARD =>
+            {
+                self.provide_text(e)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn provide_text(&self, e: x::SelectionRequestEvent) -> Result<()> {
+        let mut property = if e.property == NONE {
+            e.target
+        } else {
+            e.property
+        };
+        if e.target == self.atoms.TARGETS {
+            self.c.change_property32(
+                x::PropMode::REPLACE,
+                e.requestor,
+                property,
+                x::AtomEnum::ATOM,
+                &[
+                    self.atoms.TARGETS,
+                    self.atoms.UTF8_STRING,
+                    x::AtomEnum::STRING.into(),
+                ],
+            )?;
+        } else if let Some(text) = &self.clipboard
+            && (e.target == self.atoms.UTF8_STRING || e.target == u32::from(x::AtomEnum::STRING))
+        {
+            self.c.change_property8(
+                x::PropMode::REPLACE,
+                e.requestor,
+                property,
+                e.target,
+                text.as_bytes(),
+            )?;
+        } else {
+            property = NONE;
+        }
+        self.c.send_event(
+            false,
+            e.requestor,
+            x::EventMask::NO_EVENT,
+            x::SelectionNotifyEvent {
+                response_type: x::SELECTION_NOTIFY_EVENT,
+                sequence: 0,
+                time: e.time,
+                requestor: e.requestor,
+                selection: e.selection,
+                target: e.target,
+                property,
+            },
+        )?;
+        Ok(())
+    }
+    fn activate(&mut self, id: u32) -> Result<()> {
+        if let Some(s) = self.windows.get(&id)
+            && !s.info.popup
+        {
+            self.c.configure_window(
+                id,
+                &x::ConfigureWindowAux::new().stack_mode(x::StackMode::ABOVE),
+            )?;
+            self.c
+                .set_input_focus(x::InputFocus::POINTER_ROOT, id, CURRENT_TIME)?;
+            self.c.change_property32(
+                x::PropMode::REPLACE,
+                self.root,
+                self.atoms._NET_ACTIVE_WINDOW,
+                x::AtomEnum::WINDOW,
+                &[id],
+            )?;
+            self.focus = id;
+        }
+        Ok(())
+    }
+
+    fn fake(&self, t: u8, detail: u8) -> Result<()> {
+        self.c
+            .xtest_fake_input(t, detail, CURRENT_TIME, NONE, 0, 0, 0)?;
+        Ok(())
+    }
+    fn release_keys(&mut self) -> Result<()> {
+        for (_, code) in std::mem::take(&mut self.held) {
+            self.fake(x::KEY_RELEASE_EVENT, code)?;
+        }
+        for button in std::mem::take(&mut self.mouse) {
+            self.fake(x::BUTTON_RELEASE_EVENT, button)?;
+        }
+        Ok(())
+    }
+    fn key(&mut self, physical: u8, down: bool, text: Option<char>) -> Result<()> {
+        if !down {
+            if let Some(code) = self.held.remove(&physical) {
+                self.fake(x::KEY_RELEASE_EVENT, code)?;
+            }
+            return Ok(());
+        }
+        let shifted = self.held.contains_key(&50) || self.held.contains_key(&62);
+        let mut code = physical;
+        if let Some(ch) = text.filter(|c| !c.is_control()) {
+            let sym = if u32::from(ch) <= 255 {
+                u32::from(ch)
+            } else {
+                0x01000000 | u32::from(ch)
+            };
+            if let Some(index) = self
+                .keymap
+                .chunks(self.stride)
+                .position(|row| row.get(usize::from(shifted)) == Some(&sym))
+            {
+                code = self.min_key + index as u8;
+            } else if let Some(free) = (240..=254).find(|k| !self.held.values().any(|v| v == k)) {
+                // A virtual key for a character outside the server's base layout.
+                self.c.change_keyboard_mapping(1, free, 2, &[sym, sym])?;
+                code = free;
+            }
+        }
+        if code >= self.min_key {
+            self.held.insert(physical, code);
+            self.fake(x::KEY_PRESS_EVENT, code)?;
+        }
+        Ok(())
+    }
+    fn input(&mut self, msg: Input) -> Result<()> {
+        match msg {
+            Input::Ack(seq) => {
+                // Frames are applied in order. A receipt covers all earlier
+                // frames, but only the newest measures this round trip.
+                if let Some(i) = self.pending.iter().position(|&(n, _)| n == seq) {
+                    let start = self.pending[i].1;
+                    self.pending.drain(..=i);
+                    let ms = (start.elapsed().as_millis() as u64 / 5).clamp(8, 65);
+                    self.interval =
+                        Duration::from_millis((self.interval.as_millis() as u64 * 3 + ms) / 4);
+                }
+            }
+            Input::Focus(id, true) => self.activate(id)?,
+            Input::Focus(id, false) if self.focus == id => self.release_keys()?,
+            Input::Resize(id, w, h) if self.windows.contains_key(&id) && wire::dimensions(w, h) => {
+                self.c.configure_window(
+                    id,
+                    &x::ConfigureWindowAux::new()
+                        .width(u32::from(w.min(self.screen.0)))
+                        .height(u32::from(h.min(self.screen.1))),
+                )?;
+            }
+            Input::Move(id, x, y) => {
+                if let Some(s) = self.windows.get(&id)
+                    && !s.info.popup
+                {
+                    self.c.configure_window(
+                        id,
+                        &x::ConfigureWindowAux::new()
+                            .x(x.clamp(0, self.screen.0.saturating_sub(s.info.w).into()))
+                            .y(y.clamp(0, self.screen.1.saturating_sub(s.info.h).into())),
+                    )?;
+                }
+            }
+            Input::Wheel(id, x, y, button @ 4..=7, count @ 1..=10) => {
+                for _ in 0..count {
+                    self.input(Input::Button(id, x, y, button, true))?;
+                    self.input(Input::Button(id, x, y, button, false))?;
+                }
+            }
+            Input::Point(id, x, y) | Input::Button(id, x, y, _, _) => {
+                if let Some(s) = self.windows.get(&id) {
+                    let pos = &s.info;
+                    let px = pos.x.saturating_add(x.min(pos.w - 1) as i16);
+                    let py = pos.y.saturating_add(y.min(pos.h - 1) as i16);
+                    if matches!(msg, Input::Button(_, _, _, _, true))
+                        && self.focus != id
+                        && !pos.popup
+                    {
+                        self.activate(id)?;
+                    }
+                    self.c.xtest_fake_input(
+                        x::MOTION_NOTIFY_EVENT,
+                        0,
+                        CURRENT_TIME,
+                        self.root,
+                        px,
+                        py,
+                        0,
+                    )?;
+                    if let Input::Button(_, _, _, b, down) = msg {
+                        if down {
+                            self.mouse.insert(b);
+                        } else {
+                            self.mouse.remove(&b);
+                        }
+                        self.fake(
+                            if down {
+                                x::BUTTON_PRESS_EVENT
+                            } else {
+                                x::BUTTON_RELEASE_EVENT
+                            },
+                            b,
+                        )?;
+                    }
+                }
+            }
+            Input::Key(id, code, down, text) if self.windows.contains_key(&id) => {
+                self.key(code, down, text)?
+            }
+            Input::Close(id) if self.windows.contains_key(&id) => {
+                let protocols = self
+                    .c
+                    .get_property(
+                        false,
+                        id,
+                        self.atoms.WM_PROTOCOLS,
+                        x::AtomEnum::ATOM,
+                        0,
+                        128,
+                    )?
+                    .reply();
+                if protocols.ok().is_some_and(|p| {
+                    p.value32()
+                        .is_some_and(|mut a| a.any(|v| v == self.atoms.WM_DELETE_WINDOW))
+                }) {
+                    self.c.send_event(
+                        false,
+                        id,
+                        x::EventMask::NO_EVENT,
+                        x::ClientMessageEvent::new(
+                            32,
+                            id,
+                            self.atoms.WM_PROTOCOLS,
+                            [self.atoms.WM_DELETE_WINDOW, CURRENT_TIME, 0, 0, 0],
+                        ),
+                    )?;
+                } else {
+                    self.c.kill_client(id)?;
+                }
+            }
+            Input::ShareClipboard => {
+                self.clipboard = Some(String::new());
+                self.c.xfixes_select_selection_input(
+                    self.hidden,
+                    self.atoms.CLIPBOARD,
+                    SelectionEventMask::SET_SELECTION_OWNER,
+                )?;
+            }
+            Input::Clipboard(s) if self.clipboard.is_some() && s.len() <= wire::MAX_CLIP => {
+                self.clipboard = Some(s);
+                self.c
+                    .set_selection_owner(self.hidden, self.atoms.CLIPBOARD, CURRENT_TIME)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}

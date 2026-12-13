@@ -143,6 +143,7 @@ fn scripts_run_through_the_startup_shell_but_not_the_scheduler() {
             install_dir: "~/VT Code".into(),
             launch_prefix: "submitcmd --queue dev".into(),
             shell: "bash -lc".into(),
+            ..Default::default()
         },
     );
     let hello = Hello {

@@ -284,6 +284,7 @@ impl Mismatch {
 }
 
 struct Handle {
+    gui_session: Mutex<Option<String>>,
     sender: Arc<mpsc::SyncSender<Option<Request>>>,
     controls: mpsc::SyncSender<Request>,
     shared: Arc<Shared>,
@@ -629,6 +630,7 @@ impl Client {
         }
         Ok(Self(
             Arc::new(Handle {
+                gui_session: Default::default(),
                 sender,
                 controls,
                 shared: shared.clone(),
@@ -1081,6 +1083,9 @@ impl Client {
         }
         Ok(process)
     }
+    pub(crate) fn set_gui_session(&self, key: Option<String>) {
+        *self.0.gui_session.lock().unwrap() = key;
+    }
     /// Queue Spawn before returning the pipe endpoint. Following stdin messages
     /// use the same ordered writer, so initialization cannot overtake startup.
     /// Neither process creation nor its acknowledgement waits on the UI thread.
@@ -1101,6 +1106,18 @@ impl Client {
             }
             streams.insert(id, stream.clone());
         }
+        // Only interactive default shells opt into the display. The helper runs
+        // on the same node and under the same uid as the headless service.
+        let (program, args) = if terminal.is_some()
+            && program.is_empty()
+            && args.is_empty()
+            && let Some(key) = self.0.gui_session.lock().unwrap().clone()
+        {
+            ("/proc/self/exe".into(), vec!["--gui-shell".into(), key])
+        } else {
+            (program, args)
+        };
+        let credits = process::CreditBatch::new(&program, &args, terminal);
         let submitted = self.submit(Command::Spawn {
             process: id,
             program,
@@ -1150,6 +1167,7 @@ impl Client {
             client: self.clone(),
             id,
             reader: process::Reader {
+                credits,
                 stream,
                 id,
                 client: self.clone(),

@@ -204,6 +204,28 @@ pub(crate) fn activate(app: &mut App, action: Action) {
             app.remote_targets.form_hits.clear();
             app.remove_text_input_regions(|id| matches!(id, TextInputId::RemoteTarget(_)));
         }
+        Action::ToggleGui | Action::ToggleClipboard => {
+            use crate::gui::Mode;
+            if let Some(form) = &mut app.remote_targets.form {
+                if action == Action::ToggleGui {
+                    form.gui = if form.gui.enabled() {
+                        Mode::Off
+                    } else {
+                        Mode::Windows
+                    };
+                    form.focus = Form::GUI;
+                } else if form.gui.enabled() {
+                    form.gui = if form.gui == Mode::Clipboard {
+                        Mode::Windows
+                    } else {
+                        Mode::Clipboard
+                    };
+                    form.focus = Form::CLIPBOARD;
+                }
+                form.reveal = true;
+            }
+            app.remote_targets.form_hits.clear();
+        }
         Action::Advanced => {
             if let Some(form) = &mut app.remote_targets.form {
                 form.advanced = !form.advanced;
@@ -849,6 +871,8 @@ pub(crate) fn form_key(app: &mut App, key: KeyEvent) -> bool {
             }
             let action = match form.focus {
                 Form::ADVANCED => Action::Advanced,
+                Form::GUI => Action::ToggleGui,
+                Form::CLIPBOARD => Action::ToggleClipboard,
                 Form::CONNECT => Action::Save(true),
                 Form::CANCEL => Action::CloseForm,
                 Form::RELOAD => Action::ReloadForm,
@@ -858,6 +882,10 @@ pub(crate) fn form_key(app: &mut App, key: KeyEvent) -> bool {
             activate(app, action);
         }
         KeyCode::Char(' ') if form.focus == Form::ADVANCED => activate(app, Action::Advanced),
+        KeyCode::Char(' ') if form.focus == Form::GUI => activate(app, Action::ToggleGui),
+        KeyCode::Char(' ') if form.focus == Form::CLIPBOARD => {
+            activate(app, Action::ToggleClipboard)
+        }
         KeyCode::Char(_)
         | KeyCode::Left
         | KeyCode::Right

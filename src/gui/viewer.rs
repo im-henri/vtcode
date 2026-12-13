@@ -1,0 +1,509 @@
+//! The local helper owns the native event loop. Neither helper uses the
+//! terminal's input stream, escape sequences or clipboard protocol.
+use super::{
+    wire::{self, Input, Update, Window},
+    *,
+};
+use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc, time::Instant};
+use winit::{
+    application::ApplicationHandler,
+    dpi::{LogicalSize, PhysicalPosition},
+    event::{MouseButton, MouseScrollDelta, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    keyboard::{KeyCode, PhysicalKey},
+    platform::scancode::PhysicalKeyExtScancode,
+    window::{Window as Native, WindowId},
+};
+
+struct Local {
+    window: Arc<Native>,
+    surface: softbuffer::Surface<Arc<Native>, Arc<Native>>,
+    info: Window,
+    pixels: Vec<u32>,
+    dirty: bool,
+    shown: bool,
+    pointer: (u16, u16),
+    requested: Option<(u16, u16)>,
+}
+impl Local {
+    fn draw(&mut self) -> io::Result<()> {
+        let size = self.window.inner_size();
+        let (Some(width), Some(height)) =
+            (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
+        else {
+            return Ok(());
+        };
+        self.surface.resize(width, height).map_err(describe)?;
+        let mut frame = self.surface.buffer_mut().map_err(describe)?;
+        let sw = self.info.w as usize;
+        let sh = self.info.h as usize;
+        let dw = size.width as usize;
+        let dh = size.height as usize;
+        if (sw, sh) == (dw, dh) {
+            frame.copy_from_slice(&self.pixels);
+        } else {
+            for (row, line) in frame.chunks_mut(dw).enumerate() {
+                let src = &self.pixels[(row * sh / dh) * sw..];
+                for (col, pixel) in line.iter_mut().enumerate() {
+                    *pixel = src[col * sw / dw];
+                }
+            }
+        }
+        self.window.pre_present_notify();
+        frame.present().map_err(describe)?;
+        self.dirty = false;
+        Ok(())
+    }
+    fn logical(&self, x: f64, y: f64) -> (u16, u16) {
+        let size = self.window.inner_size();
+        (
+            (x * f64::from(self.info.w) / f64::from(size.width.max(1))) as u16,
+            (y * f64::from(self.info.h) / f64::from(size.height.max(1))) as u16,
+        )
+    }
+}
+
+fn keycode(key: PhysicalKey) -> Option<u8> {
+    use KeyCode::*;
+    // Xvfb uses evdev codes + 8. The extended Windows set-1 codes for the
+    // navigation cluster and right modifiers differ from Linux.
+    let scan = match key {
+        PhysicalKey::Code(k) => match k {
+            NumpadEnter => 96,
+            ControlRight => 97,
+            NumpadDivide => 98,
+            PrintScreen => 99,
+            AltRight => 100,
+            Home => 102,
+            ArrowUp => 103,
+            PageUp => 104,
+            ArrowLeft => 105,
+            ArrowRight => 106,
+            End => 107,
+            ArrowDown => 108,
+            PageDown => 109,
+            Insert => 110,
+            Delete => 111,
+            Pause => 119,
+            SuperLeft => 125,
+            SuperRight => 126,
+            ContextMenu => 127,
+            _ => k.to_scancode()?,
+        },
+        _ => return None,
+    };
+    (1..=247).contains(&scan).then(|| (scan + 8) as u8)
+}
+
+fn title(info: &Window) -> String {
+    format!("{} — VTCode Remote", info.title)
+}
+struct Packet(Update, Vec<u8>);
+struct Viewer {
+    windows: BTreeMap<u32, Local>,
+    packets: mpsc::Receiver<Packet>,
+    input: mpsc::SyncSender<Vec<Input>>,
+    pending: Vec<Input>,
+    frame_bytes: usize,
+    deferred_ack: bool,
+    clipboard: Option<arboard::Clipboard>,
+    last_text: Option<String>,
+    last_poll: Instant,
+    ready: bool,
+}
+impl Viewer {
+    // Keep events from the same native dispatch together, especially
+    // wheel press/release pairs. Flush before the event loop sleeps, so
+    // isolated keystrokes need no coalescing timer.
+    fn send(&mut self, event: Input) {
+        if let Input::Point(id, ..) = event
+            && let Some(last @ Input::Point(..)) = self.pending.last_mut()
+            && matches!(last, Input::Point(prev, ..) if *prev == id)
+        {
+            *last = event;
+            return;
+        }
+        self.pending.push(event);
+        if self.pending.len() >= 32 {
+            self.flush_input();
+        }
+    }
+    fn flush_input(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let batch = std::mem::take(&mut self.pending);
+        // Drop redundant motion under backpressure. Never drop releases.
+        if batch.iter().all(|e| matches!(e, Input::Point(..))) {
+            let _ = self.input.try_send(batch);
+        } else {
+            let _ = self.input.send(batch);
+        }
+    }
+    fn show(&mut self, el: &ActiveEventLoop, info: Window) -> io::Result<()> {
+        if !wire::dimensions(info.w, info.h) {
+            return Err(io::Error::other("Invalid display dimensions"));
+        }
+        let count = usize::from(info.w) * usize::from(info.h);
+        let others = self
+            .windows
+            .iter()
+            .filter(|(id, _)| **id != info.id)
+            .map(|(_, w)| w.pixels.len())
+            .sum::<usize>();
+        if others + count > wire::MAX_PIXELS * 3 {
+            return Err(io::Error::other("Remote windows exceed memory limit"));
+        }
+        let size = LogicalSize::new(info.w, info.h);
+        let parent = info.parent.and_then(|id| self.windows.get(&id));
+        let position = parent.and_then(|p| {
+            let orig = p.window.inner_position().ok()?;
+            let scale = p.window.scale_factor();
+            Some(PhysicalPosition::new(
+                orig.x + ((i32::from(info.x) - i32::from(p.info.x)) as f64 * scale) as i32,
+                orig.y + ((i32::from(info.y) - i32::from(p.info.y)) as f64 * scale) as i32,
+            ))
+        });
+        if let Some(w) = self.windows.get_mut(&info.id) {
+            if (info.w, info.h) != (w.info.w, w.info.h) {
+                if w.requested.is_none() {
+                    let _ = w.window.request_inner_size(size);
+                }
+                if w.requested == Some((info.w, info.h)) {
+                    w.requested = None;
+                }
+                w.pixels = vec![0; count];
+            }
+            if info.popup
+                && let Some(p) = position
+            {
+                w.window.set_outer_position(p);
+            }
+            if info.title != w.info.title {
+                w.window.set_title(&title(&info));
+            }
+            w.info = info;
+            return Ok(());
+        }
+        if self.windows.len() >= 128 {
+            return Err(io::Error::other("Too many remote windows"));
+        }
+        let mut attrs = Native::default_attributes()
+            .with_title(title(&info))
+            .with_inner_size(size)
+            .with_visible(false)
+            .with_active(!info.popup)
+            .with_resizable(!info.popup)
+            .with_decorations(!info.popup);
+        if let Some(p) = position {
+            attrs = attrs.with_position(p);
+        }
+        #[cfg(windows)]
+        {
+            use winit::{
+                platform::windows::WindowAttributesExtWindows,
+                raw_window_handle::{HasWindowHandle, RawWindowHandle},
+            };
+            if let Some(p) = info.parent.and_then(|id| self.windows.get(&id))
+                && let Ok(handle) = p.window.window_handle()
+                && let RawWindowHandle::Win32(raw) = handle.as_raw()
+            {
+                attrs = attrs
+                    .with_owner_window(raw.hwnd.get())
+                    .with_skip_taskbar(info.popup);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if info.popup {
+            use winit::platform::x11::WindowAttributesExtX11;
+            attrs = attrs.with_override_redirect(true);
+        }
+        let window = Arc::new(el.create_window(attrs).map_err(describe)?);
+        let ctx = softbuffer::Context::new(window.clone()).map_err(describe)?;
+        let surface = softbuffer::Surface::new(&ctx, window.clone()).map_err(describe)?;
+        self.windows.insert(
+            info.id,
+            Local {
+                window,
+                surface,
+                info,
+                pixels: vec![0; count],
+                dirty: false,
+                shown: false,
+                pointer: (0, 0),
+                requested: None,
+            },
+        );
+        Ok(())
+    }
+    fn packet(&mut self, el: &ActiveEventLoop, Packet(msg, bytes): Packet) -> io::Result<()> {
+        match msg {
+            Update::Show(info) => self.show(el, info)?,
+            Update::Hide(id) => {
+                self.windows.remove(&id);
+            }
+            Update::Pixels => {
+                self.frame_bytes = self.frame_bytes.saturating_add(bytes.len());
+                let mut batch = bytes.as_slice();
+                // A short row-copy instruction can cover many pixels. Limit
+                // the work per packet as well as the decompressed byte count.
+                let mut remaining = wire::MAX_PIXELS * 3;
+                while !batch.is_empty() {
+                    let (id, a, patch) = wire::take(&mut batch)?;
+                    remaining = remaining
+                        .checked_sub(a.bytes() / 4)
+                        .ok_or_else(|| io::Error::other("Excessive display work"))?;
+                    if let Some(w) = self.windows.get_mut(&id) {
+                        patch.apply(a, w.info.w, w.info.h, &mut w.pixels)?;
+                        w.dirty = true;
+                    }
+                }
+            }
+            Update::Present(seq) => {
+                for w in self.windows.values_mut().filter(|w| w.dirty) {
+                    if !w.shown {
+                        w.window.set_visible(true);
+                        w.shown = true;
+                    }
+                    w.window.request_redraw();
+                }
+                // A separate SSH message for every tiny frame can cost
+                // more than the update. Acknowledge at least every second
+                // frame, well within the server's three-frame limit. Keep
+                // immediate feedback for large frames and congestion.
+                self.deferred_ack = !self.deferred_ack && self.frame_bytes < 4096;
+                self.frame_bytes = 0;
+                if !self.deferred_ack {
+                    self.send(Input::Ack(seq));
+                }
+            }
+            Update::Clipboard(s) => {
+                if let Some(cb) = &mut self.clipboard
+                    && s.len() <= wire::MAX_CLIP
+                    && cb.set_text(&s).is_ok()
+                {
+                    self.last_text = Some(s);
+                }
+            }
+            Update::Cursor {
+                width,
+                height,
+                x,
+                y,
+                argb,
+            } => {
+                if width > 128
+                    || height > 128
+                    || x >= width
+                    || y >= height
+                    || argb.len() != usize::from(width) * usize::from(height)
+                {
+                    return Err(io::Error::other("Invalid cursor dimensions"));
+                }
+                let pixels: Vec<u8> = argb
+                    .into_iter()
+                    .flat_map(|p| {
+                        let [a, r, g, b] = p.to_be_bytes();
+                        [r, g, b, a]
+                    })
+                    .collect();
+                if let Ok(source) =
+                    winit::window::CustomCursor::from_rgba(pixels, width, height, x, y)
+                {
+                    let cursor = el.create_custom_cursor(source);
+                    for w in self.windows.values() {
+                        w.window.set_cursor(cursor.clone());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+impl ApplicationHandler<()> for Viewer {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if !self.ready {
+            self.ready = true;
+            if self.clipboard.is_some() {
+                self.send(Input::ShareClipboard);
+            }
+            el.set_control_flow(ControlFlow::Wait);
+        }
+    }
+    fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {
+        loop {
+            match self.packets.try_recv() {
+                Ok(msg) => {
+                    if self.packet(el, msg).is_err() {
+                        el.exit();
+                        break;
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    el.exit();
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+            }
+        }
+    }
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if let Some(clip) = &mut self.clipboard {
+            let period = Duration::from_millis(350);
+            if self.last_poll.elapsed() >= period {
+                self.last_poll = Instant::now();
+                if let Ok(s) = clip.get_text()
+                    && s.len() <= wire::MAX_CLIP
+                    && self.last_text.as_ref() != Some(&s)
+                {
+                    self.last_text = Some(s.clone());
+                    self.send(Input::Clipboard(s));
+                }
+            }
+            el.set_control_flow(ControlFlow::WaitUntil(self.last_poll + period));
+        }
+        self.flush_input();
+    }
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(w) = self.windows.values_mut().find(|w| w.window.id() == id) else {
+            return;
+        };
+        let id = w.info.id;
+        let (x, y) = w.pointer;
+        let event = match event {
+            WindowEvent::RedrawRequested => {
+                if w.draw().is_err() {
+                    el.exit();
+                }
+                return;
+            }
+            WindowEvent::CloseRequested => Input::Close(id),
+            WindowEvent::Focused(active) => Input::Focus(id, active),
+            WindowEvent::Resized(size) if !w.info.popup => {
+                let logical = size.to_logical::<u32>(w.window.scale_factor());
+                let (width, height) = (
+                    logical.width.min(3840) as u16,
+                    logical.height.min(2160) as u16,
+                );
+                if width == 0
+                    || height == 0
+                    || (width, height) == (w.info.w, w.info.h)
+                    || w.requested == Some((width, height))
+                {
+                    return;
+                }
+                w.requested = Some((width, height));
+                Input::Resize(id, width, height)
+            }
+            WindowEvent::Moved(pos) if !w.info.popup => {
+                let pos = pos.to_logical::<i32>(w.window.scale_factor());
+                Input::Move(id, pos.x, pos.y)
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                w.pointer = w.logical(position.x, position.y);
+                Input::Point(id, w.pointer.0, w.pointer.1)
+            }
+            WindowEvent::MouseInput { button, state, .. } => {
+                let button = match button {
+                    MouseButton::Left => 1,
+                    MouseButton::Middle => 2,
+                    MouseButton::Right => 3,
+                    MouseButton::Back => 8,
+                    MouseButton::Forward => 9,
+                    _ => return,
+                };
+                Input::Button(id, x, y, button, state.is_pressed())
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(dx, dy) => (dx, dy),
+                    MouseScrollDelta::PixelDelta(p) => (p.x as f32 / 50., p.y as f32 / 50.),
+                };
+                let (n, b) = if dy.abs() >= dx.abs() {
+                    (dy.abs(), if dy > 0. { 4 } else { 5 })
+                } else {
+                    (dx.abs(), if dx > 0. { 7 } else { 6 })
+                };
+                Input::Wheel(id, x, y, b, (n.ceil() as u8).min(10))
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } => {
+                let Some(code) = keycode(event.physical_key) else {
+                    return;
+                };
+                let ch = event.text.as_ref().and_then(|s| s.chars().next());
+                Input::Key(id, code, event.state.is_pressed(), ch)
+            }
+            _ => return,
+        };
+        self.send(event);
+    }
+}
+
+fn read_packets(
+    mut reader: impl Read,
+    tx: &mpsc::SyncSender<Packet>,
+    proxy: &winit::event_loop::EventLoopProxy<()>,
+) -> io::Result<()> {
+    loop {
+        let (update, body) = wire::read_update(&mut reader)?;
+        tx.send(Packet(update, body)).map_err(describe)?;
+        proxy.send_event(()).map_err(describe)?;
+    }
+}
+pub(super) fn run(clipboard: bool) -> io::Result<()> {
+    let start = || -> io::Result<_> {
+        wire::read::<wire::Hello>(&mut io::stdin().lock())?.check()?;
+        let el = EventLoop::new().map_err(describe)?;
+        let clipboard = if clipboard {
+            Some(arboard::Clipboard::new().map_err(describe)?)
+        } else {
+            None
+        };
+        Ok((el, clipboard))
+    };
+    let result = start();
+    wire::send(
+        &mut io::stdout(),
+        &wire::Hello::new(result.as_ref().err().map(|e| e.to_string())),
+    )?;
+    io::stdout().flush()?;
+    let (el, clipboard) = result?;
+    let (tx, packets) = mpsc::sync_channel(32);
+    let proxy = el.create_proxy();
+    thread::spawn(move || {
+        let _ = read_packets(io::stdin().lock(), &tx, &proxy);
+        drop(tx);
+        let _ = proxy.send_event(());
+    });
+    let (input, rx) = mpsc::sync_channel::<Vec<Input>>(32);
+    thread::spawn(move || {
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        for batch in rx {
+            for msg in batch {
+                if wire::send(&mut out, &msg).is_err() {
+                    return;
+                }
+            }
+            if out.flush().is_err() {
+                break;
+            }
+        }
+    });
+    let mut viewer = Viewer {
+        windows: Default::default(),
+        clipboard,
+        last_text: None,
+        packets,
+        input,
+        pending: Vec::new(),
+        frame_bytes: 0,
+        deferred_ack: false,
+        last_poll: Instant::now(),
+        ready: false,
+    };
+    el.run_app(&mut viewer).map_err(describe)
+}

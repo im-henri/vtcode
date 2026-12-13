@@ -76,7 +76,9 @@ pub(crate) struct Launch {
 // Matching a running transport still compares the actual commands.
 impl PartialEq for Launch {
     fn eq(&self, other: &Self) -> bool {
-        self.program == other.program && self.args == other.args
+        self.program == other.program
+            && self.args == other.args
+            && self.startup.gui == other.startup.gui
     }
 }
 impl Eq for Launch {}
@@ -119,7 +121,8 @@ impl Recipe {
             install_dir: startup.install_dir.clone(),
             launch_prefix: startup.launch_prefix.clone(),
             shell: startup.shell.clone(),
-            remote_command: if *startup != Default::default() || remote == "vtcode --headless" {
+            gui: startup.gui,
+            remote_command: if startup.has_launch_settings() || remote == "vtcode --headless" {
                 String::new()
             } else {
                 remote.into()
@@ -236,7 +239,19 @@ impl Launch {
                 io.attached,
                 &trace,
             )
-            .map(|client| recipe.launch.workspace(client));
+            .and_then(|client| {
+                let launch = &recipe.launch;
+                if launch.startup.gui.enabled() {
+                    use sha2::{Digest, Sha256};
+                    let mut hash = Sha256::new();
+                    hash.update(launch.legacy_identity());
+                    hash.update(client.hello().root_uri.as_bytes());
+                    let key = format!("{:x}", hash.finalize());
+                    crate::gui::attach(&client, &key[..32], launch.startup.gui)
+                        .map_err(|e| io::Error::other(format!("Remote GUI: {e}")))?;
+                }
+                Ok(launch.workspace(client))
+            });
             if let Err(error) = &result {
                 trace.event("Setup failed", &error.to_string());
             }
