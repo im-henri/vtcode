@@ -1,6 +1,5 @@
-//! Bounded printable frames survive SSH PTYs and scheduler hops. No escape
-//! sequences or raw input records travel on the editing protocol. JSON is
-//! compressed before framing; chunks are small enough for canonical PTYs too.
+//! Bounded printable frames survive SSH PTYs and scheduler hops. Direct
+//! display output can opt into byte stuffing on a non-terminal channel.
 use super::*;
 use std::{
     collections::HashMap,
@@ -255,7 +254,7 @@ struct Packet {
     offset: usize,
     event: bool,
     interactive: bool,
-    display: Option<u64>,
+    display: Option<(u64, bool)>,
     search: bool,
     order: Option<Order>,
     serial: u64,
@@ -270,6 +269,7 @@ pub(crate) struct OutputQueue {
     next_packet: u64,
     orders: HashMap<Order, u64>,
     frame: String,
+    direct_frame: Vec<u8>,
     interactive_turns: u8,
 }
 
@@ -356,8 +356,13 @@ impl OutputQueue {
         };
         let mut response = response;
         let mut display = None;
-        let mut data = if let Ok(Reply::DisplayData { process, bytes }) = &mut response.result {
-            display = Some(*process);
+        let mut data = if let Ok(Reply::DisplayData {
+            process,
+            bytes,
+            direct,
+        }) = &mut response.result
+        {
+            display = Some((*process, *direct));
             std::mem::take(bytes)
         } else {
             encode(&response).or_else(|error| {
@@ -448,7 +453,17 @@ impl OutputQueue {
         // Small process events finish promptly. Larger notifications (such as
         // a history page) have unique transfer IDs and rotate with file replies.
         loop {
-            let end = if let Some(process) = packet.display {
+            let end = if let Some((process, true)) = packet.display {
+                let end = (packet.offset + PROCESS_CHUNK).min(packet.data.len());
+                write_direct_display(
+                    writer,
+                    &mut self.direct_frame,
+                    session,
+                    process,
+                    &packet.data[packet.offset..end],
+                )?;
+                end
+            } else if let Some((process, false)) = packet.display {
                 use std::fmt::Write as _;
                 let end = (packet.offset + PROCESS_CHUNK).min(packet.data.len());
                 self.frame.clear();
@@ -489,6 +504,47 @@ impl OutputQueue {
     }
 }
 
+// Only server-to-client display traffic can use this form. Even with
+// ssh -T the client's local login PTY can expand LF to CRLF or expand tabs.
+// Quote those bytes, terminal escapes and the quote byte itself. Preserve
+// the full session identifier and the same chunk/credit limits as Base64.
+const QUOTE: u8 = 0xff;
+// Keep even truncated or stale display records out of transport diagnostics.
+const DIRECT: &str = "VTCR!";
+fn quoted(b: u8) -> bool {
+    matches!(
+        b,
+        b'\n' | b'\r' | b'\t' | 7 | 17 | 19 | 27 | 0x9b | 0x9d | QUOTE
+    )
+}
+fn write_direct_display(
+    writer: &mut impl Write,
+    frame: &mut Vec<u8>,
+    session: u64,
+    process: u64,
+    bytes: &[u8],
+) -> io::Result<()> {
+    frame.clear();
+    frame.reserve(32 + bytes.len());
+    frame.extend_from_slice(DIRECT.as_bytes());
+    let mut tag = [0; 11];
+    URL_SAFE_NO_PAD
+        .encode_slice(session.to_be_bytes(), &mut tag)
+        .unwrap();
+    frame.extend_from_slice(&tag);
+    write!(frame, ":{process:x}:")?;
+    for &b in bytes {
+        if quoted(b) {
+            frame.push(QUOTE);
+            frame.push(b ^ 0x40);
+        } else {
+            frame.push(b);
+        }
+    }
+    frame.push(b'\n');
+    writer.write_all(frame)
+}
+
 struct PendingMessage {
     expected: usize,
     encoding: Encoding,
@@ -497,11 +553,50 @@ struct PendingMessage {
 
 pub(crate) struct Decoder {
     prefix: String,
+    direct_prefix: Option<String>,
     pending: HashMap<u64, PendingMessage>,
     bytes: usize,
     chunk: [u8; CHUNK + 3],
 }
 impl Decoder {
+    pub(super) fn direct_display(&self, line: &[u8]) -> io::Result<Option<(u64, Vec<u8>)>> {
+        let Some(body) = self
+            .direct_prefix
+            .as_ref()
+            .and_then(|p| line.strip_prefix(p.as_bytes()))
+        else {
+            return Ok(None);
+        };
+        let bad = || io::Error::other("Invalid direct display record");
+        let body = body.strip_suffix(b"\n").ok_or_else(bad)?;
+        let body = body.strip_suffix(b"\r").unwrap_or(body);
+        let end = memchr::memchr(b':', body).ok_or_else(bad)?;
+        let data = &body[end + 1..];
+        if !(1..=16).contains(&end) || !(1..=2 * PROCESS_CHUNK).contains(&data.len()) {
+            return Err(bad());
+        }
+        let id = std::str::from_utf8(&body[..end]).map_err(|_| bad())?;
+        let process = u64::from_str_radix(id, 16).map_err(|_| bad())?;
+        let mut bytes = Vec::with_capacity(data.len().min(PROCESS_CHUNK));
+        let mut data = data.iter().copied();
+        while let Some(b) = data.next() {
+            if bytes.len() == PROCESS_CHUNK {
+                return Err(bad());
+            }
+            if b == QUOTE {
+                let raw = data.next().ok_or_else(bad)? ^ 0x40;
+                if !quoted(raw) {
+                    return Err(bad());
+                }
+                bytes.push(raw);
+            } else if quoted(b) {
+                return Err(bad());
+            } else {
+                bytes.push(b);
+            }
+        }
+        Ok(Some((process, bytes)))
+    }
     pub(super) fn process<'a>(&self, line: &'a [u8]) -> io::Result<Option<(u64, &'a str)>> {
         if line.len() > MAX_LINE {
             return Err(io::Error::other("Remote frame exceeds limit"));
@@ -528,6 +623,8 @@ impl Decoder {
     pub(crate) fn new(direction: char, session: u64) -> Self {
         Self {
             prefix: format!("{PREFIX}{direction}:{session:016x}:"),
+            direct_prefix: (direction == 'S')
+                .then(|| format!("{DIRECT}{}:", URL_SAFE_NO_PAD.encode(session.to_be_bytes()))),
             pending: HashMap::new(),
             bytes: 0,
             chunk: [0; CHUNK + 3],

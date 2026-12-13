@@ -716,12 +716,23 @@ impl Service {
                 cwd,
                 terminal,
                 output_window,
+                direct_display,
             } => {
                 let cwd = cwd.resolve(&self.root)?;
                 self.processes
                     .as_mut()
                     .ok_or_else(|| io::Error::other("Remote process transport unavailable"))?
-                    .spawn(process, &program, &args, &cwd, terminal, output_window)?;
+                    .spawn(
+                        process,
+                        &program,
+                        &args,
+                        &cwd,
+                        terminal,
+                        super::process::OutputSettings {
+                            window: output_window,
+                            direct_display,
+                        },
+                    )?;
                 Ok(Reply::Done)
             }
             Command::ProcessInput { process, data } => {

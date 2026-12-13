@@ -70,7 +70,7 @@ impl Viewer {
         wire::send_input(input, &event).unwrap();
         input.flush().unwrap();
     }
-    // Read one unacknowledged repaint of the 128x128 test tile.
+    // Read one unacknowledged repaint of the test window.
     fn tile(&self) -> (u64, Vec<u8>) {
         let mut pixels = vec![];
         let start = Instant::now();
@@ -83,10 +83,10 @@ impl Viewer {
                 Update::Pixels => {
                     let mut batch = data.as_slice();
                     let (_, area, body) = wire::take(&mut batch).unwrap();
-                    assert_eq!((area.x, area.y, area.w, area.h), (0, 0, 128, 128));
+                    assert_eq!((area.x, area.y, area.w, area.h), (0, 0, 256, 128));
                     assert!(batch.is_empty());
-                    let mut rgb = vec![0; 128 * 128];
-                    body.apply(area, 128, 128, &mut rgb).unwrap();
+                    let mut rgb = vec![0; 256 * 128];
+                    body.apply(area, 256, 128, &mut rgb).unwrap();
                     pixels.extend(rgb.into_iter().flat_map(u32::to_le_bytes));
                 }
                 Update::Present(seq) => return (seq, pixels),
@@ -193,6 +193,7 @@ fn private_display_input_damage_and_reconnect() {
     .unwrap();
     viewer.send(Input::Dpi(144));
     viewer.send(Input::Dpi(u16::MAX));
+    viewer.send(Input::WindowIcons);
     let id = c.generate_id().unwrap();
     let mask = EventMask::BUTTON_PRESS | EventMask::KEY_PRESS;
     c.create_window(
@@ -213,9 +214,52 @@ fn private_display_input_damage_and_reconnect() {
     .unwrap()
     .check()
     .unwrap();
+    let icon = c
+        .intern_atom(false, b"_NET_WM_ICON")
+        .unwrap()
+        .reply()
+        .unwrap()
+        .atom;
+    let set_icon = |data: &[u32]| {
+        c.change_property32(PropMode::REPLACE, id, icon, AtomEnum::CARDINAL, data)
+            .unwrap()
+            .check()
+            .unwrap();
+    };
+    // Choose a useful size from several EWMH images. A transparent
+    // neighbour must not tint the visible pixel when downsampling.
+    let mut images = vec![1, 1, 0xff0000ff, 128, 128];
+    images.extend((0..128 * 128).map(|i| if i % 2 == 0 { 0xff123456 } else { 0x00ff0000 }));
+    set_icon(&images);
     c.map_window(id).unwrap().check().unwrap();
     viewer.until(|msg, _| matches!(msg,Update::Show(w) if w.id==id && w.w==256));
-    viewer.until(|msg, _| matches!(msg, Update::Present(_)));
+    // The first repaint can race with the viewer's icon request.
+    let (mut got_icon, mut painted) = (false, false);
+    viewer.until(|msg, rgba| {
+        if let Update::Icon {
+            id: window,
+            width,
+            height,
+            ..
+        } = msg
+        {
+            assert_eq!((*window, *width, *height), (id, 64, 64));
+            assert_eq!(rgba, [0x12, 0x34, 0x56, 128].repeat(64 * 64));
+            got_icon = true;
+        }
+        painted |= matches!(msg, Update::Present(_));
+        got_icon && painted
+    });
+    set_icon(&images);
+    set_icon(&[1, 1, 0x804321ab]);
+    viewer.until(|msg, rgba| {
+        if let Update::Icon { id: window, .. } = msg {
+            assert_eq!(*window, id);
+            assert_eq!(rgba, [0x43, 0x21, 0xab, 0x80]);
+            return true;
+        }
+        false
+    });
     let gc = c.generate_id().unwrap();
     c.create_gc(gc, id, &CreateGCAux::new().foreground(0x765432))
         .unwrap();
@@ -249,14 +293,14 @@ fn private_display_input_damage_and_reconnect() {
     // Withhold acknowledgements like a slow client. A busy region may
     // lose detail, but a quiet one must converge without further damage.
     let mut pending = Vec::new();
-    let mut image = vec![0; 128 * 128 * 4];
+    let mut image = vec![0; 256 * 128 * 4];
     let mut seed = 12345678u32;
     for frame in 0..3 {
         for pixel in image.as_chunks_mut::<4>().0 {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             pixel.copy_from_slice(&(seed >> 8).to_le_bytes());
         }
-        c.put_image(ImageFormat::Z_PIXMAP, id, gc, 128, 128, 0, 0, 0, 24, &image)
+        c.put_image(ImageFormat::Z_PIXMAP, id, gc, 256, 128, 0, 0, 0, 24, &image)
             .unwrap()
             .check()
             .unwrap();
@@ -335,6 +379,17 @@ fn private_display_input_damage_and_reconnect() {
     drop(viewer);
     let mut viewer = Viewer::open(&key);
     viewer.until(|msg, _| matches!(msg,Update::Show(w) if w.id==id && w.w==300));
+    // The viewer may reconnect after the windows have already been sent.
+    viewer.send(Input::WindowIcons);
+    viewer.until(|msg, rgba| {
+        matches!(msg, Update::Icon { id: w, .. } if *w == id) && rgba == [0x43, 0x21, 0xab, 0x80]
+    });
+    c.delete_property(id, icon).unwrap().check().unwrap();
+    viewer.until(|msg, rgba| {
+        matches!(msg, Update::Icon {id:w, width:0, height:0, len:0} if *w == id) && rgba.is_empty()
+    });
+    // An invalid icon advertised by a client cannot tear down the display.
+    set_icon(&[u32::MAX, u32::MAX, 0xff000000]);
     // Resizing an inactive window must not steal focus or interrupt
     // keyboard input in the active one.
     let other = c.generate_id().unwrap();
@@ -419,19 +474,22 @@ fn private_display_input_damage_and_reconnect() {
 // Reconstruct from actual messages. The viewport includes short edge tiles,
 // a fixed header/footer, and a pixel that changes independently of scrolling.
 fn scroll_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32, gc: u32) {
-    const W: u16 = 241;
-    const H: u16 = 259;
+    // Two full tile rows at this width expand beyond MAX_BLOCK. The
+    // encoder has to split coalesced copies to keep them decodable.
+    const W: u16 = 1057;
+    const H: u16 = 585;
     viewer.send(Input::Resize(id, W, H));
     viewer.until(|msg, _| matches!(msg,Update::Show(w) if w.id==id && (w.w,w.h)==(W,H)));
     let mut rendered = vec![0; usize::from(W) * usize::from(H)];
+    let mut full_width_copy = false;
     for (frame, offset) in [0u32, 13, 26, 10, 2, 43].into_iter().enumerate() {
-        let expected: Vec<u32> = (0..H)
+        let mut expected: Vec<u32> = (0..H)
             .flat_map(|y| {
                 (0..W).map(move |x| {
-                    if !(10..249).contains(&y) {
+                    if !(10..H - 10).contains(&y) {
                         return 0x325678;
                     }
-                    if (x, y) == (161, 170) {
+                    if (x, y) == (341, 170) {
                         return frame as u32;
                     }
                     let line = u32::from(y) + offset;
@@ -440,10 +498,26 @@ fn scroll_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32, gc: u32) {
             })
             .collect();
         let bytes: Vec<_> = expected.iter().flat_map(|p| p.to_le_bytes()).collect();
-        c.put_image(ImageFormat::Z_PIXMAP, id, gc, W, H, 0, 0, 0, 24, &bytes)
-            .unwrap()
-            .check()
+        // Keep individual requests under X11's ordinary request size.
+        // The server should see one repaint across all the tiles.
+        c.grab_server().unwrap();
+        for (i, rows) in bytes.chunks(usize::from(W) * 4 * 50).enumerate() {
+            let h = (rows.len() / (usize::from(W) * 4)) as u16;
+            c.put_image(
+                ImageFormat::Z_PIXMAP,
+                id,
+                gc,
+                W,
+                h,
+                0,
+                (i * 50) as i16,
+                0,
+                24,
+                rows,
+            )
             .unwrap();
+        }
+        c.ungrab_server().unwrap().check().unwrap();
         let mut copied = 0;
         viewer.until(|msg, mut batch| {
             if let Update::Pixels = msg {
@@ -452,6 +526,7 @@ fn scroll_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32, gc: u32) {
                     assert_eq!(window, id);
                     if let wire::Patch::Rows(_) = patch {
                         copied += area.bytes();
+                        full_width_copy |= area.w == W;
                     }
                     patch.apply(area, W, H, &mut rendered).unwrap();
                 }
@@ -464,5 +539,48 @@ fn scroll_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32, gc: u32) {
                 "too little reuse on frame {frame}: {copied} bytes"
             );
         }
+        // Small edits cross both tile boundaries. The next scroll must
+        // still be able to use untouched rows from the same cached tiles.
+        if frame == 1 {
+            let rects = [
+                Rectangle {
+                    x: 247,
+                    y: 121,
+                    width: 43,
+                    height: 11,
+                },
+                Rectangle {
+                    x: 271,
+                    y: 143,
+                    width: 7,
+                    height: 2,
+                },
+            ];
+            let color = 0xff23cd;
+            c.change_gc(gc, &ChangeGCAux::new().foreground(color))
+                .unwrap();
+            c.poly_fill_rectangle(id, gc, &rects)
+                .unwrap()
+                .check()
+                .unwrap();
+            for r in rects {
+                for y in r.y as u16..r.y as u16 + r.height {
+                    let start = usize::from(y) * usize::from(W) + r.x as usize;
+                    expected[start..start + usize::from(r.width)].fill(color);
+                }
+            }
+            viewer.until(|msg, mut batch| {
+                if let Update::Pixels = msg {
+                    while !batch.is_empty() {
+                        let (window, area, patch) = wire::take(&mut batch).unwrap();
+                        assert_eq!(window, id);
+                        assert!(area.y >= 121 && area.y + area.h <= 145);
+                        patch.apply(area, W, H, &mut rendered).unwrap();
+                    }
+                }
+                matches!(msg, Update::Present(_)) && rendered == expected
+            });
+        }
     }
+    assert!(full_width_copy, "adjacent scroll tiles were never combined");
 }

@@ -6,18 +6,23 @@ pub const MAX_DIM: u16 = 8192;
 pub const MAX_PIXELS: usize = 32 * 1024 * 1024;
 pub const MAX_CLIP: usize = 1024 * 1024;
 pub const MAX_BLOCK: usize = 1024 * 1024;
+pub const ICON_SIZE: u16 = 64;
 const MAX_CONTROL: usize = MAX_CLIP * 6 + 64;
 const VERSION: u8 = 5;
 #[derive(Serialize, Deserialize)]
 pub struct Hello {
     version: u8,
     error: Option<String>,
+    // Older v5 viewers ignore this field and never request icon updates.
+    #[serde(default)]
+    pub window_icons: bool,
 }
 impl Hello {
     pub fn new(error: Option<String>) -> Self {
         Self {
             version: VERSION,
             error,
+            window_icons: true,
         }
     }
     pub fn check(self) -> io::Result<()> {
@@ -74,6 +79,14 @@ pub fn dimensions(w: u16, h: u16) -> bool {
 pub enum Update {
     Show(Window),
     Hide(u32),
+    // A standalone compressed RGBA image follows this control. All zero
+    // dimensions and length restore the inherited or built-in icon.
+    Icon {
+        id: u32,
+        width: u16,
+        height: u16,
+        len: u32,
+    },
     #[serde(skip)]
     Pixels,
     Present(u64),
@@ -88,6 +101,7 @@ pub enum Update {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Input {
+    WindowIcons,
     Dpi(u16),
     Ack(u64),
     Receipt(u64),
@@ -229,7 +243,28 @@ impl Decoder {
             return Ok((Update::Present(u64::from(tag) & SEQ_MASK), Vec::new()));
         }
         if tag & BINARY == 0 {
-            return Ok((control(r, tag as usize)?, Vec::new()));
+            let update = control(r, tag as usize)?;
+            if let Update::Icon {
+                width, height, len, ..
+            } = update
+                && (width, height, len) != (0, 0, 0)
+            {
+                if !(1..=ICON_SIZE).contains(&width)
+                    || !(1..=ICON_SIZE).contains(&height)
+                    || !(1..=20 * 1024).contains(&len)
+                {
+                    return Err(io::Error::other("Invalid window icon dimensions"));
+                }
+                let expected = usize::from(width) * usize::from(height) * 4;
+                let mut packed = vec![0; len as usize];
+                r.read_exact(&mut packed)?;
+                let pixels = zstd::bulk::decompress(&packed, expected)?;
+                if pixels.len() != expected {
+                    return Err(io::Error::other("Incomplete window icon"));
+                }
+                return Ok((update, pixels));
+            }
+            return Ok((update, Vec::new()));
         }
         let len = (tag & !(BINARY | COMPRESSED)) as usize;
         if !(5..=MAX_BLOCK + 4100).contains(&len) {
@@ -379,6 +414,11 @@ impl Patch<'_> {
             Self::Rows(y) => {
                 if !(Area { y, ..a }).fits(w, h) {
                     return Err(invalid());
+                }
+                if width == stride {
+                    let src = start(y);
+                    pixels.copy_within(src..src + width * usize::from(a.h), start(a.y));
+                    return Ok(());
                 }
                 // Like memmove, read the trailing rows first when moving down.
                 for i in 0..a.h {

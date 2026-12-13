@@ -437,6 +437,10 @@ pub(crate) enum Command {
         /// Older peers omit this and retain the original 64 KiB window.
         #[serde(default)]
         output_window: usize,
+        /// A direct client can read escaped display bytes without an OSC
+        /// envelope. Older peers keep using the printable display records.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        direct_display: bool,
     },
     ProcessInput {
         process: u64,
@@ -773,11 +777,12 @@ pub(crate) enum Reply {
         data: String,
     },
     // Internal to the server's ordered output queue. The display has its
-    // own printable process records, so these bytes never enter JSON.
+    // own process records, so these bytes never enter JSON.
     #[serde(skip)]
     DisplayData {
         process: u64,
         bytes: Vec<u8>,
+        direct: bool,
     },
     ProcessEnd {
         process: u64,

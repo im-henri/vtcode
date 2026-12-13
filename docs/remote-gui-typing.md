@@ -1,11 +1,29 @@
 # Typing and terminal scrolling over SSH
 
+## Direct SSH traffic after display framing changes
+
+The table compares release builds before and after the capture and transport
+changes, starting from `30d57595`. Each figure is the mean total encrypted
+SSH bytes in both directions for 25 inputs in one WSL loopback run.
+The benchmark verified the source and viewer pixels at the start and end.
+
+| Input | Before | After | Reduction |
+|---|---:|---:|---:|
+| xterm key | 267 | 218 | 18% |
+| xterm log line | 553 | 418 | 24% |
+| Firefox key | 309 | 257 | 17% |
+| Firefox scroll, animation disabled | 15,915 | 10,961 | 31% |
+
+These runs measured bandwidth. Median input latency changed by less
+than 0.3 ms in each case. The forced PTY check used 737 bytes per xterm
+log line. The printable encoding stays available for PTYs and older peers.
+
+## Earlier release results on loopback
+
 VTCode used 75% fewer bytes than lossless TigerVNC Tight per xterm log
 line and 9% fewer per xterm keystroke. Both actions reached the viewer
 faster with VTCode. In Firefox, typing took about 2 ms longer with VTCode
 despite using 11% fewer bytes.
-
-## Release results on loopback
 
 Each cell is the median of three runs. The backend order rotated between
 runs. Bytes and CPU time are per-input means within each run. The two

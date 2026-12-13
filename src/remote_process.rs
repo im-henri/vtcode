@@ -27,6 +27,17 @@ pub(super) struct CreditBatch {
     pending: usize,
     threshold: usize,
 }
+pub(super) struct OutputSettings {
+    pub window: usize,
+    pub direct_display: bool,
+}
+
+#[derive(Clone, Copy)]
+enum OutputFormat {
+    Process,
+    PrintableDisplay,
+    DirectDisplay,
+}
 pub(super) fn compact_display(
     program: &str,
     args: &[String],
@@ -197,16 +208,16 @@ impl Manager {
             lifetime,
         }
     }
-    pub(crate) fn spawn(
+    pub(super) fn spawn(
         &mut self,
         id: u64,
         program: &str,
         args: &[String],
         cwd: &Path,
         terminal: Option<(u16, u16)>,
-        output_window: usize,
+        settings: OutputSettings,
     ) -> io::Result<()> {
-        let window = output_window.max(WINDOW);
+        let window = settings.window.max(WINDOW);
         if window > OUTPUT_WINDOW {
             return Err(io::Error::other(
                 "Remote process output window exceeds limit",
@@ -326,7 +337,14 @@ impl Manager {
         };
         let input_child = child.clone();
         let input_output = self.output.clone();
-        let compact = compact_display(program, args, terminal);
+        use std::io::IsTerminal;
+        let format = if !compact_display(program, args, terminal) {
+            OutputFormat::Process
+        } else if settings.direct_display && !io::stdout().is_terminal() {
+            OutputFormat::DirectDisplay
+        } else {
+            OutputFormat::PrintableDisplay
+        };
         let mut credits = CreditBatch::new(program, args, terminal);
         std::thread::Builder::new()
             .name("remote-tool-input".into())
@@ -369,7 +387,7 @@ impl Manager {
                 } else {
                     OUTPUT_BLOCK
                 };
-                let result = stream_output(id, reader, &output_flow, &output, block, compact);
+                let result = stream_output(id, reader, &output_flow, &output, block, format);
                 output_flow.0.lock().unwrap().closed = true;
                 output_flow.1.notify_all();
                 let _ = output.send(Response {
@@ -441,7 +459,7 @@ fn stream_output(
     flow: &Credits,
     output: &Output,
     block: usize,
-    compact: bool,
+    format: OutputFormat,
 ) -> io::Result<()> {
     let mut buffer = vec![0; block];
     loop {
@@ -464,9 +482,10 @@ fn stream_output(
         output
             .send(Response {
                 id: 0,
-                result: Ok(if compact {
+                result: Ok(if !matches!(format, OutputFormat::Process) {
                     Reply::DisplayData {
                         process: id,
+                        direct: matches!(format, OutputFormat::DirectDisplay),
                         bytes: buffer[..count].to_vec(),
                     }
                 } else {
@@ -495,6 +514,7 @@ pub(crate) struct Reader {
 }
 pub(super) struct Stream {
     pub(super) compact: bool,
+    pub(super) direct_display: bool,
     pub state: Mutex<StreamState>,
     pub ready: Condvar,
     pub wake: crate::background::UiWake,
@@ -523,6 +543,7 @@ impl Stream {
     pub(super) fn new(wake: crate::background::UiWake) -> Self {
         Self {
             compact: false,
+            direct_display: false,
             state: Mutex::new(StreamState {
                 chunks: Default::default(),
                 bytes: 0,

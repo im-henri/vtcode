@@ -155,14 +155,22 @@ no system X server, GPU, extra listening port or internet access. The display
 runs where the headless service runs, including inside a scheduler allocation.
 A separate job on another node cannot use that display.
 
+When an application publishes an X11 window icon (`_NET_WM_ICON`), VTCode
+uses it for the local window and the Windows taskbar. The icon is sent
+when the window opens or reconnects and whenever the icon changes. Windows
+without an icon use their parent's icon when available or a blue VT mark.
+
 The private display handles X11 requests there. VTCode can reuse matching
 rows in the local window when you scroll. It sends changes over the existing
 SSH connection and returns keyboard and pointer input. Update both ends
 together when the GUI protocol changes. During congestion, rapidly changing
 images may briefly lose detail.
 Applications that require GLX, direct GPU access or Wayland may fail to start.
-The virtual screen is 3840 × 2160. Linux clients need a working local X
-desktop with XKB support.
+The virtual screen is 3840 × 2160. Its framebuffer uses about 32 MiB on
+the remote host. VTCode captures changes in each application window and
+reuses pixels already on the client when scrolling. Network traffic depends
+on the window contents and what changes. Linux clients need a working local
+X desktop with XKB support.
 
 VTCode displays X11 pixels at native resolution. At connection time it
 sets the private display's Xft font DPI from the primary monitor. For

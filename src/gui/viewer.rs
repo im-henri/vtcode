@@ -12,13 +12,39 @@ use winit::{
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
     platform::scancode::PhysicalKeyExtScancode,
-    window::{Window as Native, WindowId},
+    window::{Icon, Window as Native, WindowId},
 };
+
+// A small VT monogram for applications without an X11 icon. Draw it once
+// per viewer so no desktop icon theme or image decoder is required.
+fn vtcode_icon() -> Option<Icon> {
+    let mut rgba = Vec::with_capacity(64 * 64 * 4);
+    for y in 0i32..64 {
+        for x in 0i32..64 {
+            let dx = x - x.clamp(12, 51);
+            let dy = y - y.clamp(12, 51);
+            let pixel = if dx * dx + dy * dy > 144 {
+                [0, 0, 0, 0]
+            } else if (16..48).contains(&y) && (3 * (x - 18).abs() - (48 - y)).abs() <= 10 {
+                [78, 228, 245, 255]
+            } else if ((33..58).contains(&x) && (16..23).contains(&y))
+                || ((42..49).contains(&x) && (23..48).contains(&y))
+            {
+                [255, 255, 255, 255]
+            } else {
+                [22, 45, 93 + (63 - y) as u8, 255]
+            };
+            rgba.extend_from_slice(&pixel);
+        }
+    }
+    Icon::from_rgba(rgba, 64, 64).ok()
+}
 
 struct Local {
     window: Arc<Native>,
     surface: softbuffer::Surface<Arc<Native>, Arc<Native>>,
     info: Window,
+    icon: Option<Icon>,
     pixels: Vec<u32>,
     dirty: Option<wire::Area>,
     shown: bool,
@@ -166,6 +192,8 @@ fn title(info: &Window) -> String {
 struct Packet(Update, Vec<u8>);
 struct Viewer {
     windows: BTreeMap<u32, Local>,
+    fallback_icon: Option<Icon>,
+    window_icons: bool,
     packets: mpsc::Receiver<Packet>,
     input: mpsc::SyncSender<Vec<Input>>,
     pending: Vec<Input>,
@@ -177,6 +205,36 @@ struct Viewer {
     ready: bool,
 }
 impl Viewer {
+    fn update_icon(&mut self, id: u32, icon: Option<Icon>) {
+        let Some(w) = self.windows.get_mut(&id) else {
+            return;
+        };
+        w.icon = icon;
+        // A dialog can arrive before its parent's icon. Refresh inherited
+        // icons too, while leaving any explicit dialog icon alone.
+        for (&key, w) in &self.windows {
+            if key != id && (w.info.parent != Some(id) || w.icon.is_some()) {
+                continue;
+            }
+            let icon = w
+                .icon
+                .as_ref()
+                .or_else(|| {
+                    w.info
+                        .parent
+                        .and_then(|p| self.windows.get(&p)?.icon.as_ref())
+                })
+                .or(self.fallback_icon.as_ref())
+                .cloned();
+            w.window.set_window_icon(icon.clone());
+            #[cfg(windows)]
+            {
+                use winit::platform::windows::WindowExtWindows;
+                w.window.set_taskbar_icon(icon);
+            }
+        }
+    }
+
     // Keep events from the same native dispatch together, especially
     // wheel press/release pairs. Flush before the event loop sleeps, so
     // isolated keystrokes need no coalescing timer.
@@ -257,7 +315,13 @@ impl Viewer {
         if self.windows.len() >= 128 {
             return Err(io::Error::other("Too many remote windows"));
         }
+        let parent = info.parent.and_then(|id| self.windows.get(&id));
+        let icon = parent
+            .and_then(|p| p.icon.as_ref())
+            .or(self.fallback_icon.as_ref())
+            .cloned();
         let mut attrs = Native::default_attributes()
+            .with_window_icon(icon.clone())
             .with_title(title(&info))
             .with_inner_size(size)
             .with_visible(false)
@@ -273,7 +337,8 @@ impl Viewer {
                 platform::windows::WindowAttributesExtWindows,
                 raw_window_handle::{HasWindowHandle, RawWindowHandle},
             };
-            if let Some(p) = info.parent.and_then(|id| self.windows.get(&id))
+            attrs = attrs.with_taskbar_icon(icon);
+            if let Some(p) = parent
                 && let Ok(handle) = p.window.window_handle()
                 && let RawWindowHandle::Win32(raw) = handle.as_raw()
             {
@@ -296,6 +361,7 @@ impl Viewer {
                 window,
                 surface,
                 info,
+                icon: None,
                 pixels: vec![0; count],
                 dirty: None,
                 shown: false,
@@ -310,6 +376,16 @@ impl Viewer {
             Update::Show(info) => self.show(el, info)?,
             Update::Hide(id) => {
                 self.windows.remove(&id);
+            }
+            Update::Icon {
+                id, width, height, ..
+            } => {
+                let icon = if bytes.is_empty() {
+                    None
+                } else {
+                    Icon::from_rgba(bytes, width.into(), height.into()).ok()
+                };
+                self.update_icon(id, icon);
             }
             Update::Pixels => {
                 self.frame_bytes = self.frame_bytes.saturating_add(bytes.len());
@@ -394,6 +470,9 @@ impl ApplicationHandler<()> for Viewer {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if !self.ready {
             self.ready = true;
+            if self.window_icons {
+                self.send(Input::WindowIcons);
+            }
             // The private X screen has one font DPI. Let applications render
             // at that density before their first windows are created.
             if let Some(monitor) = el
@@ -523,14 +602,16 @@ fn read_packets(
 }
 pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
     let start = || -> io::Result<_> {
-        wire::read::<wire::Hello>(&mut io::stdin().lock())?.check()?;
+        let hello = wire::read::<wire::Hello>(&mut io::stdin().lock())?;
+        let window_icons = hello.window_icons;
+        hello.check()?;
         let el = EventLoop::new().map_err(describe)?;
         let clipboard = if clipboard {
             Some(arboard::Clipboard::new().map_err(describe)?)
         } else {
             None
         };
-        Ok((el, clipboard))
+        Ok((el, clipboard, window_icons))
     };
     let result = start();
     wire::send(
@@ -538,7 +619,7 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         &wire::Hello::new(result.as_ref().err().map(|e| e.to_string())),
     )?;
     io::stdout().flush()?;
-    let (el, clipboard) = result?;
+    let (el, clipboard, window_icons) = result?;
     let (tx, packets) = mpsc::sync_channel(32);
     let proxy = el.create_proxy();
     thread::spawn(move || {
@@ -567,6 +648,8 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
     });
     let mut viewer = Viewer {
         windows: Default::default(),
+        fallback_icon: vtcode_icon(),
+        window_icons,
         clipboard,
         last_text: None,
         packets,

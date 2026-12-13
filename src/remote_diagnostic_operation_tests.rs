@@ -99,6 +99,7 @@ fn chunk_input_and_polling_hot_paths_remain_silent_and_arguments_are_private() {
         cwd: path("src"),
         terminal: None,
         output_window: crate::remote::process::OUTPUT_WINDOW,
+        direct_display: false,
     };
     trace
         .request(2, &command, "/project")

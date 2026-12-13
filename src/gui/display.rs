@@ -235,7 +235,20 @@ pub(super) fn host(key: &str) -> io::Result<()> {
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(75))
+                // Wake immediately for a shell, reconnect or stop request.
+                // The timeout is only for reaping Xvfb after its last client.
+                let mut fd = libc::pollfd {
+                    fd: listener.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: the listener outlives poll and fd is one writable entry.
+                if unsafe { libc::poll(&mut fd, 1, 1000) } < 0 {
+                    let error = io::Error::last_os_error();
+                    if error.kind() != io::ErrorKind::Interrupted {
+                        return Err(error);
+                    }
+                }
             }
             Err(e) => return Err(e),
         }

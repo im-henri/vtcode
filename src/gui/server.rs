@@ -7,6 +7,7 @@ use super::{
 };
 use anyhow::Result;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs::File,
     os::{
@@ -31,6 +32,9 @@ use x11rb::{
     rust_connection::RustConnection as X,
     wrapper::ConnectionExt as _,
 };
+
+#[path = "server_icons.rs"]
+mod icons;
 
 pub(super) fn run(key: &str) -> io::Result<()> {
     let mut output = io::BufWriter::new(io::stdout());
@@ -87,15 +91,86 @@ fn wait(c: &X, wake: &mut UnixStream, timeout: Duration) -> io::Result<()> {
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
         WM_PROTOCOLS, WM_DELETE_WINDOW, WM_NAME, WM_TRANSIENT_FOR, WM_STATE,
-        UTF8_STRING, _NET_WM_NAME, _NET_ACTIVE_WINDOW, _NET_SUPPORTED,
+        UTF8_STRING, _NET_WM_NAME, _NET_WM_ICON, _NET_ACTIVE_WINDOW, _NET_SUPPORTED,
         CLIPBOARD, TARGETS, VTCODE_CLIPBOARD,
     }
 }
 
-const TILE: u16 = 128;
+// Fewer X requests across a row without reducing the vertical range of
+// the scroll search. Limit small repaints to their damaged scanlines.
+const TILE_WIDTH: u16 = 256;
+const TILE_HEIGHT: u16 = 128;
 const PIPELINE: usize = 8;
-const SLOT: usize = TILE as usize * TILE as usize * 4;
+const SLOT: usize = TILE_WIDTH as usize * TILE_HEIGHT as usize * 4;
 const BATCH_LIMIT: usize = 96 * 1024;
+
+// Coalesce verified copies before compression. Adjacent columns are
+// independent. Adjacent rows can only become one memmove if the first
+// operation did not overwrite the source of the second.
+#[derive(Clone, Copy)]
+struct ScrollCopy {
+    id: u32,
+    area: Area,
+    source: u16,
+}
+
+impl ScrollCopy {
+    fn join(&mut self, next: Self) -> bool {
+        let a = &mut self.area;
+        let b = next.area;
+        // The decoder bounds the expanded area even for a 14-byte copy.
+        if self.id != next.id
+            || self.source + b.y != next.source + a.y
+            || a.bytes() + b.bytes() > wire::MAX_BLOCK
+        {
+            return false;
+        }
+        if a.y == b.y && a.h == b.h && a.x + a.w == b.x {
+            a.w += b.w;
+        } else if a.x == b.x && a.w == b.w && a.y + a.h == b.y && self.source > a.y {
+            a.h += b.h;
+        } else if a.x == b.x && a.w == b.w && b.y + b.h == a.y && self.source < a.y {
+            a.y = b.y;
+            a.h += b.h;
+            self.source = next.source;
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+struct Batch {
+    bytes: Vec<u8>,
+    copies: Vec<ScrollCopy>,
+}
+
+impl Batch {
+    fn copy_rows(&mut self, id: u32, area: Area, source: u16) {
+        let mut next = ScrollCopy { id, area, source };
+        // Completing a horizontal span can also complete a vertical span.
+        while let Some(last) = self.copies.last_mut() {
+            if !last.join(next) {
+                break;
+            }
+            next = self.copies.pop().unwrap();
+        }
+        self.copies.push(next);
+    }
+
+    fn len(&self) -> usize {
+        self.bytes.len() + self.copies.len() * 14
+    }
+
+    fn bytes(&mut self) -> &mut Vec<u8> {
+        // A pixel patch may overwrite a source, so never move it past a copy.
+        for copy in self.copies.drain(..) {
+            wire::copy_rows(&mut self.bytes, copy.id, copy.area, copy.source);
+        }
+        &mut self.bytes
+    }
+}
 
 // Xvfb can write a tile directly into a private, fd-backed segment. Read
 // the slot only after its reply, and keep the ordinary GetImage fallback
@@ -127,7 +202,7 @@ struct Surface {
     pixmap: u32,
     damage: u32,
     dirty: VecDeque<(u16, u16)>,
-    queued: BTreeSet<(u16, u16)>,
+    queued: BTreeMap<(u16, u16), std::ops::Range<u16>>,
     refresh: BTreeMap<(u16, u16), Instant>,
     previous: BTreeMap<(u16, u16), Vec<u8>>,
     // Recycle the displaced tile for the next shared-memory read.
@@ -178,16 +253,20 @@ fn changes(tile: Area, before: &[u8], after: &[u8]) -> Option<Area> {
     })
 }
 
-fn crop(tile: Area, area: Area, pixels: &[u8]) -> Vec<u8> {
+fn crop(tile: Area, area: Area, pixels: &[u8]) -> Cow<'_, [u8]> {
     let stride = usize::from(tile.w) * 4;
     let left = usize::from(area.x - tile.x) * 4;
     let top = usize::from(area.y - tile.y);
+    if area.w == tile.w || area.h == 1 {
+        let start = top * stride + left;
+        return Cow::Borrowed(&pixels[start..start + area.bytes()]);
+    }
     let mut data = Vec::with_capacity(area.bytes());
     for row in top..top + usize::from(area.h) {
         let start = row * stride + left;
         data.extend_from_slice(&pixels[start..start + usize::from(area.w) * 4]);
     }
-    data
+    Cow::Owned(data)
 }
 impl Surface {
     // A scrolling interior tile usually matches parts of just two old
@@ -202,14 +281,16 @@ impl Surface {
         let mut y = source;
         let mut remaining = pixels;
         while !remaining.is_empty() {
-            let tile = self.previous.get(&(y / TILE, area.x / TILE))?;
-            let start = usize::from(y % TILE) * stride;
-            let count = remaining.len().min(usize::from(TILE - y % TILE) * stride);
+            let tile = self.previous.get(&(y / TILE_HEIGHT, area.x / TILE_WIDTH))?;
+            let start = usize::from(y % TILE_HEIGHT) * stride;
+            let count = remaining
+                .len()
+                .min(usize::from(TILE_HEIGHT - y % TILE_HEIGHT) * stride);
             if tile.get(start..start + count)? != &remaining[..count] {
                 return None;
             }
             remaining = &remaining[count..];
-            y += TILE - y % TILE;
+            y += TILE_HEIGHT - y % TILE_HEIGHT;
         }
         Some(source)
     }
@@ -225,20 +306,20 @@ impl Surface {
         let stride = usize::from(tile.w) * 4;
         let top = changed.y - tile.y;
         let end = top + changed.h;
-        let col = tile.x / TILE;
+        let col = tile.x / TILE_WIDTH;
         let verify = |shift: i16| {
             let matches = |&row: &u16| {
                 let Some(src) = (tile.y + row).checked_add_signed(shift) else {
                     return false;
                 };
-                let source = if src / TILE == tile.y / TILE {
+                let source = if src / TILE_HEIGHT == tile.y / TILE_HEIGHT {
                     old
-                } else if let Some(other) = self.previous.get(&(src / TILE, col)) {
+                } else if let Some(other) = self.previous.get(&(src / TILE_HEIGHT, col)) {
                     other.as_slice()
                 } else {
                     return false;
                 };
-                let from = usize::from(src % TILE) * stride;
+                let from = usize::from(src % TILE_HEIGHT) * stride;
                 let to = usize::from(row) * stride;
                 source.get(from..from + stride) == Some(&new[to..to + stride])
             };
@@ -259,7 +340,9 @@ impl Surface {
             } else {
                 changed.y + changed.h - h
             };
-            Some((Area { y, h, ..changed }, y.checked_add_signed(shift)?))
+            // Verification covered the full scanline, including unchanged
+            // margins. Keeping it whole lets neighbouring tiles join it.
+            Some((Area { y, h, ..tile }, y.checked_add_signed(shift)?))
         };
         if self.scroll != 0
             && let Some(found) = verify(self.scroll)
@@ -287,17 +370,26 @@ impl Surface {
 
     // Keep the first position of a tile even when new damage supersedes
     // its pixels. Continuous motion at the top must not starve the bottom.
-    fn enqueue(&mut self, tile: (u16, u16)) {
-        if self.queued.insert(tile) {
-            self.dirty.push_back(tile);
-        }
+    fn enqueue(&mut self, tile: (u16, u16), lines: std::ops::Range<u16>) {
+        self.queued
+            .entry(tile)
+            .and_modify(|pending| {
+                pending.start = pending.start.min(lines.start);
+                pending.end = pending.end.max(lines.end);
+            })
+            .or_insert_with(|| {
+                self.dirty.push_back(tile);
+                lines
+            });
     }
     fn sharpen(&mut self, now: Instant) {
         self.refresh.retain(|tile, deadline| {
             if now < *deadline {
                 return true;
             }
-            if self.queued.insert(*tile) {
+            // A preview never has a lossless reference. Even if fresh
+            // damage arrived in the meantime, the whole tile is due.
+            if self.queued.insert(*tile, 0..TILE_HEIGHT).is_none() {
                 self.dirty.push_back(*tile);
             }
             false
@@ -308,16 +400,23 @@ impl Surface {
         let y = r.y.max(0) as u16;
         // Read from the leading edge of a scroll first so that the next
         // tile's source has not already been overwritten in the viewer.
-        let first = y / TILE;
-        let end = y.saturating_add(r.height).min(self.info.h).div_ceil(TILE);
+        let first = y / TILE_HEIGHT;
+        let bottom = y.saturating_add(r.height).min(self.info.h);
+        let end = bottom.div_ceil(TILE_HEIGHT);
         for index in first..end {
             let row = if self.scroll < 0 {
                 end - 1 - (index - first)
             } else {
                 index
             };
-            for col in x / TILE..x.saturating_add(r.width).min(self.info.w).div_ceil(TILE) {
-                self.enqueue((row, col));
+            let top = row * TILE_HEIGHT;
+            let lines = y.saturating_sub(top)..(bottom - top).min(TILE_HEIGHT);
+            for col in x / TILE_WIDTH
+                ..x.saturating_add(r.width)
+                    .min(self.info.w)
+                    .div_ceil(TILE_WIDTH)
+            {
+                self.enqueue((row, col), lines.clone());
             }
         }
     }
@@ -326,7 +425,7 @@ impl Surface {
         c: &X,
         shared: Option<&SharedImages>,
         encoder: &mut zstd::bulk::Compressor<'_>,
-        batch: &mut Vec<u8>,
+        batch: &mut Batch,
         congested: bool,
     ) -> Result<()> {
         // Pipeline local X requests, but keep the work per window bounded.
@@ -338,21 +437,31 @@ impl Surface {
         };
         let mut requests = Vec::with_capacity(depth);
         for (slot, &(row, col)) in self.dirty.iter().take(depth).enumerate() {
-            let x = col * TILE;
-            let y = row * TILE;
-            let area = Area {
+            let x = col * TILE_WIDTH;
+            let y = row * TILE_HEIGHT;
+            let mut area = Area {
                 x,
                 y,
-                w: TILE.min(self.info.w - x),
-                h: TILE.min(self.info.h - y),
+                w: TILE_WIDTH.min(self.info.w - x),
+                h: TILE_HEIGHT.min(self.info.h - y),
             };
+            let lines = &self.queued[&(row, col)];
+            let height = lines.end - lines.start;
+            if height > 0
+                && height <= 32
+                && height < area.h
+                && self.previous.contains_key(&(row, col))
+            {
+                area.y += lines.start;
+                area.h = height;
+            }
             let request = if let Some(shm) = shared {
                 let offset = (slot * SLOT) as u32;
                 Capture::Shared(
                     c.shm_get_image(
                         self.pixmap,
-                        x as i16,
-                        y as i16,
+                        area.x as i16,
+                        area.y as i16,
                         area.w,
                         area.h,
                         u32::MAX,
@@ -367,8 +476,8 @@ impl Surface {
                 Capture::Inline(c.get_image(
                     x::ImageFormat::Z_PIXMAP,
                     self.pixmap,
-                    x as i16,
-                    y as i16,
+                    area.x as i16,
+                    area.y as i16,
                     area.w,
                     area.h,
                     u32::MAX,
@@ -400,7 +509,25 @@ impl Surface {
             if pixels.len() != area.bytes() {
                 continue;
             }
-            self.encode(tile, area, pixels, encoder, batch, congested)?;
+            let top = tile.0 * TILE_HEIGHT;
+            if area.h < TILE_HEIGHT.min(self.info.h - top) {
+                // Only complete lossless tiles are eligible for a short
+                // read. Preserve all other rows for later copy operations.
+                let start = usize::from(area.y - top) * usize::from(area.w) * 4;
+                let old = &mut self.previous.get_mut(&tile).unwrap()[start..start + pixels.len()];
+                if let Some(part) = changes(area, old, &pixels) {
+                    wire::append(
+                        batch.bytes(),
+                        self.info.id,
+                        part,
+                        &crop(area, part, &pixels),
+                    );
+                    old.copy_from_slice(&pixels);
+                }
+                self.spare = pixels;
+            } else {
+                self.encode(tile, area, pixels, encoder, batch, congested)?;
+            }
             if batch.len() >= BATCH_LIMIT {
                 break;
             }
@@ -413,7 +540,7 @@ impl Surface {
         area: Area,
         pixels: Vec<u8>,
         encoder: &mut zstd::bulk::Compressor<'_>,
-        batch: &mut Vec<u8>,
+        batch: &mut Batch,
         congested: bool,
     ) -> Result<()> {
         let diff = if let Some(previous) = self.previous.get(&tile) {
@@ -422,7 +549,7 @@ impl Surface {
                 return Ok(());
             }
             if let Some(source) = self.shifted_tile(area, &pixels) {
-                wire::copy_rows(batch, self.info.id, area, source);
+                batch.copy_rows(self.info.id, area, source);
                 self.spare = self.previous.insert(tile, pixels).unwrap();
                 return Ok(());
             }
@@ -430,7 +557,7 @@ impl Surface {
                 return Ok(());
             };
             if let Some((dest, source)) = self.moved_rows(area, changed, previous, &pixels) {
-                wire::copy_rows(batch, self.info.id, dest, source);
+                batch.copy_rows(self.info.id, dest, source);
                 self.scroll = source as i16 - dest.y as i16;
                 if dest.h == changed.h {
                     self.spare = self.previous.insert(tile, pixels).unwrap();
@@ -447,8 +574,8 @@ impl Surface {
         };
         let (part, data) = diff
             .as_ref()
-            .map(|(r, p)| (*r, p.as_slice()))
-            .unwrap_or((area, &pixels));
+            .map(|(r, p)| (*r, p.as_ref()))
+            .unwrap_or((area, pixels.as_slice()));
         // Text and simple graphics stay lossless. For busy, photographic
         // regions reduce detail while the network is behind. A preview
         // never counts as final, even if motion stops immediately.
@@ -471,12 +598,12 @@ impl Surface {
                     line.copy_from_slice(first);
                 }
             }
-            wire::append(batch, self.info.id, part, &preview);
+            wire::append(batch.bytes(), self.info.id, part, &preview);
             self.previous.remove(&tile);
             self.refresh
                 .insert(tile, Instant::now() + Duration::from_millis(180));
         } else {
-            wire::append(batch, self.info.id, part, data);
+            wire::append(batch.bytes(), self.info.id, part, data);
             self.refresh.remove(&tile);
             if let Some(old) = self.previous.insert(tile, pixels) {
                 self.spare = old;
@@ -488,8 +615,9 @@ impl Surface {
 fn flush_batch(
     out: &mut impl Write,
     encoder: &mut wire::Encoder,
-    batch: &mut Vec<u8>,
+    batch: &mut Batch,
 ) -> Result<usize> {
+    let batch = batch.bytes();
     if batch.is_empty() {
         return Ok(0);
     }
@@ -504,6 +632,7 @@ struct Desktop {
     region: u32,
     hidden: u32,
     windows: BTreeMap<u32, Surface>,
+    icons: icons::Icons,
     focus: u32,
     clipboard: Option<String>,
     keymap: Vec<u32>,
@@ -560,7 +689,7 @@ impl Desktop {
             root,
             atoms._NET_SUPPORTED,
             x::AtomEnum::ATOM,
-            &[atoms._NET_ACTIVE_WINDOW],
+            &[atoms._NET_ACTIVE_WINDOW, atoms._NET_WM_ICON],
         )?;
         let min_key = c.setup().min_keycode;
         let layout = c
@@ -584,6 +713,7 @@ impl Desktop {
             region,
             screen,
             windows: BTreeMap::new(),
+            icons: Default::default(),
             focus: 0,
             clipboard: None,
             held: Default::default(),
@@ -606,7 +736,7 @@ impl Desktop {
         let shared = SharedImages::new(&self.c).ok();
         let mut probe = zstd::bulk::Compressor::new(1)?;
         let mut encoder = wire::Encoder::new()?;
-        let mut batch = Vec::new();
+        let mut batch = Batch::default();
         let mut next = Instant::now();
         let windows = self.c.query_tree(self.root)?.reply()?.children;
         for id in windows {
@@ -620,6 +750,7 @@ impl Desktop {
                     };
                     self.event(event, out)?;
                 }
+                self.flush_icons(out, &mut probe)?;
                 if Instant::now() >= next && self.pending.len() < 3 {
                     let mut size = 0;
                     let now = Instant::now();
@@ -819,6 +950,7 @@ impl Desktop {
         // A resize replaces the composite pixmap, but the window is still
         // mapped. Raising it here would steal focus from a different app.
         if mapped && !a.override_redirect {
+            self.icons.changed(id);
             self.c.change_property32(
                 x::PropMode::REPLACE,
                 id,
@@ -839,6 +971,7 @@ impl Desktop {
         Ok(false)
     }
     fn hide(&mut self, id: u32, out: &mut impl Write) -> Result<()> {
+        self.icons.remove(id);
         // A shortcut can destroy its own window before the native key-up
         // or focus-out arrives. XTEST state outlives both the app and its
         // terminal. Don't release on a resize that only replaced the pixmap.
@@ -884,6 +1017,11 @@ impl Desktop {
                         s.info.y = e.y;
                         wire::send(out, &Update::Show(s.info.clone()))?;
                     }
+                }
+            }
+            Event::PropertyNotify(e) if e.atom == self.atoms._NET_WM_ICON => {
+                if self.windows.contains_key(&e.window) {
+                    self.icons.changed(e.window);
                 }
             }
             Event::PropertyNotify(e)
@@ -1103,6 +1241,7 @@ impl Desktop {
     }
     fn input(&mut self, msg: Input) -> Result<()> {
         match msg {
+            Input::WindowIcons => self.icons.enable(self.windows.keys().copied()),
             Input::Dpi(dpi @ 48..=768) => {
                 // Xft clients read RESOURCE_MANAGER when they open their
                 // display. Keep any unrelated resources across reconnects.

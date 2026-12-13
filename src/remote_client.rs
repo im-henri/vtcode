@@ -521,6 +521,16 @@ impl Client {
                         return Err(error);
                     }
                 } {
+                    if let Some((process, bytes)) = decoder.direct_display(&line)? {
+                        let stream = input_shared.streams.lock().unwrap().get(&process).cloned();
+                        if let Some(stream) = stream {
+                            if !stream.direct_display {
+                                return Err(io::Error::other("Unexpected direct display stream"));
+                            }
+                            stream.push(bytes)?;
+                        }
+                        continue;
+                    }
                     if let Some((process, bytes)) = decoder.process(&line)? {
                         let stream = input_shared.streams.lock().unwrap().get(&process).cloned();
                         if let Some(stream) = stream {
@@ -1107,9 +1117,37 @@ impl Client {
         terminal: Option<(u16, u16)>,
         wake: crate::background::UiWake,
     ) -> io::Result<process::RemoteProcess> {
+        self.spawn_inner(program, args, cwd, terminal, wake, false)
+    }
+
+    pub(crate) fn spawn_display(
+        &self,
+        key: &str,
+        direct: bool,
+    ) -> io::Result<process::RemoteProcess> {
+        self.spawn_inner(
+            "/proc/self/exe".into(),
+            vec!["--gui-serve".into(), key.into()],
+            RemotePath::default(),
+            None,
+            Default::default(),
+            direct,
+        )
+    }
+
+    fn spawn_inner(
+        &self,
+        program: String,
+        args: Vec<String>,
+        cwd: RemotePath,
+        terminal: Option<(u16, u16)>,
+        wake: crate::background::UiWake,
+        direct_display: bool,
+    ) -> io::Result<process::RemoteProcess> {
         let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
         let mut stream = process::Stream::new(wake);
         stream.compact = process::compact_display(&program, &args, terminal);
+        stream.direct_display = direct_display && stream.compact;
         let stream = Arc::new(stream);
         {
             let mut streams = self.0.shared.streams.lock().unwrap();
@@ -1137,6 +1175,7 @@ impl Client {
             cwd,
             terminal,
             output_window: process::OUTPUT_WINDOW,
+            direct_display: stream.direct_display,
         });
         let (request_id, result) = match submitted {
             Ok(submitted) => submitted,

@@ -194,6 +194,36 @@ fn remote_gui_rejects_bad_frames_and_requires_exact_lossless_pixels() {
 }
 
 #[test]
+fn remote_gui_icons_are_optional_and_bounded() {
+    let legacy: wire::Hello = serde_json::from_str(r#"{"version":5,"error":null}"#).unwrap();
+    assert!(!legacy.window_icons);
+    legacy.check().unwrap();
+    let mut decoder = wire::Decoder::new().unwrap();
+    let pixels = [12, 34, 56, 255];
+    let packed = zstd::bulk::compress(&pixels, 1).unwrap();
+    let len = packed.len() as u32;
+    let mut decode = |width, height, len, data: &[u8]| {
+        let mut frame = Vec::new();
+        let icon = wire::Update::Icon {
+            id: 8,
+            width,
+            height,
+            len,
+        };
+        wire::send(&mut frame, &icon).unwrap();
+        frame.extend_from_slice(data);
+        decoder.read_update(&mut &frame[..])
+    };
+    assert_eq!(decode(1, 1, len, &packed).unwrap().1, pixels);
+    assert!(decode(0, 0, 0, &[]).unwrap().1.is_empty());
+    assert!(decode(0, 1, len, &packed).is_err());
+    assert!(decode(wire::ICON_SIZE + 1, 1, len, &packed).is_err());
+    assert!(decode(1, 1, u32::MAX, &[]).is_err());
+    assert!(decode(1, 1, len, &packed[1..]).is_err());
+    assert!(decode(1, 2, len, &packed).is_err());
+}
+
+#[test]
 fn remote_gui_ordered_patches_preserve_overlaps_and_odd_widths() {
     let mut encoder = wire::Encoder::new().unwrap();
     let mut decoder = wire::Decoder::new().unwrap();
@@ -272,7 +302,7 @@ fn remote_gui_ssh_native_window() {
         .spawn(
             String::new(),
             vec![],
-            RemotePath::default(),
+            crate::remote::RemotePath::default(),
             Some((120, 40)),
             Default::default(),
         )

@@ -121,7 +121,7 @@ fn output_window_stops_an_unread_process_and_credits_resume_it_losslessly() {
                 &worker_flow,
                 &output,
                 block,
-                false,
+                OutputFormat::Process,
             )
         });
         let mut actual = Vec::new();
@@ -185,7 +185,7 @@ fn output_delivers_small_echo_without_waiting_to_fill_a_bulk_block() {
             &flow,
             &output,
             OUTPUT_BLOCK,
-            false,
+            OutputFormat::Process,
         )
     });
     let result = received.recv_timeout(Duration::from_secs(2));
@@ -208,6 +208,7 @@ fn legacy_spawn_uses_the_small_window_and_oversized_windows_are_rejected() {
         request.command,
         Command::Spawn {
             output_window: 0,
+            direct_display: false,
             ..
         }
     ));
@@ -221,7 +222,10 @@ fn legacy_spawn_uses_the_small_window_and_oversized_windows_are_rejected() {
                 &[],
                 Path::new("."),
                 Some((80, 24)),
-                OUTPUT_WINDOW + 1
+                OutputSettings {
+                    window: OUTPUT_WINDOW + 1,
+                    direct_display: false
+                }
             )
             .unwrap_err()
             .to_string()

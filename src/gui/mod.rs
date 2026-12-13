@@ -1,6 +1,6 @@
 //! The display rides a bounded process stream on the authenticated SSH/job
 //! connection. The viewer has its own main thread and cannot block editor input.
-use crate::remote::{RemotePath, client::Client};
+use crate::remote::client::Client;
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
@@ -53,13 +53,7 @@ pub(crate) fn helper(args: &[OsString]) -> Option<io::Result<()>> {
 pub(crate) fn attach(client: &Client, key: &str, mode: Mode, pty: bool) -> io::Result<()> {
     // /proc/self/exe selects the exact running Linux service, even when the
     // remote PATH or the login node's VTCode differs from the compute node.
-    let pipe = client.spawn_async(
-        "/proc/self/exe".into(),
-        vec!["--gui-serve".into(), key.into()],
-        RemotePath::default(),
-        None,
-        Default::default(),
-    )?;
+    let pipe = client.spawn_display(key, !pty)?;
     let (mut reader, mut writer, killer) = pipe.split();
     // On interactive SSH terminals, tiny input records can incur extra
     // traffic and a full scheduling interval per key. Retain the ordinary

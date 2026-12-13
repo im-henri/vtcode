@@ -437,6 +437,76 @@ fn large_git_startup_progress_finishes_before_completion_without_blocking_other_
 }
 
 #[test]
+fn remote_direct_display_roundtrips_all_bytes_and_rejects_bad_records() {
+    let data: Vec<_> = (0..=255u8).cycle().take(32 * 1024).collect();
+    let session = u64::MAX - 1;
+    let process = u64::MAX;
+    let mut queue = OutputQueue::default();
+    queue
+        .push(Response {
+            id: 0,
+            result: Ok(Reply::DisplayData {
+                process,
+                direct: true,
+                bytes: data.clone(),
+            }),
+        })
+        .unwrap();
+    let mut out = Vec::new();
+    while !queue.is_empty() {
+        queue.step(&mut out, session).unwrap();
+    }
+    // Include all framing overhead. Base64 alone would add one third.
+    assert!(out.len() < data.len() * 11 / 10);
+    let receiver = Decoder::new('S', session);
+    let mut result = Vec::new();
+    for line in out.split_inclusive(|&b| b == b'\n') {
+        assert!(line.len() < MAX_LINE);
+        assert!(!line.contains(&27));
+        assert!(
+            Decoder::new('S', 0)
+                .line_with_output(line, |_| panic!("display data leaked into diagnostics"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            Decoder::new('C', session)
+                .direct_display(line)
+                .unwrap()
+                .is_none()
+        );
+        assert!(Decoder::new('S', 0).direct_display(line).unwrap().is_none());
+        assert!(receiver.process(line).unwrap().is_none());
+        let mut crlf = line[..line.len() - 1].to_vec();
+        crlf.extend_from_slice(b"\r\n");
+        let (id, bytes) = receiver.direct_display(&crlf).unwrap().unwrap();
+        assert_eq!(id, process);
+        assert_eq!(receiver.direct_display(line).unwrap().unwrap().1, bytes);
+        result.extend(bytes);
+    }
+    assert_eq!(result, data);
+    let prefix = receiver.direct_prefix.as_ref().unwrap();
+    for body in [
+        b"z:abc\n".as_slice(),
+        b"1:\n",
+        b"1:\xff\n",
+        b"1:\xff!\n",
+        b"2:raw\x1b\n",
+        b"2:unfinished",
+    ] {
+        assert!(
+            receiver
+                .direct_display(&[prefix.as_bytes(), body].concat())
+                .is_err()
+        );
+    }
+    let mut oversized = format!("{prefix}1:").into_bytes();
+    oversized.extend(vec![b'x'; PROCESS_CHUNK + 1]);
+    oversized.push(b'\n');
+    assert!(receiver.direct_display(&oversized).is_err());
+}
+
+#[test]
 fn remote_display_records_preserve_order_session_and_pty_bounds() {
     let mut queue = OutputQueue::default();
     let bytes = (0..32 * 1024).map(|i| (i % 251) as u8).collect::<Vec<_>>();
@@ -447,6 +517,7 @@ fn remote_display_records_preserve_order_session_and_pty_bounds() {
                 id: 0,
                 result: Ok(Reply::DisplayData {
                     process,
+                    direct: false,
                     bytes: payload.to_vec(),
                 }),
             })

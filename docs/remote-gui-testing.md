@@ -13,7 +13,8 @@ a background window leaves focus alone, and a disappearing window releases
 held keys and mouse buttons even when no key-up can reach the viewer.
 The scroll test reconstructs every frame, including reversals, a stationary
 header and footer, a moving region with an independent edit, and short edge
-tiles. It also checks that the server actually reuses pixels.
+tiles. It checks that adjacent copies combine across the window and that
+small edits across tile boundaries survive the next scroll.
 It does not use a desktop session or an installed X server.
 
 ## Native window over SSH
@@ -87,6 +88,13 @@ network conditions separately through the SSH test, including under
 simultaneous load. Record the machine and build profile with results.
 
 ## Checking actual SSH traffic
+
+The local capture benchmark stops before the outer SSH transport. On direct
+connections, matching clients and servers can send compressed display bytes
+with a short session header and escape just the bytes that interfere with
+framing. A forced SSH PTY or an older peer keeps the printable Base64
+records. The optimization applies to display output only. Measure both
+directions to include input, acknowledgements and SSH packet overhead.
 
 Use one dedicated SSH connection per backend. For VTCode use the normal
 remote editor and viewer so the measurement includes process messages and
