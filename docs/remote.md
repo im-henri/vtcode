@@ -164,12 +164,20 @@ Applications that require GLX, direct GPU access or Wayland may fail to start.
 The virtual screen is 3840 × 2160. Linux clients need a working local X
 desktop with XKB support.
 
+VTCode displays X11 pixels at native resolution. At connection time it
+sets the private display's Xft font DPI from the primary monitor. For
+example, 150% scaling requests 144 DPI. All windows on that display share
+one font DPI. Applications that ignore Xft may need their own zoom setting.
+
 Direct GUI sessions use `ssh -e none -T` by default. VTCode terminals still
 have their own PTYs on the remote host. The extra SSH terminal can add
 traffic and delay on small inputs. A launch prefix or startup shell keeps
 the previous `-tt` default. An explicit `--ssh-command` is always honored.
 For a full remote command that requires a terminal, or to reconnect to a
 display started with the previous default, use `--ssh-command 'ssh -e none -tt'`.
+On Windows, direct GUI connections use a private console for SSH sign-in
+and a separate pipe for the protocol. You can still answer SSH prompts in
+VTCode without allocating a remote SSH terminal.
 
 **Share text clipboard with remote apps** or `--remote-gui=clipboard` enables
 automatic two-way sharing of text up to 1 MiB. This includes text already on

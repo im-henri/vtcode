@@ -94,10 +94,23 @@ pub(crate) fn attach(client: &Client, key: &str, mode: Mode, pty: bool) -> io::R
     let (ready, status) = mpsc::sync_channel(1);
     // The local viewer acknowledges only after both displays are available.
     // Keep ownership of the process handle here until the handshake completes.
+    let remote_ready = ready.clone();
     thread::Builder::new()
         .name("gui-frames".into())
         .spawn(move || {
-            let _ = io::copy(&mut reader, &mut input);
+            // Report a failed remote spawn before dropping the viewer's
+            // input. Otherwise its EOF hides the original transport error.
+            match io::copy(&mut reader, &mut input) {
+                Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+                    let _ = remote_ready.try_send(Err(error));
+                }
+                Ok(0) => {
+                    let _ = remote_ready.try_send(Err(io::Error::other(
+                        "The remote display service exited before startup. Check that the host runs a matching x86-64 Linux VTCode.",
+                    )));
+                }
+                _ => {}
+            }
         })?;
     let key = key.to_owned();
     thread::Builder::new()
@@ -127,6 +140,10 @@ pub(crate) fn attach(client: &Client, key: &str, mode: Mode, pty: bool) -> io::R
             let _ = child.wait();
             Err(match result {
                 Ok(Err(err)) if err.kind() != io::ErrorKind::UnexpectedEof => err,
+                Err(mpsc::RecvTimeoutError::Timeout) => io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "SSH connected, but the display did not complete its handshake within 30 seconds.",
+                ),
                 _ => io::Error::other(
                     "Could not start the display. Check the local desktop and update VTCode on the remote Linux host.",
                 ),

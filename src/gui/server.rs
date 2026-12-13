@@ -610,7 +610,7 @@ impl Desktop {
         let mut next = Instant::now();
         let windows = self.c.query_tree(self.root)?.reply()?.children;
         for id in windows {
-            self.track(id, out)?;
+            self.track(id, out, true)?;
         }
         let result = (|| -> Result<()> {
             loop {
@@ -725,7 +725,7 @@ impl Desktop {
         }
         Ok("Remote application".into())
     }
-    fn track(&mut self, id: u32, out: &mut impl Write) -> Result<()> {
+    fn track(&mut self, id: u32, out: &mut impl Write, mapped: bool) -> Result<()> {
         if id == self.hidden || self.windows.contains_key(&id) || self.windows.len() >= 128 {
             return Ok(());
         }
@@ -816,7 +816,9 @@ impl Desktop {
             height: g.height,
         });
         self.windows.insert(id, s);
-        if !a.override_redirect {
+        // A resize replaces the composite pixmap, but the window is still
+        // mapped. Raising it here would steal focus from a different app.
+        if mapped && !a.override_redirect {
             self.c.change_property32(
                 x::PropMode::REPLACE,
                 id,
@@ -832,23 +834,31 @@ impl Desktop {
         if let Some(s) = self.windows.remove(&id) {
             self.c.damage_destroy(s.damage)?;
             self.c.free_pixmap(s.pixmap)?;
-            if self.focus == id {
-                self.focus = 0;
-            }
             return Ok(true);
         }
         Ok(false)
+    }
+    fn hide(&mut self, id: u32, out: &mut impl Write) -> Result<()> {
+        // A shortcut can destroy its own window before the native key-up
+        // or focus-out arrives. XTEST state outlives both the app and its
+        // terminal. Don't release on a resize that only replaced the pixmap.
+        if self.focus == id {
+            self.release_keys()?;
+            self.focus = 0;
+        }
+        wire::send(out, &Update::Hide(id))?;
+        Ok(())
     }
     fn event(&mut self, event: Event, out: &mut impl Write) -> Result<()> {
         match event {
             Event::MapRequest(e) => {
                 self.c.map_window(e.window)?;
             }
-            Event::MapNotify(e) => self.track(e.window, out)?,
+            Event::MapNotify(e) => self.track(e.window, out, true)?,
             Event::UnmapNotify(x::UnmapNotifyEvent { window, .. })
             | Event::DestroyNotify(x::DestroyNotifyEvent { window, .. }) => {
                 if self.forget(window)? {
-                    wire::send(out, &Update::Hide(window))?;
+                    self.hide(window, out)?;
                 }
             }
             Event::ConfigureRequest(e) => {
@@ -865,9 +875,9 @@ impl Desktop {
                 if let Some(s) = self.windows.get_mut(&e.window) {
                     if (s.info.w, s.info.h) != (e.width, e.height) {
                         self.forget(e.window)?;
-                        self.track(e.window, out)?;
+                        self.track(e.window, out, false)?;
                         if !self.windows.contains_key(&e.window) {
-                            wire::send(out, &Update::Hide(e.window))?;
+                            self.hide(e.window, out)?;
                         }
                     } else if (s.info.x, s.info.y) != (e.x, e.y) {
                         s.info.x = e.x;
@@ -1023,6 +1033,9 @@ impl Desktop {
         if let Some(s) = self.windows.get(&id)
             && !s.info.popup
         {
+            if self.focus != id {
+                self.release_keys()?;
+            }
             self.c.configure_window(
                 id,
                 &x::ConfigureWindowAux::new().stack_mode(x::StackMode::ABOVE),
@@ -1090,6 +1103,43 @@ impl Desktop {
     }
     fn input(&mut self, msg: Input) -> Result<()> {
         match msg {
+            Input::Dpi(dpi @ 48..=768) => {
+                // Xft clients read RESOURCE_MANAGER when they open their
+                // display. Keep any unrelated resources across reconnects.
+                let resources = self
+                    .c
+                    .get_property(
+                        false,
+                        self.root,
+                        x::AtomEnum::RESOURCE_MANAGER,
+                        x::AtomEnum::STRING,
+                        0,
+                        16384,
+                    )?
+                    .reply()?;
+                if resources.bytes_after == 0 && (resources.format == 8 || resources.type_ == NONE)
+                {
+                    let mut updated = Vec::new();
+                    for line in resources.value.split_inclusive(|&b| b == b'\n') {
+                        if !line.trim_ascii_start().starts_with(b"Xft.dpi:") {
+                            updated.extend_from_slice(line);
+                        }
+                    }
+                    if !updated.is_empty() && !updated.ends_with(b"\n") {
+                        updated.push(b'\n');
+                    }
+                    writeln!(&mut updated, "Xft.dpi: {dpi}")?;
+                    if updated != resources.value {
+                        self.c.change_property8(
+                            x::PropMode::REPLACE,
+                            self.root,
+                            x::AtomEnum::RESOURCE_MANAGER,
+                            x::AtomEnum::STRING,
+                            &updated,
+                        )?;
+                    }
+                }
+            }
             Input::Ack(seq) | Input::Receipt(seq) => {
                 // Frames are applied in order. A receipt covers all earlier
                 // frames, but only the newest measures this round trip.

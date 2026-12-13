@@ -143,6 +143,9 @@ pub struct TermGrid {
     alternate_scroll: bool,
     pub focus_reporting: bool,
     pending_wrap: bool,
+    // Replies for the current PTY output batch. Standalone grids used for
+    // previews and logs never send these anywhere.
+    replies: Vec<u8>,
 
     saved_cursor: Option<SavedCursorState>,
 
@@ -194,6 +197,7 @@ impl TermGrid {
             alternate_scroll: true,
             focus_reporting: false,
             pending_wrap: false,
+            replies: Vec::new(),
             saved_cursor: None,
             alt_saved: None,
             title: None,
@@ -713,7 +717,7 @@ impl vte::Perform for TermGrid {
         &mut self,
         params: &vte::Params,
         intermediates: &[u8],
-        _ignore: bool,
+        ignore: bool,
         action: char,
     ) {
         // vte currently caps parameters (including subparameters) at 32.
@@ -731,6 +735,28 @@ impl vte::Perform for TermGrid {
         };
         let p0 = ps.first().copied().unwrap_or(0);
         let p1 = if ps.len() > 1 { ps[1] } else { 0 };
+
+        // Shells use DA1 as a fence after probing terminal capabilities.
+        // Only answer plain requests. A private DA response echoed by a
+        // line discipline must not trigger another reply. Bound accumulated
+        // replies even in grids with no PTY and under repeated queries.
+        if matches!(action, 'c' | 'n')
+            && !ignore
+            && intermediates.is_empty()
+            && ps.len() <= 1
+            && self.replies.len() < 256
+        {
+            match (action, p0) {
+                ('c', 0) => self.replies.extend_from_slice(b"\x1b[?1;2c"),
+                ('n', 5) => self.replies.extend_from_slice(b"\x1b[0n"),
+                ('n', 6) => {
+                    let row = self.cursor_row.min(self.height.saturating_sub(1)) + 1;
+                    let col = self.cursor_col.min(self.width.saturating_sub(1)) + 1;
+                    let _ = write!(self.replies, "\x1b[{row};{col}R");
+                }
+                _ => {}
+            }
+        }
 
         match action {
             'P' | 'X' | '@' => self.invalidate_selection_rows(self.cursor_row, self.cursor_row),
@@ -1520,6 +1546,10 @@ impl TerminalEmulator {
                 break;
             }
         }
+        if !self.grid.replies.is_empty() {
+            self.write(&self.grid.replies);
+            self.grid.replies.clear();
+        }
         // Unparsed bytes stay in this bounded buffer, ahead of newer input.
         // The UI must wake again even if the reader has already gone quiet.
         if self.has_pending_output() {
@@ -1774,6 +1804,25 @@ mod tests {
         terminal.resize(100, 30);
         terminal.process();
         drop(terminal);
+    }
+
+    #[test]
+    fn terminal_replies_to_split_shell_queries_in_order_and_only_once() {
+        let mut term = TerminalEmulator::test_with_output(80, 24, "");
+        let input = term.test_capture_input();
+        term.test_queue_output(b"\x1b[?u\x1b[>0q\x1b[?1049h\x1b[?1049l\x1b[0");
+        term.process();
+        assert!(input.lock().unwrap().is_empty());
+        term.test_queue_output(b"c\x1b[4;12H\x1b[6n\x1b[H\x1b[5n\x1b[c");
+        term.process();
+        assert_eq!(
+            &*input.lock().unwrap(),
+            b"\x1b[?1;2c\x1b[4;12R\x1b[0n\x1b[?1;2c"
+        );
+        input.lock().unwrap().clear();
+        term.test_queue_output(b"\x1b[?1;2c\x1b[0n\x1b[1;1R\x1b[>c\x1b[?6n\x1b[6;1n");
+        term.process();
+        assert!(input.lock().unwrap().is_empty());
     }
 
     #[test]

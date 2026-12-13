@@ -22,6 +22,7 @@ use x11rb::{
     connection::Connection,
     protocol::xproto::*,
     rust_connection::{DefaultStream, RustConnection},
+    wrapper::ConnectionExt as _,
 };
 
 #[allow(dead_code)]
@@ -180,6 +181,18 @@ fn private_display_input_damage_and_reconnect() {
     assert!(err.to_string().contains("already attached"));
 
     let root = c.setup().roots[0].root;
+    c.change_property8(
+        PropMode::REPLACE,
+        root,
+        AtomEnum::RESOURCE_MANAGER,
+        AtomEnum::STRING,
+        b"Xft.dpi: 96\nXft.antialias: 1\n",
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    viewer.send(Input::Dpi(144));
+    viewer.send(Input::Dpi(u16::MAX));
     let id = c.generate_id().unwrap();
     let mask = EventMask::BUTTON_PRESS | EventMask::KEY_PRESS;
     c.create_window(
@@ -306,11 +319,88 @@ fn private_display_input_damage_and_reconnect() {
     scroll_roundtrip(&mut viewer, &c, id, gc);
     viewer.send(Input::Resize(id, 300, 150));
     viewer.until(|msg, _| matches!(msg,Update::Show(w) if w.id==id && (w.w,w.h)==(300,150)));
+    let resources = c
+        .get_property(
+            false,
+            root,
+            AtomEnum::RESOURCE_MANAGER,
+            AtomEnum::STRING,
+            0,
+            256,
+        )
+        .unwrap()
+        .reply()
+        .unwrap();
+    assert_eq!(resources.value, b"Xft.antialias: 1\nXft.dpi: 144\n");
     drop(viewer);
     let mut viewer = Viewer::open(&key);
     viewer.until(|msg, _| matches!(msg,Update::Show(w) if w.id==id && w.w==300));
+    // Resizing an inactive window must not steal focus or interrupt
+    // keyboard input in the active one.
+    let other = c.generate_id().unwrap();
+    c.create_window(
+        0,
+        other,
+        root,
+        450,
+        60,
+        120,
+        80,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::default(),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    c.map_window(other).unwrap().check().unwrap();
+    viewer.until(|msg, _| matches!(msg,Update::Show(w) if w.id==other));
+    viewer.send(Input::Resize(id, 310, 155));
+    viewer.until(|msg, _| matches!(msg,Update::Show(w) if w.id==id && w.w==310));
+    viewer.until(|msg, _| matches!(msg, Update::Present(_)));
+    assert_eq!(c.get_input_focus().unwrap().reply().unwrap().focus, other);
+    c.destroy_window(other).unwrap().check().unwrap();
+    viewer.until(|msg, _| matches!(msg,Update::Hide(hidden) if *hidden==other));
+    viewer.send(Input::Focus(id, true));
+    // Simulate Ctrl+Q closing the app before the viewer sees key-up. No
+    // further input or focus messages arrive for the vanished window.
+    let held = || {
+        let keys = c.query_keymap().unwrap().reply().unwrap().keys;
+        let down = |code: usize| keys[code / 8] & (1 << (code % 8)) != 0;
+        let pointer = c.query_pointer(root).unwrap().reply().unwrap();
+        (
+            down(37),
+            down(24),
+            pointer.mask.contains(KeyButMask::BUTTON1),
+        )
+    };
+    viewer.send(Input::Button(id, 12, 35, 1, true));
+    viewer.send(Input::Key(id, 37, true, None));
+    viewer.send(Input::Key(id, 24, true, None));
+    let start = Instant::now();
+    while held() != (true, true, true) {
+        assert!(start.elapsed() < WAIT, "missing held input");
+        thread::sleep(Duration::from_millis(5));
+    }
+    // Replacing a pixmap is not a focus change.
+    viewer.send(Input::Resize(id, 320, 160));
+    viewer.until(|msg, _| matches!(msg,Update::Show(w) if w.id==id && w.w==320));
+    assert_eq!(held(), (true, true, true));
     c.unmap_window(id).unwrap().check().unwrap();
     viewer.until(|msg, _| matches!(msg,Update::Hide(hidden) if *hidden==id));
+    let start = Instant::now();
+    while held() != (false, false, false) {
+        assert!(start.elapsed() < WAIT, "input still held after unmap");
+        thread::sleep(Duration::from_millis(5));
+    }
+    c.map_window(id).unwrap().check().unwrap();
+    viewer.until(|msg, _| matches!(msg,Update::Show(w) if w.id==id));
+    assert_eq!(
+        held(),
+        (false, false, false),
+        "input leaked into the next window"
+    );
     assert!(
         Command::new(EXE)
             .arg("--end-remote-gui")

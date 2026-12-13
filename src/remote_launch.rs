@@ -20,6 +20,10 @@ mod console;
 pub(crate) use console::run_host;
 
 trait LoginWriter: Write + Send {
+    /// Once the service is ready, protocol records may use a different
+    /// stream from the console that handles interactive SSH prompts.
+    fn protocol(&mut self) -> &mut dyn Write;
+
     fn key(
         &mut self,
         key: crossterm::event::KeyEvent,
@@ -47,7 +51,11 @@ impl Write for ByteWriter {
     }
 }
 #[cfg(not(windows))]
-impl LoginWriter for ByteWriter {}
+impl LoginWriter for ByteWriter {
+    fn protocol(&mut self) -> &mut dyn Write {
+        self
+    }
+}
 struct Transport {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     master: Box<dyn portable_pty::MasterPty + Send>,
@@ -336,8 +344,14 @@ impl Launch {
             diagnostics: trace.log.clone(),
         });
         #[cfg(windows)]
-        let transport =
-            console::spawn(&self.program, &self.args, size, cwd, self.stdin.as_deref())?;
+        let transport = console::spawn(
+            &self.program,
+            &self.args,
+            size,
+            cwd,
+            self.stdin.as_deref(),
+            self.startup.gui.enabled() && !self.requests_pty(),
+        )?;
         #[cfg(not(windows))]
         let transport = {
             let pair = portable_pty::native_pty_system()
@@ -426,22 +440,21 @@ impl Launch {
         let (ready, endpoint) = mpsc::sync_channel(1);
         let (keys, outgoing) = mpsc::sync_channel::<Input>(32);
         let input_phase = attached.clone();
-        let mut input_writer = writer.clone();
+        let input_writer = writer.clone();
         let input_wake = wake.clone();
         std::thread::Builder::new()
             .name("remote-login-input".into())
             .spawn(move || {
                 for input in outgoing {
+                    let mut login = input_writer.0.lock().unwrap();
                     if input_phase.load(Ordering::Acquire) {
                         break;
                     }
                     let result = match input {
-                        Input::Text(bytes) => input_writer.write_all(&bytes),
-                        Input::Key(key, app_cursor, win32) => {
-                            input_writer.0.lock().unwrap().key(key, app_cursor, win32)
-                        }
+                        Input::Text(bytes) => login.write_all(&bytes),
+                        Input::Key(key, app_cursor, win32) => login.key(key, app_cursor, win32),
                     };
-                    if result.and_then(|_| input_writer.flush()).is_err() {
+                    if result.and_then(|_| login.flush()).is_err() {
                         input_wake.notify();
                         break;
                     }
@@ -641,10 +654,10 @@ impl Drop for Process {
 struct SharedWriter(Arc<Mutex<Box<dyn LoginWriter>>>);
 impl Write for SharedWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().write(bytes)
+        self.0.lock().unwrap().protocol().write(bytes)
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.0.lock().unwrap().flush()
+        self.0.lock().unwrap().protocol().flush()
     }
 }
 

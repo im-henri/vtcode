@@ -336,6 +336,20 @@ impl RemoteOptions {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn console_host_separator(args: &[OsString]) -> Option<usize> {
+    let separator = match args.get(2)?.to_str()? {
+        "--" => 2,
+        "--stdin" | "--stdin-pipe" if !args.get(3)?.is_empty() => 4,
+        _ => return None,
+    };
+    (!args[0].is_empty()
+        && !args[1].is_empty()
+        && args.get(separator)? == "--"
+        && !args.get(separator + 1)?.is_empty())
+    .then_some(separator)
+}
+
 fn is_option(arg: &std::ffi::OsStr) -> bool {
     arg != "-" && arg.as_encoded_bytes().starts_with(b"-")
 }
@@ -523,12 +537,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
                     && !remote.has_overrides() =>
             {
                 let args: Vec<_> = args.collect();
-                if args.len() < 4
-                    || args[2] != "--"
-                    || args[0].is_empty()
-                    || args[1].is_empty()
-                    || args[3].is_empty()
-                {
+                if console_host_separator(&args).is_none() {
                     return Err("invalid internal console host arguments".into());
                 }
                 return Ok(if help {
@@ -1016,17 +1025,55 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn console_host_validates_its_header_and_forwards_child_flags() {
-        let args = ["input-pipe", "output-pipe", "--", "ssh", "--help"]
+        for input in [
+            &[][..],
+            &["--stdin", "payload path"],
+            &["--stdin-pipe", "protocol"],
+        ] {
+            let args = [
+                &["input-pipe", "output-pipe"][..],
+                input,
+                &["--", "ssh", "--help"],
+            ]
+            .concat()
+            .into_iter()
             .map(OsString::from)
-            .to_vec();
-        assert_eq!(
-            parse(std::iter::once("--headless-console-host".into()).chain(args.clone())).unwrap(),
-            Command::ConsoleHost(args)
-        );
+            .collect::<Vec<_>>();
+            assert_eq!(
+                parse(std::iter::once("--headless-console-host".into()).chain(args.clone()))
+                    .unwrap(),
+                Command::ConsoleHost(args)
+            );
+        }
         for args in [
             vec!["--headless-console-host"],
             vec!["--headless-console-host", "a", "b", "ssh"],
             vec!["--headless-console-host", "a", "b", "--", ""],
+            vec![
+                "--headless-console-host",
+                "a",
+                "b",
+                "--stdin",
+                "",
+                "--",
+                "ssh",
+            ],
+            vec![
+                "--headless-console-host",
+                "a",
+                "b",
+                "--stdin-pipe",
+                "p",
+                "--",
+            ],
+            vec![
+                "--headless-console-host",
+                "a",
+                "b",
+                "--stdin-pipe",
+                "p",
+                "ssh",
+            ],
         ] {
             assert!(parse(args.iter().map(OsString::from)).is_err());
         }

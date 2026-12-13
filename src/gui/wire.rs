@@ -7,7 +7,7 @@ pub const MAX_PIXELS: usize = 32 * 1024 * 1024;
 pub const MAX_CLIP: usize = 1024 * 1024;
 pub const MAX_BLOCK: usize = 1024 * 1024;
 const MAX_CONTROL: usize = MAX_CLIP * 6 + 64;
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 #[derive(Serialize, Deserialize)]
 pub struct Hello {
     version: u8,
@@ -88,6 +88,7 @@ pub enum Update {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Input {
+    Dpi(u16),
     Ack(u64),
     Receipt(u64),
     Focus(u32, bool),

@@ -7,7 +7,7 @@ use super::{
 use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc, time::Instant};
 use winit::{
     application::ApplicationHandler,
-    dpi::{LogicalSize, PhysicalPosition},
+    dpi::{PhysicalPosition, PhysicalSize},
     event::{MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
@@ -23,7 +23,36 @@ struct Local {
     dirty: Option<wire::Area>,
     shown: bool,
     pointer: (u16, u16),
-    requested: Option<(u16, u16)>,
+    resize: Resize,
+}
+
+#[derive(Default)]
+struct Resize {
+    pending: Option<(u16, u16)>,
+}
+
+impl Resize {
+    fn request(&mut self, current: (u16, u16), next: (u16, u16)) -> bool {
+        // A resize back to the original dimensions must still supersede
+        // an earlier request in flight over SSH.
+        if next.0 == 0 || next.1 == 0 || next == self.pending.unwrap_or(current) {
+            return false;
+        }
+        self.pending = Some(next);
+        true
+    }
+
+    fn follow_remote(&mut self, next: (u16, u16)) -> bool {
+        match self.pending {
+            None => true,
+            Some(size) => {
+                if size == next {
+                    self.pending = None;
+                }
+                false
+            }
+        }
+    }
 }
 impl Local {
     fn damage(&mut self, a: wire::Area) {
@@ -90,7 +119,7 @@ impl Local {
         self.dirty = None;
         Ok(())
     }
-    fn logical(&self, x: f64, y: f64) -> (u16, u16) {
+    fn remote_point(&self, x: f64, y: f64) -> (u16, u16) {
         let size = self.window.inner_size();
         (
             (x * f64::from(self.info.w) / f64::from(size.width.max(1))) as u16,
@@ -193,23 +222,23 @@ impl Viewer {
         if others + count > wire::MAX_PIXELS * 3 {
             return Err(io::Error::other("Remote windows exceed memory limit"));
         }
-        let size = LogicalSize::new(info.w, info.h);
+        // X11 gives us pixels, including any scaling done by the toolkit.
+        // Applying the monitor's scale here would enlarge an already
+        // rasterized image and put popups in a different coordinate space.
+        let size = PhysicalSize::new(u32::from(info.w), u32::from(info.h));
         let parent = info.parent.and_then(|id| self.windows.get(&id));
         let position = parent.and_then(|p| {
             let orig = p.window.inner_position().ok()?;
-            let scale = p.window.scale_factor();
             Some(PhysicalPosition::new(
-                orig.x + ((i32::from(info.x) - i32::from(p.info.x)) as f64 * scale) as i32,
-                orig.y + ((i32::from(info.y) - i32::from(p.info.y)) as f64 * scale) as i32,
+                orig.x + i32::from(info.x) - i32::from(p.info.x),
+                orig.y + i32::from(info.y) - i32::from(p.info.y),
             ))
         });
         if let Some(w) = self.windows.get_mut(&info.id) {
+            let follow = w.resize.follow_remote((info.w, info.h));
             if (info.w, info.h) != (w.info.w, w.info.h) {
-                if w.requested.is_none() {
+                if follow {
                     let _ = w.window.request_inner_size(size);
-                }
-                if w.requested == Some((info.w, info.h)) {
-                    w.requested = None;
                 }
                 w.pixels = vec![0; count];
                 w.dirty = None;
@@ -271,7 +300,7 @@ impl Viewer {
                 dirty: None,
                 shown: false,
                 pointer: (0, 0),
-                requested: None,
+                resize: Resize::default(),
             },
         );
         Ok(())
@@ -365,6 +394,14 @@ impl ApplicationHandler<()> for Viewer {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if !self.ready {
             self.ready = true;
+            // The private X screen has one font DPI. Let applications render
+            // at that density before their first windows are created.
+            if let Some(monitor) = el
+                .primary_monitor()
+                .or_else(|| el.available_monitors().next())
+            {
+                self.send(Input::Dpi((96.0 * monitor.scale_factor()).round() as u16));
+            }
             if self.clipboard.is_some() {
                 self.send(Input::ShareClipboard);
             }
@@ -421,27 +458,15 @@ impl ApplicationHandler<()> for Viewer {
             WindowEvent::CloseRequested => Input::Close(id),
             WindowEvent::Focused(active) => Input::Focus(id, active),
             WindowEvent::Resized(size) if !w.info.popup => {
-                let logical = size.to_logical::<u32>(w.window.scale_factor());
-                let (width, height) = (
-                    logical.width.min(3840) as u16,
-                    logical.height.min(2160) as u16,
-                );
-                if width == 0
-                    || height == 0
-                    || (width, height) == (w.info.w, w.info.h)
-                    || w.requested == Some((width, height))
-                {
+                let (width, height) = (size.width.min(3840) as u16, size.height.min(2160) as u16);
+                if !w.resize.request((w.info.w, w.info.h), (width, height)) {
                     return;
                 }
-                w.requested = Some((width, height));
                 Input::Resize(id, width, height)
             }
-            WindowEvent::Moved(pos) if !w.info.popup => {
-                let pos = pos.to_logical::<i32>(w.window.scale_factor());
-                Input::Move(id, pos.x, pos.y)
-            }
+            WindowEvent::Moved(pos) if !w.info.popup => Input::Move(id, pos.x, pos.y),
             WindowEvent::CursorMoved { position, .. } => {
-                w.pointer = w.logical(position.x, position.y);
+                w.pointer = w.remote_point(position.x, position.y);
                 Input::Point(id, w.pointer.0, w.pointer.1)
             }
             WindowEvent::MouseInput { button, state, .. } => {
@@ -553,4 +578,24 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         ready: false,
     };
     el.run_app(&mut viewer).map_err(describe)
+}
+
+#[test]
+fn remote_gui_resize_back_to_original_supersedes_an_in_flight_resize() {
+    let original = (800, 600);
+    let larger = (960, 720);
+    let mut resize = Resize::default();
+    assert!(!resize.request(original, (0, 0)));
+    assert!(!resize.request(original, original));
+    assert!(resize.request(original, larger));
+    assert!(!resize.request(original, larger));
+    assert!(resize.request(original, original));
+    assert!(!resize.follow_remote(larger));
+    assert!(!resize.follow_remote(original));
+    assert!(resize.follow_remote(larger));
+    // The X server can also coalesce intermediate sizes.
+    assert!(resize.request(original, larger));
+    assert!(resize.request(original, original));
+    assert!(!resize.follow_remote(original));
+    assert!(resize.follow_remote(larger));
 }

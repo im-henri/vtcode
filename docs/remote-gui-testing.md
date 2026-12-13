@@ -8,6 +8,9 @@ Run `cargo test --locked --bin vtcode remote` on each client platform. On
 Linux x86-64, also run `cargo test --locked --test remote_gui`. This opens
 a private embedded display and checks access control, input, exact pixels,
 backpressure, recovery of image detail, resize, reconnect and shutdown.
+It also checks that changing font DPI preserves other X resources, resizing
+a background window leaves focus alone, and a disappearing window releases
+held keys and mouse buttons even when no key-up can reach the viewer.
 The scroll test reconstructs every frame, including reversals, a stationary
 header and footer, a moving region with an independent edit, and short edge
 tiles. It also checks that the server actually reuses pixels.
@@ -32,6 +35,24 @@ Run `cargo test --locked --bin vtcode remote_gui_ssh_native_window -- --ignored 
 The test launches xterm from a VTCode terminal, verifies its native window
 and the title change caused by typing, checks the editor connection, and
 closes the window and display.
+
+## Windows SSH checks
+
+Run `cargo test --locked --bin vtcode -- remote_gui console_host_validates terminal_replies`.
+The Windows console test sends a simulated prompt response through the
+private console and a separate 8 KiB payload through the helper's stdin
+pipe. The payload includes control bytes and has no final Return key.
+
+For a release check with Windows OpenSSH, use a disposable Linux workspace.
+Start with `--remote-gui` and no SSH override. Verify that a new integrated
+terminal has a private `DISPLAY` and accepts input immediately, including
+in shells that query terminal capabilities. Close a GUI app with its quit shortcut,
+close the terminal, then launch it again in a new terminal. Try resizing
+back to the initial size quickly. At 150% scaling on the primary monitor,
+check for 144 DPI in `xprop -root RESOURCE_MANAGER` and compare the X11
+window's pixel size with the Windows client area. Disconnect and reattach
+to a background app started with `nohup`. Repeat the launch check with
+`--ssh-command "ssh -e none -tt"` for hosts that require a terminal.
 
 ## Local capture comparison
 

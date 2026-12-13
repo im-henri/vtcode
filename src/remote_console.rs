@@ -33,6 +33,7 @@ pub(super) fn spawn(
     size: ratatui::layout::Size,
     cwd: &Path,
     stdin: Option<&Path>,
+    pipe_protocol: bool,
 ) -> io::Result<Transport> {
     let pair = portable_pty::native_pty_system()
         .openpty(portable_pty::PtySize {
@@ -44,8 +45,19 @@ pub(super) fn spawn(
         .map_err(io::Error::other)?;
     let mut input = channel::Pipe::new()?;
     let mut data = channel::Pipe::new_reader()?;
+    // With -T, Windows OpenSSH can leave CONIN$ in line mode. Feeding
+    // protocol records as console keys can echo data and stall on Ctrl+J.
+    // Keep the native console for prompts, but give SSH byte-stream stdin.
+    let mut protocol = (pipe_protocol && stdin.is_none())
+        .then(channel::Pipe::new)
+        .transpose()?;
     let host_args: Vec<_> = [input.name.clone(), data.name.clone()]
         .into_iter()
+        .chain(
+            protocol
+                .iter()
+                .flat_map(|pipe| ["--stdin-pipe".into(), pipe.name.clone()]),
+        )
         .chain(
             stdin
                 .into_iter()
@@ -89,6 +101,9 @@ pub(super) fn spawn(
     let job = channel::child_job(handle)?;
     input.connect(handle, pid)?;
     data.connect(handle, pid)?;
+    if let Some(pipe) = &mut protocol {
+        pipe.connect(handle, pid)?;
+    }
     let reader = data.into_writer()?;
     let mut input = input.into_writer()?;
     input.write_all(&[1])?;
@@ -110,6 +125,7 @@ pub(super) fn spawn(
     }
     let writer = Records {
         pipe: input,
+        protocol: protocol.map(channel::Pipe::into_writer).transpose()?,
         records: vec![INPUT_RECORD::default(); channel::MAX_RECORDS],
         ascii,
     };
@@ -126,6 +142,7 @@ pub(super) fn spawn(
 
 struct Records {
     pipe: channel::PipeWriter,
+    protocol: Option<channel::PipeWriter>,
     records: Vec<INPUT_RECORD>,
     ascii: [(u16, u16, u32); 128],
 }
@@ -188,6 +205,13 @@ impl Write for Records {
     }
 }
 impl LoginWriter for Records {
+    fn protocol(&mut self) -> &mut dyn Write {
+        match self.protocol {
+            Some(ref mut pipe) => pipe,
+            None => self,
+        }
+    }
+
     fn key(&mut self, key: crossterm::event::KeyEvent, _: bool, _: bool) -> io::Result<()> {
         self.clear();
         let mut count = 0;
@@ -201,11 +225,87 @@ impl LoginWriter for Records {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_gui_console_prompts_and_protocol_bytes_use_separate_streams() {
+        let exe = std::env::current_exe().unwrap();
+        let mut transport = spawn(
+            exe.as_os_str(),
+            &[
+                "--ignored".into(),
+                "--exact".into(),
+                "remote::launch::console::tests::piped_stdin_fixture".into(),
+                "--nocapture".into(),
+            ],
+            ratatui::layout::Size::new(100, 30),
+            &std::env::current_dir().unwrap(),
+            None,
+            true,
+        )
+        .unwrap();
+        transport.writer.write_all(b"p").unwrap();
+        let stream = transport.writer.protocol();
+        // Include LF, CR, ESC, NUL and non-UTF8 bytes, with no trailing
+        // Return key for a line-buffered console to accidentally depend on.
+        stream.write_all(&test_bytes()).unwrap();
+        stream.flush().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            if let Some(status) = transport.child.try_wait().unwrap() {
+                assert!(status.success(), "console fixture failed: {status}");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "protocol input stalled"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn test_bytes() -> Vec<u8> {
+        (0..=255u8).cycle().take(8192).collect()
+    }
+
+    #[test]
+    #[ignore = "Child of the Windows SSH console test"]
+    fn piped_stdin_fixture() {
+        use std::{io::IsTerminal, os::windows::io::AsRawHandle};
+        use windows_sys::Win32::System::Console::ReadConsoleInputW;
+        assert!(!io::stdin().is_terminal());
+        let input = std::fs::File::open("CONIN$").unwrap();
+        loop {
+            let mut record = INPUT_RECORD::default();
+            let mut n = 0;
+            // SAFETY: the handle is live and record has capacity for one event.
+            unsafe {
+                assert_ne!(
+                    ReadConsoleInputW(input.as_raw_handle(), &mut record, 1, &mut n),
+                    0
+                );
+                if n == 1 && record.EventType == KEY_EVENT as u16 {
+                    assert_eq!(record.Event.KeyEvent.uChar.UnicodeChar, b'p' as u16);
+                    break;
+                }
+            }
+        }
+        let mut received = [0; 8192];
+        io::stdin().read_exact(&mut received).unwrap();
+        assert_eq!(received.as_slice(), test_bytes());
+    }
+
     #[test]
     #[ignore = "Internal private console process"]
     fn console_host_fixture() {
         let args = std::env::var("VT_HEADLESS_HOST_ARGS").unwrap();
         let args: Vec<std::ffi::OsString> = serde_json::from_str(&args).unwrap();
+        let crate::cli::Command::ConsoleHost(args) =
+            crate::cli::parse(std::iter::once("--headless-console-host".into()).chain(args))
+                .unwrap()
+        else {
+            panic!("expected console host command")
+        };
         std::process::exit(super::run_host(&args).unwrap());
     }
 }

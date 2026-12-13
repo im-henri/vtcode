@@ -255,18 +255,19 @@ pub(super) fn record_bytes(records: &[INPUT_RECORD]) -> &[u8] {
 pub(crate) fn run_host(args: &[OsString]) -> io::Result<i32> {
     // `--stdin PATH` feeds SSH a file instead of console input. Prompts for
     // passwords still read the console.
-    let stdin = (args.get(2).is_some_and(|arg| arg == "--stdin"))
-        .then(|| args.get(3).cloned())
-        .flatten();
-    let separator = if stdin.is_some() { 4 } else { 2 };
-    if args.len() < separator + 2 || args[separator] != "--" {
-        return Err(io::Error::new(
+    let separator = crate::cli::console_host_separator(args).ok_or_else(|| {
+        io::Error::new(
             io::ErrorKind::InvalidInput,
             "Invalid console host arguments",
-        ));
-    }
+        )
+    })?;
     let mut pipe = OpenOptions::new().read(true).open(&args[0])?;
     let output = OpenOptions::new().write(true).open(&args[1])?;
+    // The parent verifies all pipe clients before signalling startup.
+    // The console helper opens the handle and SSH inherits only its read end.
+    let protocol = (args[2] == "--stdin-pipe")
+        .then(|| File::open(&args[3]))
+        .transpose()?;
     // Retain a local pipe handle until SSH's exit is known. Otherwise EOF can
     // make the workbench clean up the helper before it reports SSH's status.
     // These bytes never enter the SSH connection or reach the headless node.
@@ -290,8 +291,10 @@ pub(crate) fn run_host(args: &[OsString]) -> io::Result<i32> {
     command.args(&args[separator + 2..]);
     command.stderr(std::process::Stdio::from(output.try_clone()?));
     command.stdout(std::process::Stdio::from(output));
-    if let Some(path) = &stdin {
-        command.stdin(std::fs::File::open(path)?);
+    if let Some(stdin) = protocol {
+        command.stdin(stdin);
+    } else if args[2] == "--stdin" {
+        command.stdin(File::open(&args[3])?);
     }
     let mut child = match command.spawn() {
         Ok(child) => child,
