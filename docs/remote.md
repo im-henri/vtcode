@@ -144,6 +144,10 @@ Use `F1` for the command palette if its other shortcut is intercepted.
 Run an X11 app on an x86-64 Linux host and use its windows on your Windows
 or X11/XWayland Linux desktop.
 
+Enable this only for trusted hosts and apps. Apps on the same display can
+observe each other’s input. The [bundled Xvfb 21.1.24](../vendor/xvfb/README.md)
+predates [X.Org’s October and November 2026 security fixes](https://www.x.org/Development/Security/).
+
 1. In **Remote**, choose **+** to add an SSH target or **Edit** to change one.
    Enter the target name, SSH host and any project or install paths.
 2. Under **Remote apps**, select **Enable remote GUI**. On a small screen,
@@ -213,8 +217,7 @@ VTCode without allocating a remote SSH terminal.
 **Share text clipboard** or `--remote-gui=clipboard` enables
 automatic two-way sharing of text up to 1 MiB. This includes text already on
 your clipboard and text copied in unrelated apps. Only use it with a trusted
-host. Sharing is off by default. Apps on the same display share an X11 trust
-boundary, including keyboard events.
+host. Sharing is off by default.
 
 ### Disconnect and reconnect
 
