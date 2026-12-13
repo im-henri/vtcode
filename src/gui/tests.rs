@@ -46,6 +46,10 @@ fn remote_gui_compact_inputs_keep_unicode_releases_and_receipts_in_order() {
         wire::send_input(&mut buffer, &event).unwrap();
     }
     assert_eq!(buffer.len(), 24);
+    wire::send_input(&mut buffer, &wire::Input::Point(u32::MAX, 8191, 0)).unwrap();
+    assert_eq!(buffer.len(), 32);
+    wire::send_input(&mut buffer, &wire::Input::Point(1, 0, 8191)).unwrap();
+    wire::send_input(&mut buffer, &wire::Input::Point(2, 8192, 99)).unwrap();
     wire::send_input(&mut buffer, &wire::Input::Focus(5, true)).unwrap();
     let mut input = buffer.as_slice();
     assert!(matches!(
@@ -64,13 +68,121 @@ fn remote_gui_compact_inputs_keep_unicode_releases_and_receipts_in_order() {
         wire::read_input(&mut input).unwrap(),
         wire::Input::Ack(0)
     ));
+    for (id, x, y) in [(u32::MAX, 8191, 0), (1, 0, 8191), (2, 8192, 99)] {
+        assert!(matches!(
+            wire::read_input(&mut input).unwrap(),
+            wire::Input::Point(i, a, b) if (i, a, b) == (id, x, y)
+        ));
+    }
     assert!(matches!(
         wire::read_input(&mut input).unwrap(),
         wire::Input::Focus(5, true)
     ));
     assert!(input.is_empty());
-    for invalid in [0x8011_0002u32, 0x8000_d801, 0xc000_0000, u32::MAX] {
+    for invalid in [
+        0x8011_0002u32,
+        0x8000_d801,
+        0x6400_0000,
+        0xc000_0000,
+        u32::MAX,
+    ] {
         assert!(wire::read_input(&mut &[invalid.to_be_bytes(), [0; 4]].concat()[..]).is_err());
+    }
+}
+
+#[test]
+fn remote_gui_cursor_references_follow_full_shapes_only() {
+    let legacy: wire::Hello = serde_json::from_str(r#"{"version":5,"error":null}"#).unwrap();
+    assert!(!legacy.compact_pointer);
+    let shape = |color| wire::Cursor {
+        width: 2,
+        height: 1,
+        x: 0,
+        y: 0,
+        argb: vec![color, 0],
+    };
+    let mut server = None;
+    let mut viewer = Vec::new();
+    let mut decoder = wire::Decoder::new().unwrap();
+    let mut check = |server: &mut Option<Vec<wire::Cursor>>, expected: wire::Cursor, index| {
+        let mut bytes = vec![];
+        expected.clone().send(&mut bytes, server).unwrap();
+        let (msg, _) = decoder.read_update(&mut &bytes[..]).unwrap();
+        match msg {
+            wire::Update::Cursor(cursor) => {
+                assert_eq!(index, None);
+                assert_eq!(cursor, expected);
+                wire::remember_cursor(&mut viewer, cursor);
+            }
+            wire::Update::CursorRef(i) => {
+                assert_eq!(Some(i), index);
+                assert_eq!(viewer[usize::from(i)], expected);
+            }
+            _ => panic!("unexpected cursor message"),
+        }
+    };
+    check(&mut server, shape(1), None);
+    check(&mut server, shape(1), None);
+    server = Some(vec![]);
+    check(&mut server, shape(1), None);
+    check(&mut server, wire::Cursor { x: 1, ..shape(1) }, None);
+    check(&mut server, shape(1), Some(1));
+    check(&mut server, shape(1), Some(1));
+    for i in 2..18 {
+        check(&mut server, shape(i), None);
+    }
+    check(&mut server, shape(2), Some(15));
+    check(&mut server, shape(1), None);
+    assert_eq!(viewer.len(), 16);
+}
+
+#[test]
+fn remote_gui_text_strips_cover_the_original_rectangle_exactly() {
+    let area = wire::Area {
+        x: 2,
+        y: 1,
+        w: 37,
+        h: 73,
+    };
+    for striped in [false, true] {
+        let mut expected = vec![0; 41 * 75];
+        let mut bytes = vec![];
+        for y in 0..73 {
+            for x in 0..37 {
+                let color = if striped {
+                    1 + y / 3
+                } else {
+                    match y {
+                        0..=4 | 33..=37 | 66.. => 0xffffff,
+                        16..=25 => 1 + x,
+                        _ => 1 + x * 257 + y,
+                    }
+                };
+                expected[(y + 1) * 41 + x + 2] = color as u32;
+                bytes.extend_from_slice(&(color as u32).to_le_bytes());
+            }
+        }
+        let mut batch = Vec::new();
+        wire::append(&mut batch, 17, area, &bytes);
+        let mut batch = batch.as_slice();
+        let mut rendered = vec![0; 41 * 75];
+        let mut top = area.y;
+        while !batch.is_empty() {
+            let (id, a, patch) = wire::take(&mut batch).unwrap();
+            assert_eq!((id, a.x, a.y, a.w), (17, area.x, top, area.w));
+            if striped {
+                assert_eq!(a.h, area.h);
+            } else {
+                assert!(matches!(
+                    patch,
+                    wire::Patch::Fill(_) | wire::Patch::Columns(_)
+                ));
+            }
+            top += a.h;
+            patch.apply(a, 41, 75, &mut rendered).unwrap();
+        }
+        assert_eq!(top, area.y + area.h);
+        assert_eq!(rendered, expected);
     }
 }
 

@@ -531,7 +531,7 @@ fn scroll_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32, gc: u32) {
     viewer.until(|msg, _| matches!(msg,Update::Show(w) if w.id==id && (w.w,w.h)==(W,H)));
     let mut rendered = vec![0; usize::from(W) * usize::from(H)];
     let mut full_width_copy = false;
-    for (frame, offset) in [0u32, 13, 26, 10, 2, 43].into_iter().enumerate() {
+    for (frame, offset) in [0u32, 13, 26, 10, 2, 43, 84, 96].into_iter().enumerate() {
         let mut expected: Vec<u32> = (0..H)
             .flat_map(|y| {
                 (0..W).map(move |x| {
@@ -542,6 +542,11 @@ fn scroll_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32, gc: u32) {
                         return frame as u32;
                     }
                     let line = u32::from(y) + offset;
+                    // When the step drops from 41 to 12 the first eight
+                    // rows below the header match both displacements.
+                    if matches!(line, 106..=113 | 135..=142) {
+                        return 0xffffff;
+                    }
                     (line << 13) | (u32::from(x) * 13)
                 })
             })
@@ -568,14 +573,18 @@ fn scroll_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32, gc: u32) {
         }
         c.ungrab_server().unwrap().check().unwrap();
         let mut copied = 0;
+        let mut copied_edge = false;
+        let mut copied_top = false;
         viewer.until(|msg, mut batch| {
             if let Update::Pixels = msg {
                 while !batch.is_empty() {
                     let (window, area, patch) = wire::take(&mut batch).unwrap();
                     assert_eq!(window, id);
-                    if let wire::Patch::Rows(_) = patch {
+                    if let wire::Patch::Rows(source) = patch {
                         copied += area.bytes();
                         full_width_copy |= area.w == W;
+                        copied_edge |= area.y + area.h > 512;
+                        copied_top |= area.x == 0 && area.y == 10 && source == 22 && area.h >= 118;
                     }
                     patch.apply(area, W, H, &mut rendered).unwrap();
                 }
@@ -587,6 +596,14 @@ fn scroll_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32, gc: u32) {
                 copied > bytes.len() / 3,
                 "too little reuse on frame {frame}: {copied} bytes"
             );
+        }
+        // After two 41-row steps only 22 of the last tile's 63 moving
+        // rows are reusable. They still match the known displacement.
+        if offset == 84 {
+            assert!(copied_edge, "missed the surviving rows above the footer");
+        }
+        if offset == 96 {
+            assert!(copied_top, "blank rows hid the change of scroll speed");
         }
         // Small edits cross both tile boundaries. The next scroll must
         // still be able to use untouched rows from the same cached tiles.

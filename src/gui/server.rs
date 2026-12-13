@@ -332,7 +332,12 @@ impl Surface {
                 (top..end).rev().take_while(matches).count() as u16
             };
             let h = prefix.max(suffix);
-            if h < PROBE || h * 2 < changed.h {
+            // Require half of the source rows still inside the window.
+            // This keeps short edge matches without letting a few blank
+            // lines hide a better match when scroll speed changes.
+            let start = i32::from(changed.y) + i32::from(shift);
+            let end = (start + i32::from(changed.h)).min(i32::from(self.info.h));
+            if h < PROBE || 2 * i32::from(h) < end - start.max(0) {
                 return None;
             }
             let y = if prefix >= suffix {
@@ -553,22 +558,37 @@ impl Surface {
                 self.spare = self.previous.insert(tile, pixels).unwrap();
                 return Ok(());
             }
-            let Some(mut changed) = changes(area, previous, &pixels) else {
+            let Some(changed) = changes(area, previous, &pixels) else {
                 return Ok(());
             };
-            if let Some((dest, source)) = self.moved_rows(area, changed, previous, &pixels) {
-                batch.copy_rows(self.info.id, dest, source);
-                self.scroll = source as i16 - dest.y as i16;
-                if dest.h == changed.h {
-                    self.spare = self.previous.insert(tile, pixels).unwrap();
-                    return Ok(());
-                }
-                if dest.y == changed.y {
-                    changed.y += dest.h;
-                }
-                changed.h -= dest.h;
-            }
-            Some((changed, crop(area, changed, &pixels)))
+            let bounds =
+                if let Some((dest, source)) = self.moved_rows(area, changed, previous, &pixels) {
+                    batch.copy_rows(self.info.id, dest, source);
+                    self.scroll = source as i16 - dest.y as i16;
+                    // The exposed rows often have much narrower damage than
+                    // the scrolled text. Only compare rows outside the copy.
+                    let rest = Area {
+                        y: if dest.y == changed.y {
+                            dest.y + dest.h
+                        } else {
+                            changed.y
+                        },
+                        h: changed.h - dest.h,
+                        ..area
+                    };
+                    changes(
+                        rest,
+                        &crop(area, rest, previous),
+                        &crop(area, rest, &pixels),
+                    )
+                } else {
+                    Some(changed)
+                };
+            let Some(part) = bounds else {
+                self.spare = self.previous.insert(tile, pixels).unwrap();
+                return Ok(());
+            };
+            Some((part, crop(area, part, &pixels)))
         } else {
             None
         };
@@ -633,6 +653,7 @@ struct Desktop {
     hidden: u32,
     windows: BTreeMap<u32, Surface>,
     icons: icons::Icons,
+    cursors: Option<Vec<wire::Cursor>>,
     focus: u32,
     clipboard: Option<String>,
     keymap: Vec<u32>,
@@ -714,6 +735,7 @@ impl Desktop {
             screen,
             windows: BTreeMap::new(),
             icons: Default::default(),
+            cursors: None,
             focus: 0,
             clipboard: None,
             held: Default::default(),
@@ -1063,16 +1085,14 @@ impl Desktop {
                     && image.xhot < image.width
                     && image.yhot < image.height
                 {
-                    wire::send(
-                        out,
-                        &Update::Cursor {
-                            width: image.width,
-                            height: image.height,
-                            x: image.xhot,
-                            y: image.yhot,
-                            argb: image.cursor_image,
-                        },
-                    )?;
+                    wire::Cursor {
+                        width: image.width,
+                        height: image.height,
+                        x: image.xhot,
+                        y: image.yhot,
+                        argb: image.cursor_image,
+                    }
+                    .send(out, &mut self.cursors)?;
                 }
             }
             Event::XfixesSelectionNotify(e)
@@ -1242,6 +1262,9 @@ impl Desktop {
     fn input(&mut self, msg: Input) -> Result<()> {
         match msg {
             Input::WindowIcons => self.icons.enable(self.windows.keys().copied()),
+            Input::CacheCursors => {
+                self.cursors.get_or_insert_with(Vec::new);
+            }
             Input::Dpi(dpi @ 48..=768) => {
                 // Xft clients read RESOURCE_MANAGER when they open their
                 // display. Keep any unrelated resources across reconnects.

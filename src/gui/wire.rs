@@ -16,6 +16,8 @@ pub struct Hello {
     // Older v5 viewers ignore this field and never request icon updates.
     #[serde(default)]
     pub window_icons: bool,
+    #[serde(default)]
+    pub compact_pointer: bool,
 }
 impl Hello {
     pub fn new(error: Option<String>) -> Self {
@@ -23,6 +25,7 @@ impl Hello {
             version: VERSION,
             error,
             window_icons: true,
+            compact_pointer: true,
         }
     }
     pub fn check(self) -> io::Result<()> {
@@ -91,17 +94,40 @@ pub enum Update {
     Pixels,
     Present(u64),
     Clipboard(String),
-    Cursor {
-        width: u16,
-        height: u16,
-        x: u16,
-        y: u16,
-        argb: Vec<u32>,
-    },
+    Cursor(Cursor),
+    CursorRef(u8),
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cursor {
+    pub width: u16,
+    pub height: u16,
+    pub x: u16,
+    pub y: u16,
+    pub argb: Vec<u32>,
+}
+
+// Indices count full cursor messages backwards, never references. The
+// viewer can safely receive full shapes even before the opt-in arrives.
+pub fn remember_cursor<T>(cache: &mut Vec<T>, cursor: T) {
+    cache.truncate(15);
+    cache.insert(0, cursor);
+}
+#[cfg(any(test, target_os = "linux"))]
+impl Cursor {
+    pub fn send(self, out: &mut impl Write, cache: &mut Option<Vec<Self>>) -> io::Result<()> {
+        if let Some(cache) = cache {
+            if let Some(index) = cache.iter().position(|c| *c == self) {
+                return send(out, &Update::CursorRef(index as u8));
+            }
+            remember_cursor(cache, self.clone());
+        }
+        send(out, &Update::Cursor(self))
+    }
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Input {
     WindowIcons,
+    CacheCursors,
     Dpi(u16),
     Ack(u64),
     Receipt(u64),
@@ -146,10 +172,18 @@ pub fn send(w: &mut impl Write, msg: &impl Serialize) -> io::Result<()> {
 const BINARY: u32 = 1 << 31;
 const COMPRESSED: u32 = 1 << 30;
 const RECEIPT: u32 = 1 << 29;
+// Tag 011 carries two 13-bit coordinates followed by a window ID.
+const POINT_BITS: u32 = 13;
+const POINT_MASK: u32 = (1 << POINT_BITS) - 1;
 pub const SEQ_MASK: u64 = (RECEIPT - 1) as u64;
 
 pub fn send_input(out: &mut impl Write, msg: &Input) -> io::Result<()> {
     let word = match *msg {
+        Input::Point(id, x, y) if u32::from(x | y) <= POINT_MASK => {
+            let tag = COMPRESSED | RECEIPT | (u32::from(x) << POINT_BITS) | u32::from(y);
+            out.write_all(&tag.to_be_bytes())?;
+            id
+        }
         Input::Key(id, code, down, text) => {
             // A physical key code, state bit and optional Unicode scalar
             // fit alongside the tag. Preserve releases as separate events.
@@ -173,6 +207,11 @@ pub fn read_input(r: &mut impl Read) -> io::Result<Input> {
         0 => control(r, tag as usize),
         1 => Ok(Input::Receipt(seq)),
         2 => Ok(Input::Ack(seq)),
+        3 if seq < 1 << (2 * POINT_BITS) => Ok(Input::Point(
+            prefix(r)?,
+            (seq >> POINT_BITS) as u16,
+            (tag & POINT_MASK) as u16,
+        )),
         4 | 5 => {
             let text = match tag & 0x1f_ffff {
                 0 => None,
@@ -302,6 +341,50 @@ fn header(batch: &mut Vec<u8>, id: u32, a: Area, flags: u16) {
 #[cfg(any(test, target_os = "linux"))]
 pub fn append(batch: &mut Vec<u8>, id: u32, a: Area, pixels: &[u8]) {
     debug_assert_eq!(pixels.len(), a.bytes());
+    // Whitespace between lines often repeats the same scanline, even
+    // with a border or multiple background colors. Isolate those runs
+    // so the text between them can use the existing short-strip codec.
+    if a.h > 32 && a.w >= 16 {
+        let stride = usize::from(a.w) * 4;
+        let row = |y: u16| usize::from(y) * stride;
+        let mut cuts = Vec::new();
+        let mut y = 0;
+        while y + 2 < a.h {
+            let line = &pixels[row(y)..row(y + 1)];
+            let mut end = y + 1;
+            while end < a.h && line == &pixels[row(end)..row(end + 1)] {
+                end += 1;
+            }
+            if end - y >= 3 {
+                if y > 0 && cuts.last() != Some(&y) {
+                    cuts.push(y);
+                }
+                if end < a.h {
+                    cuts.push(end);
+                }
+                // Avoid fragmenting striped graphics into tiny patches.
+                if cuts.len() >= 16 {
+                    return append_patch(batch, id, a, pixels);
+                }
+            }
+            y = end;
+        }
+        let mut top = 0;
+        for end in cuts.into_iter().chain([a.h]) {
+            let strip = Area {
+                y: a.y + top,
+                h: end - top,
+                ..a
+            };
+            append_patch(batch, id, strip, &pixels[row(top)..row(end)]);
+            top = end;
+        }
+        return;
+    }
+    append_patch(batch, id, a, pixels);
+}
+#[cfg(any(test, target_os = "linux"))]
+fn append_patch(batch: &mut Vec<u8>, id: u32, a: Area, pixels: &[u8]) {
     // Grayscale/antialiased glyphs and images fall back as soon as a
     // third color is encountered. Store a bit per pixel for two-color UI.
     let (words, _) = pixels.as_chunks::<4>();

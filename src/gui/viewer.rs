@@ -12,7 +12,7 @@ use winit::{
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
     platform::scancode::PhysicalKeyExtScancode,
-    window::{Icon, Window as Native, WindowId},
+    window::{CustomCursor, Icon, Window as Native, WindowId},
 };
 
 // A small VT monogram for applications without an X11 icon. Draw it once
@@ -253,6 +253,8 @@ struct Viewer {
     windows: BTreeMap<u32, Local>,
     fallback_icon: Option<Icon>,
     window_icons: bool,
+    compact_pointer: bool,
+    cursors: Vec<CustomCursor>,
     packets: mpsc::Receiver<Packet>,
     input: mpsc::SyncSender<Vec<Input>>,
     pending: Vec<Input>,
@@ -264,6 +266,12 @@ struct Viewer {
     ready: bool,
 }
 impl Viewer {
+    fn set_cursor(&self, cursor: &CustomCursor) {
+        for w in self.windows.values() {
+            w.window.set_cursor(cursor.clone());
+        }
+    }
+
     fn update_icon(&mut self, id: u32, icon: Option<Icon>) {
         let Some(w) = self.windows.get_mut(&id) else {
             return;
@@ -498,13 +506,20 @@ impl Viewer {
                     self.last_text = Some(s);
                 }
             }
-            Update::Cursor {
+            Update::CursorRef(index) => {
+                let cursor = self
+                    .cursors
+                    .get(usize::from(index))
+                    .ok_or_else(|| io::Error::other("Unknown cursor reference"))?;
+                self.set_cursor(cursor);
+            }
+            Update::Cursor(wire::Cursor {
                 width,
                 height,
                 x,
                 y,
                 argb,
-            } => {
+            }) => {
                 if width > 128
                     || height > 128
                     || x >= width
@@ -520,13 +535,12 @@ impl Viewer {
                         [r, g, b, a]
                     })
                     .collect();
-                if let Ok(source) =
-                    winit::window::CustomCursor::from_rgba(pixels, width, height, x, y)
-                {
-                    let cursor = el.create_custom_cursor(source);
-                    for w in self.windows.values() {
-                        w.window.set_cursor(cursor.clone());
-                    }
+                let source =
+                    CustomCursor::from_rgba(pixels, width, height, x, y).map_err(describe)?;
+                let cursor = el.create_custom_cursor(source);
+                self.set_cursor(&cursor);
+                if self.compact_pointer {
+                    wire::remember_cursor(&mut self.cursors, cursor);
                 }
             }
         }
@@ -539,6 +553,9 @@ impl ApplicationHandler<()> for Viewer {
             self.ready = true;
             if self.window_icons {
                 self.send(Input::WindowIcons);
+            }
+            if self.compact_pointer {
+                self.send(Input::CacheCursors);
             }
             // The private X screen has one font DPI. Let applications render
             // at that density before their first windows are created.
@@ -671,6 +688,7 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
     let start = || -> io::Result<_> {
         let hello = wire::read::<wire::Hello>(&mut io::stdin().lock())?;
         let window_icons = hello.window_icons;
+        let compact_pointer = hello.compact_pointer;
         hello.check()?;
         let el = EventLoop::new().map_err(describe)?;
         let clipboard = if clipboard {
@@ -678,7 +696,7 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         } else {
             None
         };
-        Ok((el, clipboard, window_icons))
+        Ok((el, clipboard, window_icons, compact_pointer))
     };
     let result = start();
     wire::send(
@@ -686,7 +704,7 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         &wire::Hello::new(result.as_ref().err().map(|e| e.to_string())),
     )?;
     io::stdout().flush()?;
-    let (el, clipboard, window_icons) = result?;
+    let (el, clipboard, window_icons, compact_pointer) = result?;
     let (tx, packets) = mpsc::sync_channel(32);
     let proxy = el.create_proxy();
     thread::spawn(move || {
@@ -699,7 +717,9 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         let mut out = io::BufWriter::new(io::stdout().lock());
         for batch in rx {
             for msg in batch {
-                let result = if pty && matches!(msg, Input::Key(..)) {
+                let result = if (pty && matches!(msg, Input::Key(..)))
+                    || ((!compact_pointer || pty) && matches!(msg, Input::Point(..)))
+                {
                     wire::send(&mut out, &msg)
                 } else {
                     wire::send_input(&mut out, &msg)
@@ -717,6 +737,8 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         windows: Default::default(),
         fallback_icon: vtcode_icon(),
         window_icons,
+        compact_pointer,
+        cursors: Vec::new(),
         clipboard,
         last_text: None,
         packets,

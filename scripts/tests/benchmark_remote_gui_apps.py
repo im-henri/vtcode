@@ -261,14 +261,14 @@ def vtcode(stack, folder, env, args, ssh):
         sp.check_output(
             [args.vtcode, "--gui-shell", key],
             env=dict(env, SHELL="/bin/sh"),
-            input=b'echo "$DISPLAY $XAUTHORITY"\n',
+            input=b'echo "$DISPLAY $XAUTHORITY $DBUS_SESSION_BUS_ADDRESS"\n',
             timeout=6,
         )
         .decode()
         .strip()
         .split()
     )
-    if len(out) != 2 or key not in out[1]:
+    if len(out) not in (2, 3) or key not in out[1]:
         raise RuntimeError("Unexpected display")
     stack.callback(
         sp.run,
@@ -279,6 +279,8 @@ def vtcode(stack, folder, env, args, ssh):
         stderr=sp.DEVNULL,
     )
     remote = dict(env, DISPLAY=out[0], XAUTHORITY=out[1])
+    if len(out) == 3:
+        remote["DBUS_SESSION_BUS_ADDRESS"] = out[2]
     local = set()
     for pid in descendants(client.pid):
         if Path(f"/proc/{pid}/exe").resolve() == Path(args.vtcode).resolve():
@@ -397,6 +399,13 @@ pre{padding:18px;background:#eff4fe;overflow:hidden}html{scrollbar-width:none}</
     ]
     if args.app == "typing":
         parts.append('<h1>Notes</h1><textarea autofocus spellcheck="false"></textarea>')
+    elif args.app == "hover":
+        # Alternate native cursor shapes. A small highlight makes each
+        # pointer crossing measurable with the same XDamage clock as keys.
+        parts.append("""<style>
+body{display:flex}div{width:450px;height:500px;cursor:text}div+div{cursor:pointer}
+div:hover::before{content:"";display:block;width:16px;height:16px;margin:160px;background:blue}
+</style><div></div><div></div>""")
     elif args.app == "gallery":
         for image in sorted(Path("screenshots").glob("*.png")):
             shutil.copyfile(image, folder / image.name)
@@ -587,18 +596,22 @@ def run(args):
         typing = args.app in ("typing", "xterm-typing")
 
         def action(i):
+            if args.app == "hover":
+                x = vx + width // 2 + (200 if i % 2 else -200)
+                X.XWarpPointer(local, 0, local_root, 0, 0, 0, 0, x, vy + 300)
+                X.XFlush(local)
+                return
             # Xvfb evdev codes. Scroll with Down, type a-h into the text
             # field, or ask the terminal log generator for another line.
             if typing:
-                return [38, 56, 54, 40, 26, 41, 42, 43][i % 8]
-            if is_term:
-                return 38
-            return 116
+                tap(local, [38, 56, 54, 40, 26, 41, 42, 43][i % 8])
+            else:
+                tap(local, 38 if is_term else 116)
 
         if args.slow:
             wait(4)
-        for i in range(3):
-            tap(local, action(i))
+        for i in range(4 if args.app == "hover" else 3):
+            action(i)
             wait(1.35 if args.slow else 0.5)
         wait(2 if args.slow else 0.5)
         start_hash = verify()
@@ -630,7 +643,7 @@ def run(args):
             drift = []
             for i in range(args.samples):
                 drift.append(now() - started - i * step)
-                tap(local, action(i))
+                action(i)
                 deadline = started + (i + 1) * step
                 if i == args.samples - 1:
                     deadline += 0.5
@@ -642,7 +655,7 @@ def run(args):
                             old = image
             after = resources()
             end_hash = verify()
-            if end_hash == start_hash or not count:
+            if (end_hash == start_hash and args.app != "hover") or not count:
                 raise RuntimeError("No visible progress")
             down, up, server, viewer, application = [b - a for a, b in zip(before, after)]
             seconds = args.samples * step
@@ -673,7 +686,7 @@ def run(args):
         for i in range(args.samples):
             changes(0)
             t = now()
-            tap(local, action(i))
+            action(i)
             update = []
             while True:
                 left = (update[-1] + (1.25 if args.slow else 0.12) if update else t + 5) - now()
@@ -696,7 +709,7 @@ def run(args):
         duration = now() - started
         after = resources()
         end_hash = verify()
-        if start_hash == end_hash:
+        if start_hash == end_hash and args.app != "hover":
             raise RuntimeError("No visible progress")
         down, up, server, viewer, application = [
             round((b - a) / args.samples, 2) for a, b in zip(before, after)
@@ -747,7 +760,7 @@ if __name__ == "__main__":
     )
     p.add_argument(
         "--app",
-        choices=["scroll", "typing", "smooth", "gallery", "xterm", "xterm-typing"],
+        choices=["scroll", "typing", "smooth", "gallery", "hover", "xterm", "xterm-typing"],
         required=True,
     )
     p.add_argument("--samples", type=int, default=30)

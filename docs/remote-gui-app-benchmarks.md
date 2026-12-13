@@ -193,7 +193,11 @@ bench=(python3 scripts/tests/benchmark_remote_gui_apps.py
 ```
 
 Omit `--paced` and use `--samples 30` for the individual input tests.
-Choose `smooth`, `scroll`, `typing`, `gallery`, `xterm` or `xterm-typing` for `--app`.
+Choose `smooth`, `scroll`, `typing`, `gallery`, `hover`, `xterm` or `xterm-typing` for `--app`.
+The Firefox `hover` workload alternates between text and pointer cursors
+after four warm-up moves. A small highlight marks the active region.
+Latency measures the time until the highlight appears.
+An even number of moves returns to the original viewport.
 Pass `--pty` for VTCode to reproduce the original forced-PTY SSH setting.
 The other TigerVNC choices are `--backend ZRLE` and `--backend auto`.
 Each command prints one JSON record. Compare the source viewport hashes

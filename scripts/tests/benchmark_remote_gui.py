@@ -90,8 +90,8 @@ class VTCode:
         display, authority = env.decode().strip().split()
         os.environ.update(DISPLAY=display, XAUTHORITY=authority)
         supervisor, = children(self.server.pid)
-        xvfb, = children(supervisor)
-        self.pids = [self.server.pid, supervisor, xvfb]
+        # Account for Xvfb and the optional private D-Bus daemon.
+        self.pids = [self.server.pid, supervisor, *children(supervisor)]
         self.completed = queue.Queue()
         self.lock = threading.Lock()
         threading.Thread(target=self.consume, daemon=True).start()

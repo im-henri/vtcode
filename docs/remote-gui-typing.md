@@ -1,5 +1,54 @@
 # Typing and terminal scrolling over SSH
 
+## Scroll and cursor updates
+
+The server reuses verified rows right up to the viewport edge and checks
+the exposed strip for unchanged pixels. Repeated scanlines separate text
+into strips that the existing column encoder can compress independently
+of line spacing. A viewer that opts in to cursor reuse keeps
+the last 16 full shapes. A repeated shape needs only a reference. Direct
+connections also pack pointer motion into eight bytes when supported.
+
+These are paired WSL loopback runs of `9349fc0f` and the updated release
+using the [application driver](remote-gui-app-benchmarks.md#reproducing-the-tests).
+Each pair shows before → after. Bytes are mean encrypted SSH traffic in both
+directions per input. Latency is median time to the last visible change.
+CPU is mean process time per input. All start and end viewport hashes
+matched across builds and each viewer matched its source.
+
+| Workload | Inputs | SSH bytes | Median ms | Server CPU ms | Viewer CPU ms |
+|---|---:|---:|---:|---:|---:|
+| Firefox cursor changes | 25 | 3,904 → 252 | 15.15 → 15.16 | 1.51 → 1.54 | 0.47 → 0.43 |
+| Firefox scroll, animation off | 30 | 13,661 → 7,299 | 32.19 → 32.25 | 3.86 → 3.91 | 1.29 → 1.09 |
+| Firefox smooth scroll | 14 | 20,807 → 18,410 | 184.75 → 184.97 | 20.64 → 22.17 | 7.41 → 7.61 |
+| Firefox screenshot gallery | 14 | 32,600 → 32,318 | 184.70 → 184.75 | 20.63 → 22.66 | 7.39 → 7.92 |
+| xterm log line | 30 | 408 → 348 | 3.02 → 3.31 | 1.59 → 1.82 | 0.72 → 0.80 |
+| Firefox key | 30 | 252 → 250 | 15.15 → 15.14 | 1.33 → 1.41 | 0.32 → 0.33 |
+| xterm key | 30 | 212 → 212 | 1.46 → 1.38 | 0.53 → 0.48 | 0.32 → 0.33 |
+
+These single runs show little latency change on loopback. Both animated
+workloads averaged nine visible changes per key in both builds. They used
+more CPU in this run. The hover test measures repeated transitions after
+warm-up. Each new cursor shape still needs a full image.
+
+With sustained smooth scrolling (`--app smooth --samples 40 --paced`),
+traffic fell from 1.151 to 0.987 Mbps. Both runs showed 296 changes and
+ended on the same pixels. Server CPU was 11.31% → 10.73% of one core
+and viewer CPU was 5.07% → 4.82%. CPU varied with the input cadence.
+
+A separate SSH test applied a 2 Mbps limit and 30 ms of delay in each
+direction through a local proxy. For 20 Firefox scrolls with animation off
+and `--slow`, mean traffic fell from 12,434 to 7,306 bytes per input.
+Median latency fell from 137.5 to 121.7 ms and p95 from 168.9 to 140.7 ms.
+This shorter sequence covers a different stretch of the document.
+
+The [local capture checks](remote-gui-testing.md#local-capture-comparison)
+also passed against lossless X0tigervnc Tight and ZRLE with 30 samples
+per case. VTCode used 94 response bytes for forward scroll, 53 for
+reverse, 133 for a pane and 99 for a chart. Median latency ranged from
+1.88 to 2.21 ms across these cases, versus 12.52 to 17.55 ms for TigerVNC.
+These checks exclude SSH and viewer rendering.
+
 ## Direct SSH traffic after display framing changes
 
 The table compares release builds before and after the capture and transport
