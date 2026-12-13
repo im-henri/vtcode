@@ -88,8 +88,10 @@ Old and new windows can run together, and users can roll back:
   a new format for at least one release before writing it.
 - **Remote protocol:** raise `remote::VERSION` for any change to the wire
   format or its meaning. A test detects changes to the wire types in
-  `src/remote*.rs`; after raising the version, put the value it prints in
-  `src/remote_protocol.lock`. It can't detect changed behavior or types in
+  `src/remote*.rs`. After raising the version, update the `VTCR` prefix in
+  `src/remote_wire.rs` and both markers in `src/frame_profile_tests.rs`.
+  Put the value the test prints in `src/remote_protocol.lock`.
+  It can't detect changed behavior or types in
   other files. Test a new client with the previous server, and the reverse,
   whenever the version stays the same.
 - **Restart and self-test:** older versions start newer ones with

@@ -10,7 +10,7 @@ use std::{
 #[path = "remote_wire_tests.rs"]
 mod tests;
 
-const PREFIX: &str = "VTCR36";
+const PREFIX: &str = "VTCR37";
 const CHUNK: usize = 2048;
 // Split only on complete Base64 groups. Each record is independently
 // decodable, printable and fits in a canonical PTY line, even with OSC.
