@@ -7,7 +7,7 @@ pub const MAX_PIXELS: usize = 32 * 1024 * 1024;
 pub const MAX_CLIP: usize = 1024 * 1024;
 pub const MAX_BLOCK: usize = 1024 * 1024;
 const MAX_CONTROL: usize = MAX_CLIP * 6 + 64;
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 #[derive(Serialize, Deserialize)]
 pub struct Hello {
     version: u8,
@@ -89,6 +89,7 @@ pub enum Update {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Input {
     Ack(u64),
+    Receipt(u64),
     Focus(u32, bool),
     Resize(u32, u16, u16),
     Move(u32, i32, i32),
@@ -125,57 +126,136 @@ pub fn send(w: &mut impl Write, msg: &impl Serialize) -> io::Result<()> {
     w.write_all(&(bytes.len() as u32).to_be_bytes())?;
     w.write_all(&bytes)
 }
-// The high bits of the length distinguish pixel packets from JSON controls.
-// Small updates often cost less than the Zstd frame and decoded length.
+// In either direction the top bits of the length are free for compact
+// records. Normal controls (including clipboard text) stay length bounded.
 const BINARY: u32 = 1 << 31;
 const COMPRESSED: u32 = 1 << 30;
-#[cfg(any(test, target_os = "linux"))]
-pub fn send_batch(
-    out: &mut impl Write,
-    encoder: &mut zstd::bulk::Compressor<'_>,
-    batch: &[u8],
-) -> io::Result<usize> {
-    if !(14..=MAX_BLOCK).contains(&batch.len()) {
-        return Err(io::Error::other("Invalid display batch"));
-    }
-    if batch.len() >= 96 {
-        let packed = encoder.compress(batch)?;
-        if packed.len() + 4 < batch.len() {
-            let len = packed.len() + 4;
-            out.write_all(&(BINARY | COMPRESSED | len as u32).to_be_bytes())?;
-            out.write_all(&(batch.len() as u32).to_be_bytes())?;
-            out.write_all(&packed)?;
-            return Ok(4 + len);
+const RECEIPT: u32 = 1 << 29;
+pub const SEQ_MASK: u64 = (RECEIPT - 1) as u64;
+
+pub fn send_input(out: &mut impl Write, msg: &Input) -> io::Result<()> {
+    let word = match *msg {
+        Input::Key(id, code, down, text) => {
+            // A physical key code, state bit and optional Unicode scalar
+            // fit alongside the tag. Preserve releases as separate events.
+            let ch = text.map_or(0, |c| c as u32 + 1);
+            let tag = BINARY | (u32::from(code) << 22) | (u32::from(down) << 21) | ch;
+            out.write_all(&tag.to_be_bytes())?;
+            id
         }
-    }
-    out.write_all(&(BINARY | batch.len() as u32).to_be_bytes())?;
-    out.write_all(batch)?;
-    Ok(4 + batch.len())
-}
-pub fn read_update(r: &mut impl Read) -> io::Result<(Update, Vec<u8>)> {
-    let tag = prefix(r)?;
-    if tag & BINARY == 0 {
-        return Ok((control(r, tag as usize)?, Vec::new()));
-    }
-    let len = (tag & !(BINARY | COMPRESSED)) as usize;
-    if !(5..=MAX_BLOCK).contains(&len) {
-        return Err(io::Error::other("Invalid display batch"));
-    }
-    let data = if tag & COMPRESSED != 0 {
-        let raw = prefix(r)?;
-        decode(r, raw, (len - 4) as u32)?
-    } else {
-        let mut bytes = vec![0; len];
-        r.read_exact(&mut bytes)?;
-        bytes
+        Input::Ack(seq) if seq <= SEQ_MASK => COMPRESSED | seq as u32,
+        Input::Receipt(seq) if seq <= SEQ_MASK => RECEIPT | seq as u32,
+        _ => return send(out, msg),
     };
-    Ok((Update::Pixels, data))
+    out.write_all(&word.to_be_bytes())
+}
+
+#[cfg(any(test, target_os = "linux"))]
+pub fn read_input(r: &mut impl Read) -> io::Result<Input> {
+    let tag = prefix(r)?;
+    let seq = u64::from(tag) & SEQ_MASK;
+    match tag >> 29 {
+        0 => control(r, tag as usize),
+        1 => Ok(Input::Receipt(seq)),
+        2 => Ok(Input::Ack(seq)),
+        4 | 5 => {
+            let text = match tag & 0x1f_ffff {
+                0 => None,
+                n => Some(
+                    char::from_u32(n - 1).ok_or_else(|| io::Error::other("Invalid display key"))?,
+                ),
+            };
+            Ok(Input::Key(
+                prefix(r)?,
+                (tag >> 22) as u8,
+                tag & (1 << 21) != 0,
+                text,
+            ))
+        }
+        _ => Err(io::Error::other("Invalid display input")),
+    }
+}
+
+#[cfg(any(test, target_os = "linux"))]
+pub fn present(out: &mut impl Write, seq: u64) -> io::Result<()> {
+    out.write_all(&(COMPRESSED | seq as u32).to_be_bytes())
+}
+
+// Keep one bounded compression history per connection. Flush every batch
+// immediately so a lone key does not wait for the next update. Never feed
+// input, clipboard contents or other control traffic into this dictionary.
+const WINDOW_LOG: u32 = 19;
+#[cfg(any(test, target_os = "linux"))]
+pub struct Encoder(zstd::stream::write::Encoder<'static, Vec<u8>>);
+#[cfg(any(test, target_os = "linux"))]
+impl Encoder {
+    pub fn new() -> io::Result<Self> {
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 2)?;
+        encoder.window_log(WINDOW_LOG)?;
+        Ok(Self(encoder))
+    }
+    pub fn send_batch(&mut self, out: &mut impl Write, batch: &[u8]) -> io::Result<usize> {
+        if !(14..=MAX_BLOCK).contains(&batch.len()) {
+            return Err(io::Error::other("Invalid display batch"));
+        }
+        if batch.len() < 32 {
+            out.write_all(&(BINARY | batch.len() as u32).to_be_bytes())?;
+            out.write_all(batch)?;
+            return Ok(4 + batch.len());
+        }
+        self.0.get_mut().clear();
+        self.0.write_all(batch)?;
+        self.0.flush()?;
+        let packed = self.0.get_ref();
+        let len = packed.len() + 4;
+        out.write_all(&(BINARY | COMPRESSED | len as u32).to_be_bytes())?;
+        out.write_all(&(batch.len() as u32).to_be_bytes())?;
+        out.write_all(packed)?;
+        Ok(4 + len)
+    }
+}
+
+pub struct Decoder(zstd::stream::raw::Decoder<'static>);
+impl Decoder {
+    pub fn new() -> io::Result<Self> {
+        let mut decoder = zstd::stream::raw::Decoder::new()?;
+        decoder.set_parameter(zstd::stream::raw::DParameter::WindowLogMax(WINDOW_LOG))?;
+        Ok(Self(decoder))
+    }
+    pub fn read_update(&mut self, r: &mut impl Read) -> io::Result<(Update, Vec<u8>)> {
+        let tag = prefix(r)?;
+        if tag >> 29 == 2 {
+            return Ok((Update::Present(u64::from(tag) & SEQ_MASK), Vec::new()));
+        }
+        if tag & BINARY == 0 {
+            return Ok((control(r, tag as usize)?, Vec::new()));
+        }
+        let len = (tag & !(BINARY | COMPRESSED)) as usize;
+        if !(5..=MAX_BLOCK + 4100).contains(&len) {
+            return Err(io::Error::other("Invalid display batch"));
+        }
+        let data = if tag & COMPRESSED != 0 {
+            let raw = prefix(r)?;
+            self.decode(r, raw, (len - 4) as u32)?
+        } else {
+            if !(14..=MAX_BLOCK).contains(&len) {
+                return Err(io::Error::other("Invalid raw display batch"));
+            }
+            let mut bytes = vec![0; len];
+            r.read_exact(&mut bytes)?;
+            bytes
+        };
+        Ok((Update::Pixels, data))
+    }
 }
 // Patches in a batch are applied in order. The width is at most 8192,
 // leaving two bits in the header to identify the representation.
 const COPY_ROWS: u16 = 1 << 15;
 const TWO_COLORS: u16 = 1 << 14;
 const SOLID: u16 = COPY_ROWS | TWO_COLORS;
+// In short strips keep each glyph's columns contiguous across scanlines.
+// Retain all three channels for subpixel antialiasing and omit X padding.
+const COLUMNS: u16 = 1 << 15;
 #[cfg(any(test, target_os = "linux"))]
 fn header(batch: &mut Vec<u8>, id: u32, a: Area, flags: u16) {
     batch.extend_from_slice(&id.to_be_bytes());
@@ -208,8 +288,26 @@ pub fn append(batch: &mut Vec<u8>, id: u32, a: Area, pixels: &[u8]) {
         }
         return;
     }
-    header(batch, id, a, 0);
-    batch.extend_from_slice(pixels);
+    if a.h <= 32 {
+        header(
+            batch,
+            id,
+            Area {
+                h: a.h | COLUMNS,
+                ..a
+            },
+            0,
+        );
+        batch.reserve(words.len() * 3);
+        for x in 0..usize::from(a.w) {
+            for p in words[x..].iter().step_by(usize::from(a.w)) {
+                batch.extend_from_slice(&p[..3]);
+            }
+        }
+    } else {
+        header(batch, id, a, 0);
+        batch.extend_from_slice(pixels);
+    }
 }
 #[cfg(any(test, target_os = "linux"))]
 pub fn copy_rows(batch: &mut Vec<u8>, id: u32, a: Area, source_y: u16) {
@@ -220,6 +318,7 @@ pub fn copy_rows(batch: &mut Vec<u8>, id: u32, a: Area, source_y: u16) {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Patch<'a> {
     Pixels(&'a [u8]),
+    Columns(&'a [u8]),
     Rows(u16),
     Fill(u32),
     Mask([u32; 2], &'a [u8]),
@@ -250,6 +349,18 @@ impl Patch<'_> {
                     for pixel in &mut pixels[i..i + width] {
                         *pixel = colors[((bits[bit / 8] >> (bit % 8)) & 1) as usize];
                         bit += 1;
+                    }
+                }
+            }
+            Self::Columns(columns) => {
+                if columns.len() != a.bytes() / 4 * 3 {
+                    return Err(invalid());
+                }
+                for (x, column) in columns.chunks_exact(usize::from(a.h) * 3).enumerate() {
+                    let mut i = start(a.y) + x;
+                    for &[b, g, r] in column.as_chunks::<3>().0 {
+                        pixels[i] = u32::from_le_bytes([b, g, r, 0]);
+                        i += stride;
                     }
                 }
             }
@@ -288,16 +399,21 @@ pub fn take<'a>(batch: &mut &'a [u8]) -> io::Result<(u32, Area, Patch<'a>)> {
         x: word(4),
         y: word(6),
         w: word(8) & !SOLID,
-        h: word(10),
+        h: word(10) & !COLUMNS,
     };
     if !area.fits(MAX_DIM, MAX_DIM) {
         return Err(bad());
     }
     let kind = word(8) & SOLID;
+    let columns = word(10) & COLUMNS != 0;
+    if columns && kind != 0 {
+        return Err(bad());
+    }
     let size = match kind {
         COPY_ROWS => 2,
         SOLID => 3,
         TWO_COLORS => 6 + (area.bytes() / 4).div_ceil(8),
+        _ if columns => area.bytes() / 4 * 3,
         _ => area.bytes(),
     };
     let (p, next) = tail.split_at_checked(size).ok_or_else(bad)?;
@@ -307,19 +423,26 @@ pub fn take<'a>(batch: &mut &'a [u8]) -> io::Result<(u32, Area, Patch<'a>)> {
         COPY_ROWS => Patch::Rows(u16::from_be_bytes([p[0], p[1]])),
         SOLID => Patch::Fill(color(0)),
         TWO_COLORS => Patch::Mask([color(0), color(3)], &p[6..]),
+        _ if columns => Patch::Columns(p),
         _ => Patch::Pixels(p),
     };
     Ok((id, area, patch))
 }
-pub fn decode(r: &mut impl Read, raw: u32, len: u32) -> io::Result<Vec<u8>> {
-    if !(14..=MAX_BLOCK).contains(&(raw as usize)) || len as usize > MAX_BLOCK + 4096 {
-        return Err(io::Error::other("Invalid pixel block"));
+impl Decoder {
+    pub(super) fn decode(&mut self, r: &mut impl Read, raw: u32, len: u32) -> io::Result<Vec<u8>> {
+        use zstd::stream::raw::Operation;
+        if !(14..=MAX_BLOCK).contains(&(raw as usize)) || len as usize > MAX_BLOCK + 4096 {
+            return Err(io::Error::other("Invalid pixel block"));
+        }
+        let mut bytes = vec![0; len as usize];
+        r.read_exact(&mut bytes)?;
+        // One extra byte detects excess output even if zstd consumed all input.
+        let mut data = vec![0; raw as usize + 1];
+        let status = self.0.run_on_buffers(&bytes, &mut data)?;
+        if status.bytes_read != bytes.len() || status.bytes_written != raw as usize {
+            return Err(io::Error::other("Incorrect pixel block size"));
+        }
+        data.pop();
+        Ok(data)
     }
-    let mut bytes = vec![0; len as usize];
-    r.read_exact(&mut bytes)?;
-    let data = zstd::bulk::decompress(&bytes, raw as usize)?;
-    if data.len() != raw as usize {
-        return Err(io::Error::other("Short pixel block"));
-    }
-    Ok(data)
 }

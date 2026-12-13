@@ -115,7 +115,14 @@ fn output_window_stops_an_unread_process_and_credits_resume_it_losslessly() {
         let worker_flow = flow.clone();
         let (output, received) = mpsc::sync_channel(64);
         let worker = std::thread::spawn(move || {
-            stream_output(1, io::Cursor::new(input), &worker_flow, &output, block)
+            stream_output(
+                1,
+                io::Cursor::new(input),
+                &worker_flow,
+                &output,
+                block,
+                false,
+            )
         });
         let mut actual = Vec::new();
         let receive = || {
@@ -178,6 +185,7 @@ fn output_delivers_small_echo_without_waiting_to_fill_a_bulk_block() {
             &flow,
             &output,
             OUTPUT_BLOCK,
+            false,
         )
     });
     let result = received.recv_timeout(Duration::from_secs(2));

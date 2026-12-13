@@ -1,0 +1,146 @@
+# Typing and terminal scrolling over SSH
+
+VTCode used 75% fewer bytes than lossless TigerVNC Tight per xterm log
+line and 9% fewer per xterm keystroke. Both actions reached the viewer
+faster with VTCode. In Firefox, typing took about 2 ms longer with VTCode
+despite using 11% fewer bytes.
+
+## Release results on loopback
+
+Each cell is the median of three runs. The backend order rotated between
+runs. Bytes and CPU time are per-input means within each run. The two
+latency columns give the median and 95th percentile within each run.
+
+| Input | Display | SSH bytes | Median ms | p95 ms | Server CPU ms | Viewer CPU ms |
+|---|---|---:|---:|---:|---:|---:|
+| xterm key | VTCode | 260 | 1.37 | 1.76 | 0.61 | 0.33 |
+| | Tight | 286 | 9.26 | 9.56 | 0.32 | 0.22 |
+| | ZRLE | 294 | 9.27 | 9.52 | 0.34 | 0.21 |
+| xterm log line | VTCode | 544 | 3.01 | 3.71 | 1.83 | 0.71 |
+| | Tight | 2,165 | 11.61 | 12.16 | 1.15 | 1.36 |
+| | ZRLE | 2,233 | 11.60 | 12.12 | 1.19 | 1.23 |
+| Firefox key | VTCode | 305 | 15.22 | 16.39 | 1.67 | 0.32 |
+| | Tight | 344 | 13.07 | 13.80 | 0.71 | 0.21 |
+| | ZRLE | 359 | 13.00 | 13.81 | 0.74 | 0.20 |
+
+For xterm typing, VTCode sent 92 bytes upstream versus 148 for Tight.
+The return traffic was larger at 168 versus 138 bytes. For scrolling,
+VTCode sent 446 bytes downstream versus 2,016 for Tight. Server CPU
+remained higher in all three workloads. In xterm scrolling, lower viewer
+CPU nearly offset the difference. Total CPU for typing remained higher.
+
+All 27 runs passed exact source-to-viewer pixel checks at the start and
+end. The populated log had two initial viewport hashes across the runs.
+All backends ended with the same viewport hash for each workload. The
+three VTCode scroll runs used 544–546 bytes per line.
+
+## Effect of the SSH terminal
+
+These are separate single-run checks with the same driver. The baseline
+was the release executable from the original application benchmarks.
+The final two rows recheck the release build after retaining the previous
+input format for forced PTYs. Each cell gives bytes per input and median
+latency in milliseconds.
+
+| VTCode | xterm key | xterm log line | Firefox key |
+|---|---:|---:|---:|
+| Baseline, previous default `-tt` | 1,305 / 3.02 | 4,779 / 5.28 | 1,260 / 15.21 |
+| Baseline, `-T` | 1,109 / 2.93 | 4,380 / 5.39 | 1,070 / 15.32 |
+| Optimized, `-tt` | 460 / 1.73 | 758 / 3.25 | 505 / 15.17 |
+| Optimized, direct default `-T` | 260 / 1.49 | 546 / 3.44 | 304 / 15.21 |
+
+With a forced PTY, using the same compact input format as direct SSH
+had increased xterm typing latency to 19.30 ms and scrolling to 19.51 ms.
+Keeping the previous input format fixed this regression. Forced-PTY typing
+still costs more bytes than TigerVNC over its ordinary SSH connection.
+Changing only the SSH setting on the baseline left most of the original
+bandwidth gap intact.
+
+## Scrolling regression checks
+
+The five-second Firefox smooth-scroll test on the final release build
+used 1.53 Mbps, 12.65% server CPU and 5.62% viewer CPU. Standalone Tight
+used 85.57 Mbps, 42.12% and 34.71% respectively. The viewer observed
+296 and 301 changes and the final document hashes matched. CPU percentages
+are relative to one logical core.
+
+The [local capture tests](remote-gui-testing.md#local-capture-comparison)
+also passed `--extended --check-scroll` against both lossless X0tigervnc
+encodings with 30 samples per case. VTCode averaged 104 response bytes for
+forward scroll, 77 for reverse, 131 for a pane and 127 for a chart.
+Those figures exclude SSH, input and acknowledgement traffic.
+
+## What changed
+
+The [first release comparison](remote-gui-app-benchmarks.md) identified
+two different costs. A trace of xterm typing showed that a 67-byte key
+press and release occupied a 247-byte process record before SSH framing.
+Every second small update also sent a separate acknowledgement. On
+scrolls, row copies already worked, but the new antialiased text was
+compressed without the previous line's pixels.
+
+- Display output now uses one layer of printable Base64. Direct sessions
+  also use compact binary key records. The next input can carry the last
+  frame's receipt. Continuous output still gets regular feedback.
+- The display compressor keeps up to 512 KiB of pixel history for the
+  connection. Short multicolor strips store the three color channels
+  column by column. Repeated glyphs can match even when they move along
+  the line. No font or application knowledge is required.
+- Xvfb can write into a private shared-memory segment. The server checks
+  predicted scrolls against the previous pixels, waits for damage or input,
+  and falls back to ordinary image requests without MIT-SHM. The viewer
+  can update just the dirty region when its previous buffer is available.
+- Direct GUI sessions use SSH without an extra remote PTY. Launch prefixes,
+  startup shells and explicit SSH options retain their existing behavior.
+  When SSH requests a PTY with `-t` or `-tt`, VTCode keeps the previous
+  keyboard input format. The compact input format added delay with that
+  SSH configuration in testing. On Unix, the private local login terminal
+  stops echoing protocol bytes after authentication to avoid interrupting
+  the display stream in the middle of a record.
+  Remote protocol 36 and GUI protocol 4 require updating both ends.
+
+## Measurement details
+
+These are local WSL2 results from Ubuntu 26.04 on an i7-12700. VTCode
+0.13.0 used Cargo release, optimization level 3 and 16 code generation
+units. Both ends ran the same executable in each VTCode session. The
+comparison used standalone Xtigervnc 1.15.0 with its native viewer at
+full color, with CopyRect enabled and JPEG disabled. All connections used
+loopback SSH, the same private display sizes and the same applications.
+
+Each individual test used three warm-up inputs and 30 measured inputs.
+The typing sequence cycled through a–h in xterm 407 running a raw echo
+program or in a Firefox 162.0 text area. The scroll sequence appended one
+colored log entry per input to a full terminal. Both typing tests reuse
+glyphs frequently. Results can vary with text, fonts, key timing and
+network conditions.
+
+Bytes include both directions of encrypted SSH, including the idle editor
+and flow control. Latency ends at the last observed change to the client
+viewport after an injected key. The 120 ms quiet interval is excluded
+from latency. Server and viewer CPU include the quiet interval and use
+Linux process CPU clocks for sub-tick precision. They exclude the test
+application, SSH, the client X server and the driver. The VTCode server
+includes Xvfb and the headless service. The VTCode viewer includes the
+local editor. See the [original conditions](remote-gui-app-benchmarks.md#test-conditions-and-interpretation)
+for the remaining details.
+
+## Reproduction
+
+Use the [original setup and driver](remote-gui-app-benchmarks.md#reproducing-the-tests).
+The VTCode binary must be the same release build on both sides. For the
+three individual workloads, run the following with the `bench` array from
+that guide.
+
+```bash
+for app in xterm-typing xterm typing; do
+    "${bench[@]}" --app "$app" --backend vtcode --samples 30
+    "${bench[@]}" --app "$app" --backend Tight --standalone --samples 30
+    "${bench[@]}" --app "$app" --backend ZRLE --standalone --samples 30
+done
+```
+
+For comparison with the previous VTCode release build, use the same
+driver and select its executable with `--vtcode`. Add `--pty` to reproduce
+the previous SSH invocation. The VNC viewer always uses the private
+socket relay over SSH without a remote PTY.

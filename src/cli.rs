@@ -48,7 +48,8 @@ pub(crate) const HELP: &str = concat!(
     "  --remote-target NAME        Connect to a target saved in the Remote sidebar.\n",
     "                               Uses .vtcode/remote-targets.json beside vtcode.\n\n",
     "  --ssh-command COMMAND       Replace the entire local SSH command prefix.\n",
-    "                               Default: 'ssh -e none -tt'. HOST and the remote\n",
+    "                               Default: 'ssh -e none -tt' (-T for direct GUI\n",
+    "                               sessions). HOST and the remote\n",
     "                               command are appended as separate arguments.\n",
     "                               Use shell-style quotes around paths with spaces;\n",
     "                               no local shell expansion is performed.\n\n",
@@ -172,6 +173,20 @@ pub(crate) fn quote_remote_path(path: &str) -> String {
 }
 
 impl RemoteStartup {
+    // The headless protocol carries application data, not shell keystrokes.
+    // Direct GUI sessions need no remote terminal. Preserve it for job
+    // launchers and interactive startup shells that may require one.
+    pub(crate) fn ssh_tty_flag(&self) -> &'static str {
+        if self.gui.enabled()
+            && self.launch_prefix.trim().is_empty()
+            && self.shell.trim().is_empty()
+        {
+            "-T"
+        } else {
+            "-tt"
+        }
+    }
+
     pub(crate) fn has_launch_settings(&self) -> bool {
         [
             &self.folder,
@@ -275,7 +290,10 @@ pub(crate) fn ssh_invocation(
             words.map(Into::into).collect(),
         )
     } else {
-        ("ssh".into(), vec!["-e".into(), "none".into(), "-tt".into()])
+        (
+            "ssh".into(),
+            vec!["-e".into(), "none".into(), startup.ssh_tty_flag().into()],
+        )
     };
     args.extend([host, command]);
     Ok(Command::Remote {

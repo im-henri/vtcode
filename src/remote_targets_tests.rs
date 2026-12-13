@@ -35,6 +35,27 @@ fn missing_catalog_is_read_only_and_saved_targets_round_trip() {
 }
 
 #[test]
+fn remote_gui_uses_no_remote_tty_unless_requested_or_launching_a_job() {
+    let mut value = target("GUI");
+    value.gui = crate::gui::Mode::Windows;
+    let flags = |value: &Target| {
+        let crate::cli::Command::Remote { args, .. } = value.invocation().unwrap() else {
+            panic!()
+        };
+        args[..args.len() - 2].to_vec()
+    };
+    assert_eq!(flags(&value), ["-e", "none", "-T"]);
+    value.launch_prefix = "submitcmd".into();
+    assert_eq!(flags(&value), ["-e", "none", "-tt"]);
+    value.launch_prefix.clear();
+    value.shell = "bash -ic".into();
+    assert_eq!(flags(&value), ["-e", "none", "-tt"]);
+    value.shell.clear();
+    value.ssh_command = "ssh -tt -p 2222".into();
+    assert_eq!(flags(&value), ["-tt", "-p", "2222"]);
+}
+
+#[test]
 fn custom_commands_remain_opaque_and_ssh_prefix_is_tokenized_once() {
     let mut value = target("Job");
     value.folder = "/unused/default-folder".into();

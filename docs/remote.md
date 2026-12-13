@@ -164,6 +164,13 @@ Applications that require GLX, direct GPU access or Wayland may fail to start.
 The virtual screen is 3840 × 2160. Linux clients need a working local X
 desktop with XKB support.
 
+Direct GUI sessions use `ssh -e none -T` by default. VTCode terminals still
+have their own PTYs on the remote host. The extra SSH terminal can add
+traffic and delay on small inputs. A launch prefix or startup shell keeps
+the previous `-tt` default. An explicit `--ssh-command` is always honored.
+For a full remote command that requires a terminal, or to reconnect to a
+display started with the previous default, use `--ssh-command 'ssh -e none -tt'`.
+
 **Share text clipboard with remote apps** or `--remote-gui=clipboard` enables
 automatic two-way sharing of text up to 1 MiB. This includes text already on
 your clipboard and text copied in unrelated apps. Only use it with a trusted

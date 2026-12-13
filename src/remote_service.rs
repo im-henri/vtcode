@@ -1391,10 +1391,24 @@ fn serve_service(
     crate::update::headless_ready();
     let mut line = Vec::new();
     while wire::read_line(&mut reader, &mut line)? {
-        let Some((id, data)) = decoder.line(&line)? else {
-            continue;
+        let (id, request) = if let Some((process, bytes)) = decoder.process(&line)? {
+            (
+                0,
+                Request {
+                    id: 0,
+                    workspace: None,
+                    command: Command::ProcessInput {
+                        process,
+                        data: bytes.to_owned(),
+                    },
+                },
+            )
+        } else {
+            let Some((id, data)) = decoder.line(&line)? else {
+                continue;
+            };
+            (id, serde_json::from_slice::<Request>(&data)?)
         };
-        let request: Request = serde_json::from_slice(&data)?;
         if request.id != id {
             return Err(io::Error::other("Remote request ID mismatch"));
         }

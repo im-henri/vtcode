@@ -108,7 +108,7 @@ impl Recipe {
                     .collect::<Option<Vec<_>>>()?,
             )
             .collect();
-        let ssh_command = if prefix == ["ssh", "-e", "none", "-tt"] {
+        let ssh_command = if prefix == ["ssh", "-e", "none", self.launch.startup.ssh_tty_flag()] {
             String::new()
         } else {
             shell_words::join(prefix)
@@ -137,6 +137,20 @@ impl Recipe {
     }
 }
 impl Launch {
+    // An explicitly supplied SSH command takes precedence over the default
+    // for the launch. The final two arguments are the host and remote command.
+    fn requests_pty(&self) -> bool {
+        self.args[..self.args.len().saturating_sub(2)]
+            .iter()
+            .rev()
+            .find_map(|arg| match arg.to_str()? {
+                "-t" | "-tt" | "-ttt" => Some(true),
+                "-T" => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+
     #[cfg(test)]
     pub(crate) fn new(program: OsString, args: Vec<OsString>) -> Self {
         Self {
@@ -231,15 +245,7 @@ impl Launch {
     ) -> io::Result<Setup> {
         self.start_session(size, wake, cwd, trace, |io, recipe| {
             let trace = io.trace.clone();
-            let result = discover(
-                io.reader,
-                io.writer,
-                io.output,
-                &io.wake,
-                io.attached,
-                &trace,
-            )
-            .and_then(|client| {
+            let result = discover(io).and_then(|client| {
                 let launch = &recipe.launch;
                 if launch.startup.gui.enabled() {
                     use sha2::{Digest, Sha256};
@@ -247,8 +253,13 @@ impl Launch {
                     hash.update(launch.legacy_identity());
                     hash.update(client.hello().root_uri.as_bytes());
                     let key = format!("{:x}", hash.finalize());
-                    crate::gui::attach(&client, &key[..32], launch.startup.gui)
-                        .map_err(|e| io::Error::other(format!("Remote GUI: {e}")))?;
+                    crate::gui::attach(
+                        &client,
+                        &key[..32],
+                        launch.startup.gui,
+                        launch.requests_pty(),
+                    )
+                    .map_err(|e| io::Error::other(format!("Remote GUI: {e}")))?;
                 }
                 Ok(launch.workspace(client))
             });
@@ -439,10 +450,14 @@ impl Launch {
         let output_wake = wake.clone();
         let output_trace = trace.clone();
         let output_recipe = recipe.clone();
+        #[cfg(unix)]
+        let gui_pty = self.startup.gui.enabled().then(|| Arc::downgrade(&owned));
         std::thread::Builder::new()
             .name("remote-login-output".into())
             .spawn(move || {
                 let io = ScriptIo {
+                    #[cfg(unix)]
+                    gui_pty,
                     reader: Box::new(reader),
                     writer,
                     output,
@@ -502,6 +517,8 @@ const MAX_SEEN: usize = 64 * 1024;
 
 /// The transport of a running remote command, used by its worker thread.
 pub(crate) struct ScriptIo {
+    #[cfg(unix)]
+    gui_pty: Option<std::sync::Weak<Process>>,
     reader: Box<dyn Read + Send>,
     writer: SharedWriter,
     output: mpsc::SyncSender<Vec<u8>>,
@@ -631,14 +648,40 @@ impl Write for SharedWriter {
     }
 }
 
-fn discover(
-    mut reader: impl Read + Send + 'static,
-    writer: SharedWriter,
-    output: mpsc::SyncSender<Vec<u8>>,
-    wake: &UiWake,
-    attached: Arc<AtomicBool>,
-    trace: &super::diagnostics::Attempt,
-) -> io::Result<client::Client> {
+// With ssh -T the local login PTY may still echo input. An echo can
+// interrupt a server record mid-line, even with separate direction tags.
+// Change only the owned PTY, and only after the login prompts have ended.
+#[cfg(unix)]
+fn stop_protocol_echo(master: &dyn portable_pty::MasterPty) -> io::Result<()> {
+    let fd = master
+        .as_raw_fd()
+        .ok_or_else(|| io::Error::other("Missing login PTY"))?;
+    // SAFETY: master owns fd throughout, and tcgetattr initializes the
+    // termios structure before we read it or pass it back to tcsetattr.
+    unsafe {
+        let mut mode = std::mem::MaybeUninit::uninit();
+        if libc::tcgetattr(fd, mode.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut mode = mode.assume_init();
+        mode.c_lflag &= !(libc::ECHO | libc::ECHONL);
+        if libc::tcsetattr(fd, libc::TCSANOW, &mode) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+fn discover(io: ScriptIo) -> io::Result<client::Client> {
+    let ScriptIo {
+        mut reader,
+        writer,
+        output,
+        wake,
+        attached,
+        trace,
+        ..
+    } = io;
     let mut buffer = [0; 4096];
     let mut line = Vec::new();
     let mut oversized = false;
@@ -675,6 +718,10 @@ fn discover(
                         ),
                     );
                     attached.store(true, Ordering::Release);
+                    #[cfg(unix)]
+                    if let Some(process) = io.gui_pty.and_then(|pty| pty.upgrade()) {
+                        stop_protocol_echo(&**process.master.lock().unwrap())?;
+                    }
                     let remainder = io::Cursor::new(buffer[index + 1..len].to_vec()).chain(reader);
                     return client::Client::attach_with_diagnostics(
                         BufReader::new(remainder),

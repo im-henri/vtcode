@@ -53,7 +53,8 @@ impl Viewer {
             if ready.send(hello).is_err() {
                 return;
             }
-            while let Ok((update, data)) = wire::read_update(&mut out) {
+            let mut decoder = wire::Decoder::new().unwrap();
+            while let Ok((update, data)) = decoder.read_update(&mut out) {
                 if tx.send((update, data)).is_err() {
                     break;
                 }
@@ -65,7 +66,7 @@ impl Viewer {
     }
     fn send(&mut self, event: Input) {
         let input = self.child.stdin.as_mut().unwrap();
-        wire::send(input, &event).unwrap();
+        wire::send_input(input, &event).unwrap();
         input.flush().unwrap();
     }
     // Read one unacknowledged repaint of the 128x128 test tile.

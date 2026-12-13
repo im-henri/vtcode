@@ -1,6 +1,51 @@
 use super::*;
 use ratatui::{Terminal, backend::TestBackend};
 
+#[test]
+fn remote_gui_input_mode_follows_ssh_tty_options() {
+    let launch = |args: &[&str]| {
+        Launch::parse(args.iter().map(OsString::from))
+            .unwrap()
+            .unwrap()
+    };
+    let direct = ["--remote", "test", "--remote-gui"];
+    assert!(!launch(&direct).requests_pty());
+    for (flags, pty) in [
+        ("ssh -tt", true),
+        ("ssh -t -T", false),
+        ("ssh -T -tt", true),
+    ] {
+        let args = [&direct[..], &["--ssh-command", flags]].concat();
+        assert_eq!(launch(&args).requests_pty(), pty);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_gui_login_pty_stops_echoing_protocol_bytes() {
+    let pair = portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize::default())
+        .unwrap();
+    let master = &*pair.master;
+    let flags = || {
+        let mut mode = std::mem::MaybeUninit::uninit();
+        // SAFETY: the pair keeps the fd open and tcgetattr succeeds
+        // before any field of the result is read.
+        unsafe {
+            assert_eq!(
+                libc::tcgetattr(master.as_raw_fd().unwrap(), mode.as_mut_ptr()),
+                0
+            );
+            mode.assume_init().c_lflag
+        }
+    };
+    let before = flags();
+    stop_protocol_echo(master).unwrap();
+    assert_eq!(flags(), before & !(libc::ECHO | libc::ECHONL));
+    stop_protocol_echo(master).unwrap();
+    assert_eq!(flags() & (libc::ECHO | libc::ECHONL), 0);
+}
+
 fn palette() -> crate::app_theme::ThemeColors {
     crate::app_theme_loader::builtin_theme("dark")
         .unwrap()

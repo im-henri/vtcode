@@ -1,6 +1,7 @@
 # Testing remote GUI
 
-See the [Firefox and xterm benchmarks](remote-gui-app-benchmarks.md) for
+See the [typing and terminal follow-up](remote-gui-typing.md) and
+[original Firefox and xterm benchmarks](remote-gui-app-benchmarks.md) for
 native viewer measurements, including standalone TigerVNC and X0tigervnc.
 
 Run `cargo test --locked --bin vtcode remote` on each client platform. On

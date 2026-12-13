@@ -437,6 +437,87 @@ fn large_git_startup_progress_finishes_before_completion_without_blocking_other_
 }
 
 #[test]
+fn remote_display_records_preserve_order_session_and_pty_bounds() {
+    let mut queue = OutputQueue::default();
+    let bytes = (0..32 * 1024).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+    let process = u64::MAX;
+    for payload in [&bytes[..], b"tail"] {
+        queue
+            .push(Response {
+                id: 0,
+                result: Ok(Reply::DisplayData {
+                    process,
+                    bytes: payload.to_vec(),
+                }),
+            })
+            .unwrap();
+    }
+    queue
+        .push(Response {
+            id: 0,
+            result: Ok(Reply::ProcessEnd {
+                process,
+                error: None,
+            }),
+        })
+        .unwrap();
+    let mut out = Vec::new();
+    while !queue.is_empty() {
+        queue.step(&mut out, 9).unwrap();
+    }
+    let mut receiver = Decoder::new('S', 9);
+    let mut result = Vec::new();
+    let mut ended = false;
+    for line in out.split_inclusive(|&c| c == b'\n') {
+        assert!(!ended);
+        assert!(line.len() < 4096 && line.starts_with(OSC));
+        assert!(Decoder::new('C', 9).process(line).unwrap().is_none());
+        assert!(Decoder::new('S', 8).process(line).unwrap().is_none());
+        if let Some((id, encoded)) = receiver.process(line).unwrap() {
+            assert_eq!(id, process);
+            result.extend(URL_SAFE_NO_PAD.decode(encoded).unwrap());
+        } else {
+            let (_, json) = receiver.line(line).unwrap().unwrap();
+            let response: Response = serde_json::from_slice(&json).unwrap();
+            assert!(matches!(
+                response.result,
+                Ok(Reply::ProcessEnd {
+                    process: u64::MAX,
+                    error: None
+                })
+            ));
+            ended = true;
+        }
+    }
+    assert!(ended);
+    assert_eq!(result, [&bytes[..], b"tail"].concat());
+    let mut input = Vec::new();
+    write_input(
+        &mut input,
+        9,
+        process,
+        &URL_SAFE_NO_PAD.encode(&bytes[..4096]),
+    )
+    .unwrap();
+    let receiver = Decoder::new('C', 9);
+    result.clear();
+    for line in input.split_inclusive(|&c| c == b'\n') {
+        assert!(line.len() < 4096);
+        let (id, encoded) = receiver.process(line).unwrap().unwrap();
+        assert_eq!(id, process);
+        result.extend(URL_SAFE_NO_PAD.decode(encoded).unwrap());
+    }
+    assert_eq!(result, &bytes[..4096]);
+    for body in ["@x:AA", "@7:", "@1", &format!("@1:{}", "a".repeat(3000))] {
+        assert!(
+            receiver
+                .process(format!("{}{body}", receiver.prefix).as_bytes())
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn terminal_output_keeps_order_and_eof_while_another_terminal_can_echo() {
     let mut entropy = 23u64;
     let output: Vec<u8> = (0..32 * 1024)

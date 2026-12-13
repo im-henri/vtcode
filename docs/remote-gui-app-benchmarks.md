@@ -1,9 +1,9 @@
 # Release benchmarks with Firefox and xterm
 
-VTCode used the least bandwidth when Firefox scrolled. Standalone TigerVNC
-used less traffic on terminal output and individual keystrokes. Comparing
-against a server that mirrors an existing X display gave a different answer
-for xterm, so the results below distinguish the two TigerVNC servers.
+The [typing and terminal follow-up](remote-gui-typing.md) measures the
+optimized GUI protocol and compares it with this baseline. The original
+release results below use the previous forced-PTY transport and independent
+compression for each batch.
 
 ## Sustained Firefox scrolling
 
@@ -193,7 +193,8 @@ bench=(python3 scripts/tests/benchmark_remote_gui_apps.py
 ```
 
 Omit `--paced` and use `--samples 30` for the individual input tests.
-Choose `smooth`, `scroll`, `typing`, `gallery` or `xterm` for `--app`.
+Choose `smooth`, `scroll`, `typing`, `gallery`, `xterm` or `xterm-typing` for `--app`.
+Pass `--pty` for VTCode to reproduce the original forced-PTY SSH setting.
 The other TigerVNC choices are `--backend ZRLE` and `--backend auto`.
 Each command prints one JSON record. Compare the source viewport hashes
 across runs of the same workload and sample count.

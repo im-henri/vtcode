@@ -99,11 +99,14 @@ class VTCode:
     def read(self):
         stream = self.server.stdout
         n = int.from_bytes(exact(stream, 4), "big")
-        # v3 uses a binary packet including any compression metadata.
+        # v4 tags Present directly in the length word.
+        if n >> 29 == 2:
+            return {"Present": n & ((1 << 29) - 1)}, 4
+        # v3+ uses a binary packet including any compression metadata.
         # Retain v2 JSON-plus-body support for baseline comparisons.
         if n & (1 << 31):
             length = n & ((1 << 30) - 1)
-            if not 5 <= length <= 1024 * 1024:
+            if not 5 <= length <= 1024 * 1024 + 4100:
                 raise ValueError(f"Invalid pixel packet length {length}")
             exact(stream, length)
             return {}, 4 + length

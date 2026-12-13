@@ -35,6 +35,102 @@ fn remote_gui_is_opt_in_and_clipboard_requires_a_separate_choice() {
 }
 
 #[test]
+fn remote_gui_compact_inputs_keep_unicode_releases_and_receipts_in_order() {
+    let mut buffer = Vec::new();
+    for event in [
+        wire::Input::Receipt(wire::SEQ_MASK),
+        wire::Input::Key(u32::MAX, 255, true, Some(char::MAX)),
+        wire::Input::Key(u32::MAX, 255, false, None),
+        wire::Input::Ack(0),
+    ] {
+        wire::send_input(&mut buffer, &event).unwrap();
+    }
+    assert_eq!(buffer.len(), 24);
+    wire::send_input(&mut buffer, &wire::Input::Focus(5, true)).unwrap();
+    let mut input = buffer.as_slice();
+    assert!(matches!(
+        wire::read_input(&mut input).unwrap(),
+        wire::Input::Receipt(wire::SEQ_MASK)
+    ));
+    assert!(matches!(
+        wire::read_input(&mut input).unwrap(),
+        wire::Input::Key(u32::MAX, 255, true, Some(char::MAX))
+    ));
+    assert!(matches!(
+        wire::read_input(&mut input).unwrap(),
+        wire::Input::Key(u32::MAX, 255, false, None)
+    ));
+    assert!(matches!(
+        wire::read_input(&mut input).unwrap(),
+        wire::Input::Ack(0)
+    ));
+    assert!(matches!(
+        wire::read_input(&mut input).unwrap(),
+        wire::Input::Focus(5, true)
+    ));
+    assert!(input.is_empty());
+    for invalid in [0x8011_0002u32, 0x8000_d801, 0xc000_0000, u32::MAX] {
+        assert!(wire::read_input(&mut &[invalid.to_be_bytes(), [0; 4]].concat()[..]).is_err());
+    }
+}
+
+#[test]
+fn remote_gui_reuses_lossless_history_across_raw_patches_and_controls() {
+    let mut encoder = wire::Encoder::new().unwrap();
+    let mut decoder = wire::Decoder::new().unwrap();
+    let area = wire::Area {
+        x: 1,
+        y: 1,
+        w: 121,
+        h: 17,
+    };
+    let mut value = 42u32;
+    let pixels = (0..area.bytes() / 4)
+        .flat_map(|_| {
+            value = value.wrapping_mul(1664525).wrapping_add(1013904223);
+            let shade = (value >> 24) as u8;
+            [shade, shade, shade, 255]
+        })
+        .collect::<Vec<_>>();
+    let mut batch = Vec::new();
+    wire::append(&mut batch, 11, area, &pixels);
+    assert_eq!(batch.len(), 12 + pixels.len() / 4 * 3);
+    let mut stream = Vec::new();
+    let first = encoder.send_batch(&mut stream, &batch).unwrap();
+    let mut raw = Vec::new();
+    wire::copy_rows(&mut raw, 11, area, 0);
+    encoder.send_batch(&mut stream, &raw).unwrap();
+    wire::present(&mut stream, wire::SEQ_MASK).unwrap();
+    let repeated = encoder.send_batch(&mut stream, &batch).unwrap();
+    assert!(repeated < first / 4);
+    let mut stream = stream.as_slice();
+    assert_eq!(decoder.read_update(&mut stream).unwrap().1, batch);
+    assert_eq!(decoder.read_update(&mut stream).unwrap().1, raw);
+    assert!(matches!(
+        decoder.read_update(&mut stream).unwrap().0,
+        wire::Update::Present(wire::SEQ_MASK)
+    ));
+    let (_, last) = decoder.read_update(&mut stream).unwrap();
+    assert_eq!(last, batch);
+    assert!(stream.is_empty());
+    let (_, rect, patch) = wire::take(&mut last.as_slice()).unwrap();
+    let mut rendered = vec![0; 123 * 19];
+    patch.apply(rect, 123, 19, &mut rendered).unwrap();
+    for (y, line) in rendered.chunks(123).enumerate() {
+        for (x, &pixel) in line.iter().enumerate() {
+            let expected = if (1..=121).contains(&x) && (1..=17).contains(&y) {
+                u32::from(pixels[((y - 1) * 121 + x - 1) * 4]) * 0x010101
+            } else {
+                0
+            };
+            assert_eq!(pixel, expected);
+        }
+    }
+    batch[8] |= 0x80;
+    assert!(wire::take(&mut batch.as_slice()).is_err());
+}
+
+#[test]
 fn remote_gui_rejects_bad_frames_and_requires_exact_lossless_pixels() {
     let a = wire::Area {
         x: 10,
@@ -55,20 +151,32 @@ fn remote_gui_rejects_bad_frames_and_requires_exact_lossless_pixels() {
     let raw = batch.len() as u32;
     let compressed = zstd::bulk::compress(&batch, 1).unwrap();
     let len = compressed.len() as u32;
-    let mut encoder = zstd::bulk::Compressor::new(1).unwrap();
-    assert_eq!(
-        wire::send_batch(&mut frame, &mut encoder, &batch).unwrap(),
-        frame.len()
-    );
+    let mut encoder = wire::Encoder::new().unwrap();
+    let mut decoder = wire::Decoder::new().unwrap();
+    assert_eq!(encoder.send_batch(&mut frame, &batch).unwrap(), frame.len());
     let mut data = &frame[..];
-    let (msg, uncompressed) = wire::read_update(&mut data).unwrap();
+    let (msg, uncompressed) = decoder.read_update(&mut data).unwrap();
     assert!(matches!(msg, wire::Update::Pixels));
     assert_eq!(uncompressed, batch);
-    assert!(wire::read_update(&mut &u32::MAX.to_be_bytes()[..]).is_err());
-    assert!(wire::decode(&mut &compressed[..], raw, u32::MAX).is_err());
-    assert!(wire::decode(&mut &compressed[..2], raw, len).is_err());
-    assert!(wire::decode(&mut &compressed[..], raw + 1, len).is_err());
-    assert!(wire::decode(&mut &compressed[..], raw - 1, len).is_err());
+    assert!(
+        decoder
+            .read_update(&mut &u32::MAX.to_be_bytes()[..])
+            .is_err()
+    );
+    assert!(decoder.decode(&mut &compressed[..], raw, u32::MAX).is_err());
+    assert!(decoder.decode(&mut &compressed[..2], raw, len).is_err());
+    assert!(
+        wire::Decoder::new()
+            .unwrap()
+            .decode(&mut &compressed[..], raw + 1, len)
+            .is_err()
+    );
+    assert!(
+        wire::Decoder::new()
+            .unwrap()
+            .decode(&mut &compressed[..], raw - 1, len)
+            .is_err()
+    );
     assert!(wire::take(&mut &uncompressed[..11]).is_err());
     assert!(wire::take(&mut &uncompressed[..12]).is_err());
     let mut bytes = uncompressed.as_slice();
@@ -87,7 +195,8 @@ fn remote_gui_rejects_bad_frames_and_requires_exact_lossless_pixels() {
 
 #[test]
 fn remote_gui_ordered_patches_preserve_overlaps_and_odd_widths() {
-    let mut encoder = zstd::bulk::Compressor::new(1).unwrap();
+    let mut encoder = wire::Encoder::new().unwrap();
+    let mut decoder = wire::Decoder::new().unwrap();
     for (from, to) in [(0, 2), (2, 0)] {
         let mut batch = Vec::new();
         let a = wire::Area {
@@ -98,8 +207,8 @@ fn remote_gui_ordered_patches_preserve_overlaps_and_odd_widths() {
         };
         wire::copy_rows(&mut batch, 1, a, from);
         let mut frame = Vec::new();
-        wire::send_batch(&mut frame, &mut encoder, &batch).unwrap();
-        let (_, body) = wire::read_update(&mut &frame[..]).unwrap();
+        encoder.send_batch(&mut frame, &batch).unwrap();
+        let (_, body) = decoder.read_update(&mut &frame[..]).unwrap();
         let mut pixels: Vec<u32> = (0..63).collect();
         let mut expected = pixels.clone();
         for y in 0..5 {

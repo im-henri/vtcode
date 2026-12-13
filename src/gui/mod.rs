@@ -32,7 +32,9 @@ impl Mode {
 pub(crate) fn helper(args: &[OsString]) -> Option<io::Result<()>> {
     let cmd = args.first()?.to_str()?;
     match cmd {
-        "--gui-viewer" if args.len() == 2 => Some(viewer::run(args[1] == "clipboard")),
+        "--gui-viewer" if args.len() == 2 || (args.len() == 3 && args[2] == "--pty") => {
+            Some(viewer::run(args[1] == "clipboard", args.len() == 3))
+        }
         #[cfg(target_os = "linux")]
         "--end-remote-gui" if args.len() == 1 => Some(display::stop()),
         #[cfg(target_os = "linux")]
@@ -48,7 +50,7 @@ pub(crate) fn helper(args: &[OsString]) -> Option<io::Result<()>> {
     }
 }
 
-pub(crate) fn attach(client: &Client, key: &str, mode: Mode) -> io::Result<()> {
+pub(crate) fn attach(client: &Client, key: &str, mode: Mode, pty: bool) -> io::Result<()> {
     // /proc/self/exe selects the exact running Linux service, even when the
     // remote PATH or the login node's VTCode differs from the compute node.
     let pipe = client.spawn_async(
@@ -59,6 +61,10 @@ pub(crate) fn attach(client: &Client, key: &str, mode: Mode) -> io::Result<()> {
         Default::default(),
     )?;
     let (mut reader, mut writer, killer) = pipe.split();
+    // On interactive SSH terminals, tiny input records can incur extra
+    // traffic and a full scheduling interval per key. Retain the ordinary
+    // input format there. Display output is compact in both cases.
+    writer.compact_input = !pty;
     #[cfg(not(test))]
     let exe = std::env::current_exe()?;
     #[cfg(test)]
@@ -78,6 +84,7 @@ pub(crate) fn attach(client: &Client, key: &str, mode: Mode) -> io::Result<()> {
         } else {
             "windows"
         })
+        .args(pty.then_some("--pty"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

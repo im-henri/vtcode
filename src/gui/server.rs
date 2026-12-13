@@ -8,15 +8,22 @@ use super::{
 use anyhow::Result;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    fs::File,
+    os::{
+        fd::AsRawFd,
+        unix::{fs::FileExt, net::UnixStream},
+    },
     time::Instant,
 };
 use x11rb::{
     CURRENT_TIME, NONE,
     connection::Connection,
+    cookie::Cookie,
     protocol::{
         Event,
         composite::{ConnectionExt as _, Redirect},
         damage::{ConnectionExt as _, ReportLevel},
+        shm::{self, ConnectionExt as _},
         xfixes::{ConnectionExt as _, CursorNotifyMask, SelectionEventMask},
         xproto::{self as x, ConnectionExt as _},
         xtest::ConnectionExt as _,
@@ -42,15 +49,39 @@ pub(super) fn run(key: &str) -> io::Result<()> {
     wire::send(&mut output, &wire::Hello::new(None))?;
     output.flush()?;
     let (tx, rx) = mpsc::sync_channel(256);
+    let (wake, mut notify) = UnixStream::pair()?;
     thread::spawn(move || {
         let mut stdin = io::stdin().lock();
-        while let Ok(event) = wire::read::<Input>(&mut stdin) {
-            if tx.send(event).is_err() {
+        while let Ok(event) = wire::read_input(&mut stdin) {
+            if tx.send(event).is_err() || notify.write_all(&[1]).is_err() {
                 break;
             }
         }
     });
-    wm.serve(&mut output, rx).map_err(describe)
+    wm.serve(&mut output, rx, wake).map_err(describe)
+}
+
+// Wait for X damage or complete input messages. The stdin reader can be
+// blocked halfway through a clipboard transfer without stalling repaints.
+fn wait(c: &X, wake: &mut UnixStream, timeout: Duration) -> io::Result<()> {
+    let mut fds = [c.stream().as_raw_fd(), wake.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    let ms = timeout.as_micros().div_ceil(1000).min(100) as i32;
+    // SAFETY: both borrowed fds and both pollfd entries live across poll.
+    if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, ms) } < 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    } else if fds[1].revents & libc::POLLIN != 0 {
+        // The channel holds the actual messages. Any number of wakeups
+        // (including EOF) is sufficient to check it again.
+        let _ = wake.read(&mut [0; 256])?;
+    }
+    Ok(())
 }
 
 x11rb::atom_manager! {
@@ -62,7 +93,35 @@ x11rb::atom_manager! {
 }
 
 const TILE: u16 = 128;
+const PIPELINE: usize = 8;
+const SLOT: usize = TILE as usize * TILE as usize * 4;
 const BATCH_LIMIT: usize = 96 * 1024;
+
+// Xvfb can write a tile directly into a private, fd-backed segment. Read
+// the slot only after its reply, and keep the ordinary GetImage fallback
+// for displays without MIT-SHM 1.2. The X connection owns the segment.
+struct SharedImages {
+    id: shm::Seg,
+    file: File,
+}
+enum Capture<'a> {
+    Shared(Cookie<'a, X, shm::GetImageReply>, &'a File, u32),
+    Inline(Cookie<'a, X, x::GetImageReply>),
+}
+impl SharedImages {
+    fn new(c: &X) -> Result<Self> {
+        let version = c.shm_query_version()?.reply()?;
+        anyhow::ensure!((version.major_version, version.minor_version) >= (1, 2));
+        let id = c.generate_id()?;
+        let segment = c
+            .shm_create_segment(id, (PIPELINE * SLOT) as u32, false)?
+            .reply()?;
+        Ok(Self {
+            id,
+            file: File::from(segment.shm_fd),
+        })
+    }
+}
 struct Surface {
     info: Window,
     pixmap: u32,
@@ -71,6 +130,8 @@ struct Surface {
     queued: BTreeSet<(u16, u16)>,
     refresh: BTreeMap<(u16, u16), Instant>,
     previous: BTreeMap<(u16, u16), Vec<u8>>,
+    // Recycle the displaced tile for the next shared-memory read.
+    spare: Vec<u8>,
     // Source y minus destination y, used only to propose the next match.
     scroll: i16,
 }
@@ -129,6 +190,30 @@ fn crop(tile: Area, area: Area, pixels: &[u8]) -> Vec<u8> {
     data
 }
 impl Surface {
+    // A scrolling interior tile usually matches parts of just two old
+    // tiles. Compare the contiguous spans before doing per-row damage
+    // bounds and motion search. Every byte must match in stream order.
+    fn shifted_tile(&self, area: Area, pixels: &[u8]) -> Option<u16> {
+        let source = area.y.checked_add_signed(self.scroll)?;
+        if self.scroll == 0 || source + area.h > self.info.h {
+            return None;
+        }
+        let stride = usize::from(area.w) * 4;
+        let mut y = source;
+        let mut remaining = pixels;
+        while !remaining.is_empty() {
+            let tile = self.previous.get(&(y / TILE, area.x / TILE))?;
+            let start = usize::from(y % TILE) * stride;
+            let count = remaining.len().min(usize::from(TILE - y % TILE) * stride);
+            if tile.get(start..start + count)? != &remaining[..count] {
+                return None;
+            }
+            remaining = &remaining[count..];
+            y += TILE - y % TILE;
+        }
+        Some(source)
+    }
+
     // Try to replace a prefix or suffix of the dirty rectangle with one
     // in-window copy. The source may cross a tile boundary. previous holds
     // exactly the pixels sent so far, in stream order, never a lossy preview.
@@ -239,15 +324,20 @@ impl Surface {
     fn capture(
         &mut self,
         c: &X,
+        shared: Option<&SharedImages>,
         encoder: &mut zstd::bulk::Compressor<'_>,
         batch: &mut Vec<u8>,
         congested: bool,
     ) -> Result<()> {
         // Pipeline local X requests, but keep the work per window bounded.
         // Stop at the same batch limit even for incompressible images.
-        let depth = if congested || self.scroll == 0 { 2 } else { 8 };
+        let depth = if congested || self.scroll == 0 {
+            2
+        } else {
+            PIPELINE
+        };
         let mut requests = Vec::with_capacity(depth);
-        for &(row, col) in self.dirty.iter().take(depth) {
+        for (slot, &(row, col)) in self.dirty.iter().take(depth).enumerate() {
             let x = col * TILE;
             let y = row * TILE;
             let area = Area {
@@ -256,22 +346,54 @@ impl Surface {
                 w: TILE.min(self.info.w - x),
                 h: TILE.min(self.info.h - y),
             };
-            let request = c.get_image(
-                x::ImageFormat::Z_PIXMAP,
-                self.pixmap,
-                x as i16,
-                y as i16,
-                area.w,
-                area.h,
-                u32::MAX,
-            )?;
+            let request = if let Some(shm) = shared {
+                let offset = (slot * SLOT) as u32;
+                Capture::Shared(
+                    c.shm_get_image(
+                        self.pixmap,
+                        x as i16,
+                        y as i16,
+                        area.w,
+                        area.h,
+                        u32::MAX,
+                        x::ImageFormat::Z_PIXMAP.into(),
+                        shm.id,
+                        offset,
+                    )?,
+                    &shm.file,
+                    offset,
+                )
+            } else {
+                Capture::Inline(c.get_image(
+                    x::ImageFormat::Z_PIXMAP,
+                    self.pixmap,
+                    x as i16,
+                    y as i16,
+                    area.w,
+                    area.h,
+                    u32::MAX,
+                )?)
+            };
             requests.push((area, request));
         }
         for (area, request) in requests {
             let tile = self.dirty.pop_front().unwrap();
             self.queued.remove(&tile);
-            let pixels = match request.reply() {
-                Ok(reply) => reply.data,
+            let reply = match request {
+                Capture::Shared(cookie, file, offset) => match cookie.reply() {
+                    Ok(image) if image.size as usize == area.bytes() => {
+                        let mut pixels = std::mem::take(&mut self.spare);
+                        pixels.resize(area.bytes(), 0);
+                        file.read_exact_at(&mut pixels, offset.into())?;
+                        Ok(pixels)
+                    }
+                    Ok(_) => continue,
+                    Err(error) => Err(error),
+                },
+                Capture::Inline(cookie) => cookie.reply().map(|reply| reply.data),
+            };
+            let pixels = match reply {
+                Ok(pixels) => pixels,
                 Err(x11rb::errors::ReplyError::X11Error(_)) => continue, // Unmapped during capture.
                 Err(e) => return Err(e.into()),
             };
@@ -295,6 +417,15 @@ impl Surface {
         congested: bool,
     ) -> Result<()> {
         let diff = if let Some(previous) = self.previous.get(&tile) {
+            if *previous == pixels {
+                self.spare = pixels;
+                return Ok(());
+            }
+            if let Some(source) = self.shifted_tile(area, &pixels) {
+                wire::copy_rows(batch, self.info.id, area, source);
+                self.spare = self.previous.insert(tile, pixels).unwrap();
+                return Ok(());
+            }
             let Some(mut changed) = changes(area, previous, &pixels) else {
                 return Ok(());
             };
@@ -302,7 +433,7 @@ impl Surface {
                 wire::copy_rows(batch, self.info.id, dest, source);
                 self.scroll = source as i16 - dest.y as i16;
                 if dest.h == changed.h {
-                    self.previous.insert(tile, pixels);
+                    self.spare = self.previous.insert(tile, pixels).unwrap();
                     return Ok(());
                 }
                 if dest.y == changed.y {
@@ -347,20 +478,22 @@ impl Surface {
         } else {
             wire::append(batch, self.info.id, part, data);
             self.refresh.remove(&tile);
-            self.previous.insert(tile, pixels);
+            if let Some(old) = self.previous.insert(tile, pixels) {
+                self.spare = old;
+            }
         }
         Ok(())
     }
 }
 fn flush_batch(
     out: &mut impl Write,
-    encoder: &mut zstd::bulk::Compressor<'_>,
+    encoder: &mut wire::Encoder,
     batch: &mut Vec<u8>,
 ) -> Result<usize> {
     if batch.is_empty() {
         return Ok(0);
     }
-    let len = wire::send_batch(out, encoder, batch)?;
+    let len = encoder.send_batch(out, batch)?;
     batch.clear();
     Ok(len)
 }
@@ -464,11 +597,17 @@ impl Desktop {
         })
     }
 
-    fn serve(&mut self, out: &mut impl Write, rx: mpsc::Receiver<Input>) -> Result<()> {
-        let mut encoder = zstd::bulk::Compressor::new(1)?;
+    fn serve(
+        &mut self,
+        out: &mut impl Write,
+        rx: mpsc::Receiver<Input>,
+        mut wake: UnixStream,
+    ) -> Result<()> {
+        let shared = SharedImages::new(&self.c).ok();
+        let mut probe = zstd::bulk::Compressor::new(1)?;
+        let mut encoder = wire::Encoder::new()?;
         let mut batch = Vec::new();
         let mut next = Instant::now();
-        let mut interactive = next;
         let windows = self.c.query_tree(self.root)?.reply()?.children;
         for id in windows {
             self.track(id, out)?;
@@ -496,7 +635,7 @@ impl Desktop {
                         let mut work = false;
                         for s in self.windows.values_mut().filter(|s| !s.dirty.is_empty()) {
                             work = true;
-                            s.capture(&self.c, &mut encoder, &mut batch, congested)?;
+                            s.capture(&self.c, shared.as_ref(), &mut probe, &mut batch, congested)?;
                             if batch.len() >= BATCH_LIMIT {
                                 size += flush_batch(out, &mut encoder, &mut batch)?;
                             }
@@ -510,8 +649,8 @@ impl Desktop {
                     }
                     size += flush_batch(out, &mut encoder, &mut batch)?;
                     if size > 0 {
-                        self.next_frame += 1;
-                        wire::send(out, &Update::Present(self.next_frame))?;
+                        self.next_frame = (self.next_frame + 1) & wire::SEQ_MASK;
+                        wire::present(out, self.next_frame)?;
                         self.pending.push_back((self.next_frame, Instant::now()));
                         // Continue unfinished frames promptly. Only throttle
                         // the next repaint once the current one is delivered.
@@ -524,34 +663,43 @@ impl Desktop {
                 }
                 out.flush()?;
                 self.c.flush()?;
-                let busy =
-                    self.pending.len() < 3 && self.windows.values().any(|w| !w.dirty.is_empty());
-                let timeout = if busy {
-                    next.saturating_duration_since(Instant::now())
-                        .min(Duration::from_millis(6))
-                } else {
-                    Duration::from_millis(if self.windows.is_empty() {
-                        50
-                    } else if Instant::now() < interactive {
-                        1
-                    } else {
-                        6
-                    })
-                };
-                match rx.recv_timeout(timeout) {
+                match rx.try_recv() {
                     Ok(e) => {
-                        if matches!(e, Input::Key(..) | Input::Button(..) | Input::Wheel(..)) {
-                            interactive = Instant::now() + Duration::from_millis(35);
-                            next = Instant::now();
-                        }
-                        self.input(e)?;
-                        for e in rx.try_iter().take(128) {
+                        for e in std::iter::once(e).chain(rx.try_iter().take(128)) {
+                            if matches!(e, Input::Key(..) | Input::Button(..) | Input::Wheel(..)) {
+                                next = Instant::now();
+                            }
                             self.input(e)?;
                         }
                         self.c.flush()?;
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        // Replies during capture may have pulled more events
+                        // into x11rb's queue, leaving the socket unreadable.
+                        if let Some(event) = self.c.poll_for_event()? {
+                            self.event(event, out)?;
+                            continue;
+                        }
+                        let deadline = self
+                            .windows
+                            .values()
+                            .filter_map(|s| {
+                                if !s.dirty.is_empty() {
+                                    Some(next)
+                                } else {
+                                    s.refresh.values().min().map(|t| (*t).max(next))
+                                }
+                            })
+                            .min()
+                            .filter(|_| self.pending.len() < 3);
+                        let timeout = deadline.map_or(Duration::from_millis(100), |t| {
+                            t.saturating_duration_since(Instant::now())
+                        });
+                        if !timeout.is_zero() {
+                            wait(&self.c, &mut wake, timeout)?;
+                        }
+                    }
                 }
             }
             Ok(())
@@ -658,6 +806,7 @@ impl Desktop {
             queued: Default::default(),
             refresh: Default::default(),
             previous: Default::default(),
+            spare: Vec::new(),
             scroll: 0,
         };
         s.mark(x::Rectangle {
@@ -941,12 +1090,16 @@ impl Desktop {
     }
     fn input(&mut self, msg: Input) -> Result<()> {
         match msg {
-            Input::Ack(seq) => {
+            Input::Ack(seq) | Input::Receipt(seq) => {
                 // Frames are applied in order. A receipt covers all earlier
                 // frames, but only the newest measures this round trip.
                 if let Some(i) = self.pending.iter().position(|&(n, _)| n == seq) {
                     let start = self.pending[i].1;
                     self.pending.drain(..=i);
+                    // A piggybacked receipt includes user think time.
+                    if matches!(msg, Input::Receipt(_)) {
+                        return Ok(());
+                    }
                     let ms = (start.elapsed().as_millis() as u64 / 5).clamp(8, 65);
                     self.interval =
                         Duration::from_millis((self.interval.as_millis() as u64 * 3 + ms) / 4);

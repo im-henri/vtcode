@@ -286,7 +286,7 @@ impl Mismatch {
 struct Handle {
     gui_session: Mutex<Option<String>>,
     sender: Arc<mpsc::SyncSender<Option<Request>>>,
-    controls: mpsc::SyncSender<Request>,
+    controls: mpsc::SyncSender<(Request, bool)>,
     shared: Arc<Shared>,
     next_id: AtomicU64,
     hello: Hello,
@@ -410,7 +410,7 @@ impl Client {
         });
         let (sender, jobs) = mpsc::sync_channel::<Option<Request>>(128);
         let sender = Arc::new(sender);
-        let (controls, input) = mpsc::sync_channel::<Request>(128);
+        let (controls, input) = mpsc::sync_channel(128);
         let output_shared = shared.clone();
         let mut writer = writer;
         let session = hello.session;
@@ -521,6 +521,16 @@ impl Client {
                         return Err(error);
                     }
                 } {
+                    if let Some((process, bytes)) = decoder.process(&line)? {
+                        let stream = input_shared.streams.lock().unwrap().get(&process).cloned();
+                        if let Some(stream) = stream {
+                            if !stream.compact {
+                                return Err(io::Error::other("Unexpected display stream"));
+                            }
+                            stream.push(URL_SAFE_NO_PAD.decode(bytes).map_err(io::Error::other)?)?;
+                        }
+                        continue;
+                    }
                     let Some((id, data)) = decoder.line_with_output(&line, |output| {
                         if let Some(trace) = &input_shared.diagnostics { trace.output("Transport output", output); }
                     })? else { continue; };
@@ -1024,25 +1034,25 @@ impl Client {
         let _ = self.0.sender.try_send(None);
         Ok(())
     }
-    pub(crate) fn notify_from_worker(&self, command: Command) -> io::Result<()> {
+    pub(super) fn send_process_input(
+        &self,
+        process: u64,
+        data: String,
+        compact: bool,
+    ) -> io::Result<()> {
         if !self.connected() {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "Remote connection interrupted",
             ));
         }
-        if matches!(command, Command::ProcessInput { .. }) {
-            self.0
-                .controls
-                .send(self.request(0, command))
-                .map_err(io::Error::other)?;
-            let _ = self.0.sender.try_send(None);
-            return Ok(());
-        }
+        let request = self.request(0, Command::ProcessInput { process, data });
         self.0
-            .sender
-            .send(Some(self.request(0, command)))
-            .map_err(io::Error::other)
+            .controls
+            .send((request, compact))
+            .map_err(io::Error::other)?;
+        let _ = self.0.sender.try_send(None);
+        Ok(())
     }
     pub(crate) fn credit(&self, process: u64, bytes: usize) {
         *self
@@ -1098,7 +1108,9 @@ impl Client {
         wake: crate::background::UiWake,
     ) -> io::Result<process::RemoteProcess> {
         let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
-        let stream = Arc::new(process::Stream::new(wake));
+        let mut stream = process::Stream::new(wake);
+        stream.compact = process::compact_display(&program, &args, terminal);
+        let stream = Arc::new(stream);
         {
             let mut streams = self.0.shared.streams.lock().unwrap();
             if streams.len() >= 16 {
@@ -1773,7 +1785,7 @@ fn write_history_closes(writer: &mut impl Write, closes: Vec<u64>, session: u64)
 fn write_controls(
     writer: &mut impl Write,
     shared: &Shared,
-    input: &mpsc::Receiver<Request>,
+    input: &mpsc::Receiver<(Request, bool)>,
     session: u64,
 ) -> io::Result<()> {
     let history_closes = std::mem::take(&mut *shared.history_closes.lock().unwrap());
@@ -1911,8 +1923,15 @@ fn write_controls(
     }
     // One input block per bulk frame: neither a paste nor a large document
     // transfer can monopolize the link. Spawn was acknowledged before input.
-    if let Ok(request) = input.try_recv() {
-        wire::write_message(writer, 'C', session, 0, &wire::encode(&request)?)?;
+    if let Ok((request, compact)) = input.try_recv() {
+        if compact
+            && let Command::ProcessInput { process, data } = &request.command
+            && request.workspace.is_none()
+        {
+            wire::write_input(writer, session, *process, data)?;
+        } else {
+            wire::write_message(writer, 'C', session, 0, &wire::encode(&request)?)?;
+        }
     }
     Ok(())
 }

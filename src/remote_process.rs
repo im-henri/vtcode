@@ -27,11 +27,18 @@ pub(super) struct CreditBatch {
     pending: usize,
     threshold: usize,
 }
+pub(super) fn compact_display(
+    program: &str,
+    args: &[String],
+    terminal: Option<(u16, u16)>,
+) -> bool {
+    terminal.is_none()
+        && program == "/proc/self/exe"
+        && matches!(args, [cmd, _] if cmd == "--gui-serve")
+}
 impl CreditBatch {
     pub(super) fn new(program: &str, args: &[String], terminal: Option<(u16, u16)>) -> Self {
-        let display = terminal.is_none()
-            && program == "/proc/self/exe"
-            && matches!(args, [cmd, _] if cmd == "--gui-serve");
+        let display = compact_display(program, args, terminal);
         Self {
             pending: 0,
             threshold: if display { WINDOW / 4 } else { 1 },
@@ -319,6 +326,7 @@ impl Manager {
         };
         let input_child = child.clone();
         let input_output = self.output.clone();
+        let compact = compact_display(program, args, terminal);
         let mut credits = CreditBatch::new(program, args, terminal);
         std::thread::Builder::new()
             .name("remote-tool-input".into())
@@ -361,7 +369,7 @@ impl Manager {
                 } else {
                     OUTPUT_BLOCK
                 };
-                let result = stream_output(id, reader, &output_flow, &output, block);
+                let result = stream_output(id, reader, &output_flow, &output, block, compact);
                 output_flow.0.lock().unwrap().closed = true;
                 output_flow.1.notify_all();
                 let _ = output.send(Response {
@@ -433,6 +441,7 @@ fn stream_output(
     flow: &Credits,
     output: &Output,
     block: usize,
+    compact: bool,
 ) -> io::Result<()> {
     let mut buffer = vec![0; block];
     loop {
@@ -455,9 +464,16 @@ fn stream_output(
         output
             .send(Response {
                 id: 0,
-                result: Ok(Reply::ProcessData {
-                    process: id,
-                    data: URL_SAFE_NO_PAD.encode(&buffer[..count]),
+                result: Ok(if compact {
+                    Reply::DisplayData {
+                        process: id,
+                        bytes: buffer[..count].to_vec(),
+                    }
+                } else {
+                    Reply::ProcessData {
+                        process: id,
+                        data: URL_SAFE_NO_PAD.encode(&buffer[..count]),
+                    }
                 }),
             })
             .map_err(io::Error::other)?;
@@ -478,6 +494,7 @@ pub(crate) struct Reader {
     pub(super) client: client::Client,
 }
 pub(super) struct Stream {
+    pub(super) compact: bool,
     pub state: Mutex<StreamState>,
     pub ready: Condvar,
     pub wake: crate::background::UiWake,
@@ -505,6 +522,7 @@ pub(crate) struct InputProgress {
 impl Stream {
     pub(super) fn new(wake: crate::background::UiWake) -> Self {
         Self {
+            compact: false,
             state: Mutex::new(StreamState {
                 chunks: Default::default(),
                 bytes: 0,
@@ -628,6 +646,7 @@ impl Reader {
 pub(crate) struct Writer {
     pub client: client::Client,
     pub id: u64,
+    pub(crate) compact_input: bool,
     stream: Arc<Stream>,
 }
 impl Write for Writer {
@@ -648,10 +667,11 @@ impl Write for Writer {
         }
         state.input_credit -= count;
         drop(state);
-        if let Err(error) = self.client.notify_from_worker(Command::ProcessInput {
-            process: self.id,
-            data: URL_SAFE_NO_PAD.encode(&bytes[..count]),
-        }) {
+        if let Err(error) = self.client.send_process_input(
+            self.id,
+            URL_SAFE_NO_PAD.encode(&bytes[..count]),
+            self.compact_input,
+        ) {
             self.stream.end(Some(error.to_string()));
             return Err(error);
         }
@@ -685,6 +705,7 @@ impl RemoteProcess {
         let writer = Writer {
             client: self.client.clone(),
             id: self.id,
+            compact_input: false,
             stream: self.reader.stream.clone(),
         };
         let killer = Killer {

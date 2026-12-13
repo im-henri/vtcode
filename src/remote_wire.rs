@@ -11,8 +11,11 @@ use std::{
 #[path = "remote_wire_tests.rs"]
 mod tests;
 
-const PREFIX: &str = "VTCR35";
+const PREFIX: &str = "VTCR36";
 const CHUNK: usize = 2048;
+// Split only on complete Base64 groups. Each record is independently
+// decodable, printable and fits in a canonical PTY line, even with OSC.
+const PROCESS_CHUNK: usize = CHUNK / 3 * 3;
 pub(crate) const MAX_LINE: usize = 32 * 1024;
 const MAX_MESSAGE: usize = MAX_PAYLOAD_BYTES + 1024 * 1024;
 pub(super) const MAX_PENDING: usize = 8;
@@ -220,6 +223,27 @@ fn write_frame(
     writer.write_all(record.as_bytes())
 }
 
+// A display is already a framed, compressed, ordered byte stream. Avoid
+// nesting Base64 inside JSON inside another Base64 record. The '@' cannot
+// be mistaken for a normal hexadecimal transfer ID.
+pub(super) fn write_input(
+    writer: &mut impl Write,
+    session: u64,
+    process: u64,
+    data: &str,
+) -> io::Result<()> {
+    let prefix = format!("{PREFIX}C:{session:016x}:@{process:x}:");
+    let mut line = Vec::new();
+    for chunk in data.as_bytes().chunks(PROCESS_CHUNK / 3 * 4) {
+        line.clear();
+        line.extend_from_slice(prefix.as_bytes());
+        line.extend_from_slice(chunk);
+        line.push(b'\n');
+        writer.write_all(&line)?;
+    }
+    writer.flush()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Order {
     Request(u64),
@@ -231,6 +255,7 @@ struct Packet {
     offset: usize,
     event: bool,
     interactive: bool,
+    display: Option<u64>,
     search: bool,
     order: Option<Order>,
     serial: u64,
@@ -306,15 +331,18 @@ impl OutputQueue {
                 ) => Some(Order::Request(*request)),
                 // Larger process chunks can span frames. A short final chunk
                 // or EOF must never overtake older output from the same PTY.
-                Ok(Reply::ProcessData { process, .. } | Reply::ProcessEnd { process, .. }) => {
-                    Some(Order::Process(*process))
-                }
+                Ok(
+                    Reply::ProcessData { process, .. }
+                    | Reply::DisplayData { process, .. }
+                    | Reply::ProcessEnd { process, .. },
+                ) => Some(Order::Process(*process)),
                 _ => None,
             }
         };
         let interactive = matches!(
             response.result,
             Ok(Reply::ProcessData { .. }
+                | Reply::DisplayData { .. }
                 | Reply::ProcessEnd { .. }
                 | Reply::ProcessInputConsumed { .. })
         );
@@ -327,14 +355,18 @@ impl OutputQueue {
             _ => response.id,
         };
         let mut response = response;
-        let mut data = match encode(&response) {
-            Ok(data) => data,
-            Err(error) => {
+        let mut display = None;
+        let mut data = if let Ok(Reply::DisplayData { process, bytes }) = &mut response.result {
+            display = Some(*process);
+            std::mem::take(bytes)
+        } else {
+            encode(&response).or_else(|error| {
                 response.fail_encoding(failure_id, error.to_string());
-                encode(&response)?
-            }
+                encode(&response)
+            })?
         };
         if data.len() > (MAX_MESSAGE * 2).saturating_sub(self.bytes) {
+            display = None;
             response.fail_encoding(
                 failure_id,
                 "Remote transfer queue is full; retry after current transfers finish".into(),
@@ -355,6 +387,7 @@ impl OutputQueue {
             offset: 0,
             event,
             interactive,
+            display,
             search,
             order,
             serial: self.next_packet,
@@ -415,17 +448,33 @@ impl OutputQueue {
         // Small process events finish promptly. Larger notifications (such as
         // a history page) have unique transfer IDs and rotate with file replies.
         loop {
-            let end = (packet.offset + CHUNK).min(packet.data.len());
-            write_frame(
-                writer,
-                'S',
-                session,
-                packet.id,
-                packet.offset / CHUNK,
-                &packet.data[packet.offset..end],
-                end == packet.data.len(),
-                &mut self.frame,
-            )?;
+            let end = if let Some(process) = packet.display {
+                use std::fmt::Write as _;
+                let end = (packet.offset + PROCESS_CHUNK).min(packet.data.len());
+                self.frame.clear();
+                write!(
+                    self.frame,
+                    "\x1b]777;vtcode-headless;{PREFIX}S:{session:016x}:@{process:x}:"
+                )
+                .unwrap();
+                URL_SAFE_NO_PAD.encode_string(&packet.data[packet.offset..end], &mut self.frame);
+                self.frame.push_str("\x07\n");
+                writer.write_all(self.frame.as_bytes())?;
+                end
+            } else {
+                let end = (packet.offset + CHUNK).min(packet.data.len());
+                write_frame(
+                    writer,
+                    'S',
+                    session,
+                    packet.id,
+                    packet.offset / CHUNK,
+                    &packet.data[packet.offset..end],
+                    end == packet.data.len(),
+                    &mut self.frame,
+                )?;
+                end
+            };
             packet.offset = end;
             if packet.offset == packet.data.len() {
                 self.bytes -= packet.data.len();
@@ -453,6 +502,26 @@ pub(crate) struct Decoder {
     chunk: [u8; CHUNK + 3],
 }
 impl Decoder {
+    pub(super) fn process<'a>(&self, line: &'a [u8]) -> io::Result<Option<(u64, &'a str)>> {
+        if line.len() > MAX_LINE {
+            return Err(io::Error::other("Remote frame exceeds limit"));
+        }
+        let Some(body) = record(line)
+            .strip_prefix(self.prefix.as_bytes())
+            .and_then(|b| b.strip_prefix(b"@"))
+        else {
+            return Ok(None);
+        };
+        let bad = || io::Error::other("Invalid display process record");
+        let body = std::str::from_utf8(body).map_err(|_| bad())?;
+        let (id, data) = body.split_once(':').ok_or_else(bad)?;
+        let process = u64::from_str_radix(id, 16).map_err(|_| bad())?;
+        if data.is_empty() || data.len() > PROCESS_CHUNK / 3 * 4 {
+            return Err(bad());
+        }
+        // Decoded once by the normal bounded process input or output path.
+        Ok(Some((process, data)))
+    }
     pub(crate) fn in_progress(&self, id: u64) -> bool {
         self.pending.contains_key(&id)
     }

@@ -20,12 +20,27 @@ struct Local {
     surface: softbuffer::Surface<Arc<Native>, Arc<Native>>,
     info: Window,
     pixels: Vec<u32>,
-    dirty: bool,
+    dirty: Option<wire::Area>,
     shown: bool,
     pointer: (u16, u16),
     requested: Option<(u16, u16)>,
 }
 impl Local {
+    fn damage(&mut self, a: wire::Area) {
+        self.dirty = Some(if let Some(prev) = self.dirty {
+            let x = prev.x.min(a.x);
+            let y = prev.y.min(a.y);
+            wire::Area {
+                x,
+                y,
+                w: (prev.x + prev.w).max(a.x + a.w) - x,
+                h: (prev.y + prev.h).max(a.y + a.h) - y,
+            }
+        } else {
+            a
+        });
+    }
+
     fn draw(&mut self) -> io::Result<()> {
         let size = self.window.inner_size();
         let (Some(width), Some(height)) =
@@ -39,6 +54,27 @@ impl Local {
         let sh = self.info.h as usize;
         let dw = size.width as usize;
         let dh = size.height as usize;
+        // Only a buffer containing the last presentation can accept a
+        // partial repaint. Exposure, scaling and new buffers use a full copy.
+        if (sw, sh) == (dw, dh)
+            && frame.age() == 1
+            && let Some(a) = self.dirty.take()
+        {
+            for y in a.y..a.y + a.h {
+                let i = usize::from(y) * sw + usize::from(a.x);
+                let range = i..i + usize::from(a.w);
+                frame[range.clone()].copy_from_slice(&self.pixels[range]);
+            }
+            self.window.pre_present_notify();
+            return frame
+                .present_with_damage(&[softbuffer::Rect {
+                    x: a.x.into(),
+                    y: a.y.into(),
+                    width: NonZeroU32::new(a.w.into()).unwrap(),
+                    height: NonZeroU32::new(a.h.into()).unwrap(),
+                }])
+                .map_err(describe);
+        }
         if (sw, sh) == (dw, dh) {
             frame.copy_from_slice(&self.pixels);
         } else {
@@ -51,7 +87,7 @@ impl Local {
         }
         self.window.pre_present_notify();
         frame.present().map_err(describe)?;
-        self.dirty = false;
+        self.dirty = None;
         Ok(())
     }
     fn logical(&self, x: f64, y: f64) -> (u16, u16) {
@@ -105,7 +141,7 @@ struct Viewer {
     input: mpsc::SyncSender<Vec<Input>>,
     pending: Vec<Input>,
     frame_bytes: usize,
-    deferred_ack: bool,
+    deferred_ack: Option<u64>,
     clipboard: Option<arboard::Clipboard>,
     last_text: Option<String>,
     last_poll: Instant,
@@ -132,7 +168,10 @@ impl Viewer {
         if self.pending.is_empty() {
             return;
         }
-        let batch = std::mem::take(&mut self.pending);
+        let mut batch = std::mem::take(&mut self.pending);
+        if let Some(seq) = self.deferred_ack.take() {
+            batch.insert(0, Input::Receipt(seq));
+        }
         // Drop redundant motion under backpressure. Never drop releases.
         if batch.iter().all(|e| matches!(e, Input::Point(..))) {
             let _ = self.input.try_send(batch);
@@ -173,6 +212,7 @@ impl Viewer {
                     w.requested = None;
                 }
                 w.pixels = vec![0; count];
+                w.dirty = None;
             }
             if info.popup
                 && let Some(p) = position
@@ -228,7 +268,7 @@ impl Viewer {
                 surface,
                 info,
                 pixels: vec![0; count],
-                dirty: false,
+                dirty: None,
                 shown: false,
                 pointer: (0, 0),
                 requested: None,
@@ -255,27 +295,28 @@ impl Viewer {
                         .ok_or_else(|| io::Error::other("Excessive display work"))?;
                     if let Some(w) = self.windows.get_mut(&id) {
                         patch.apply(a, w.info.w, w.info.h, &mut w.pixels)?;
-                        w.dirty = true;
+                        w.damage(a);
                     }
                 }
             }
             Update::Present(seq) => {
-                for w in self.windows.values_mut().filter(|w| w.dirty) {
+                for w in self.windows.values_mut().filter(|w| w.dirty.is_some()) {
                     if !w.shown {
                         w.window.set_visible(true);
                         w.shown = true;
                     }
                     w.window.request_redraw();
                 }
-                // A separate SSH message for every tiny frame can cost
-                // more than the update. Acknowledge at least every second
-                // frame, well within the server's three-frame limit. Keep
-                // immediate feedback for large frames and congestion.
-                self.deferred_ack = !self.deferred_ack && self.frame_bytes < 4096;
-                self.frame_bytes = 0;
-                if !self.deferred_ack {
+                // Attach a small frame's receipt to the next input. With
+                // continuous output, acknowledge at least every second
+                // frame to leave space in the three-frame server window.
+                if self.deferred_ack.is_none() && self.frame_bytes < 96 * 1024 {
+                    self.deferred_ack = Some(seq);
+                } else {
+                    self.deferred_ack = None;
                     self.send(Input::Ack(seq));
                 }
+                self.frame_bytes = 0;
             }
             Update::Clipboard(s) => {
                 if let Some(cb) = &mut self.clipboard
@@ -448,13 +489,14 @@ fn read_packets(
     tx: &mpsc::SyncSender<Packet>,
     proxy: &winit::event_loop::EventLoopProxy<()>,
 ) -> io::Result<()> {
+    let mut decoder = wire::Decoder::new()?;
     loop {
-        let (update, body) = wire::read_update(&mut reader)?;
+        let (update, body) = decoder.read_update(&mut reader)?;
         tx.send(Packet(update, body)).map_err(describe)?;
         proxy.send_event(()).map_err(describe)?;
     }
 }
-pub(super) fn run(clipboard: bool) -> io::Result<()> {
+pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
     let start = || -> io::Result<_> {
         wire::read::<wire::Hello>(&mut io::stdin().lock())?.check()?;
         let el = EventLoop::new().map_err(describe)?;
@@ -484,7 +526,12 @@ pub(super) fn run(clipboard: bool) -> io::Result<()> {
         let mut out = io::BufWriter::new(io::stdout().lock());
         for batch in rx {
             for msg in batch {
-                if wire::send(&mut out, &msg).is_err() {
+                let result = if pty && matches!(msg, Input::Key(..)) {
+                    wire::send(&mut out, &msg)
+                } else {
+                    wire::send_input(&mut out, &msg)
+                };
+                if result.is_err() {
                     return;
                 }
             }
@@ -501,7 +548,7 @@ pub(super) fn run(clipboard: bool) -> io::Result<()> {
         input,
         pending: Vec::new(),
         frame_bytes: 0,
-        deferred_ack: false,
+        deferred_ack: None,
         last_poll: Instant::now(),
         ready: false,
     };

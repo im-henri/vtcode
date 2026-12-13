@@ -33,6 +33,7 @@ from pathlib import Path
 
 now = time.monotonic
 wait = time.sleep
+libc = c.CDLL(None)
 X = c.CDLL("libX11.so.6")
 xt = c.CDLL("libXtst.so.6")
 damage = c.CDLL("libXdamage.so.1")
@@ -150,13 +151,23 @@ def descendants(pid):
 
 def cpu(ids, include_exited=False):
     """CPU milliseconds across all threads. Include reaped browser children when requested."""
+    if not include_exited:
+        # A keystroke can take much less than one /proc clock tick. The
+        # display processes live for the whole sample, so use their precise
+        # CPU clocks. Keep /proc for the browser's changing process tree.
+        elapsed = 0
+        for pid in ids:
+            clock = c.c_int()
+            error = libc.clock_getcpuclockid(pid, c.byref(clock))
+            if error:
+                raise OSError(error, os.strerror(error))
+            elapsed += time.clock_gettime_ns(clock.value)
+        return elapsed / 1e6
     ticks = 0
     for pid in ids:
         try:
             v = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-            ticks += int(v[11]) + int(v[12])
-            if include_exited:
-                ticks += int(v[13]) + int(v[14])
+            ticks += sum(map(int, v[11:15]))
         except (ProcessLookupError, FileNotFoundError):
             pass
     return ticks * 1000 / os.sysconf("SC_CLK_TCK")
@@ -205,7 +216,7 @@ def vtcode(stack, folder, env, args, ssh):
             args.host,
             "--remote-gui",
             "--ssh-command",
-            shlex.join(ssh + ["-tt"]),
+            shlex.join(ssh + ["-tt" if args.pty else "-T"]),
             "--remote-command",
             str(launch),
         ],
@@ -441,8 +452,12 @@ pre{padding:18px;background:#eff4fe;overflow:hidden}html{scrollbar-width:none}</
 
 def terminal(stack, folder, remote, args):
     script = folder / "term.py"
-    script.write_text(r"""import os, tty
+    script.write_text(r"""import os, sys, tty
 tty.setraw(0)
+if sys.argv[1] == "xterm-typing":
+    while key := os.read(0, 1):
+        os.write(1, key)
+    sys.exit(0)
 i=0
 while True:
     for _ in range(58 if i==0 else 1):
@@ -471,6 +486,7 @@ while True:
             "-e",
             sys.executable,
             str(script),
+            args.app,
         ],
     )
 
@@ -528,7 +544,7 @@ def run(args):
         host = vtcode if args.backend == "vtcode" else vnc
         remoteenv, servers, viewers = host(stack, folder, localenv, args, ssh)
         remote = connection(stack, remoteenv)
-        is_term = args.app == "xterm"
+        is_term = args.app in ("xterm", "xterm-typing")
         user = terminal if is_term else firefox
         app = user(stack, folder, remoteenv, args)
         window(remoteenv, "Remote bench")
@@ -568,15 +584,15 @@ def run(args):
                 raise RuntimeError("Viewport differs between source and viewer")
             return hashlib.sha256(a).hexdigest()[:16]
 
-        typing = args.app == "typing"
+        typing = args.app in ("typing", "xterm-typing")
 
         def action(i):
             # Xvfb evdev codes. Scroll with Down, type a-h into the text
             # field, or ask the terminal log generator for another line.
-            if is_term:
-                return 38
             if typing:
                 return [38, 56, 54, 40, 26, 41, 42, 43][i % 8]
+            if is_term:
+                return 38
             return 116
 
         if args.slow:
@@ -730,13 +746,16 @@ if __name__ == "__main__":
         help="Measure throughput with eight inputs per second instead of individual latencies",
     )
     p.add_argument(
-        "--app", choices=["scroll", "typing", "smooth", "gallery", "xterm"], required=True
+        "--app",
+        choices=["scroll", "typing", "smooth", "gallery", "xterm", "xterm-typing"],
+        required=True,
     )
     p.add_argument("--samples", type=int, default=30)
     p.add_argument("--vtcode", required=True)
     p.add_argument("--xvfb", required=True)
     p.add_argument("--vnc", help="Server executable (X0tigervnc or Xtigervnc)")
     p.add_argument("--standalone", action="store_true")
+    p.add_argument("--pty", action="store_true", help="Force a remote PTY for VTCode (job launchers)")
     p.add_argument("--viewer", default="xtigervncviewer")
     p.add_argument("--xterm", default="xterm")
     p.add_argument("--firefox", default="firefox")
@@ -748,4 +767,6 @@ if __name__ == "__main__":
         p.error("Use a positive sample count and valid port")
     if args.standalone and args.backend == "vtcode":
         p.error("--standalone is for TigerVNC only")
+    if args.pty and args.backend != "vtcode":
+        p.error("--pty is for VTCode only")
     run(args)

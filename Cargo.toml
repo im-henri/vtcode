@@ -103,7 +103,7 @@ signal-hook = { version = "0.3.18", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tar = { version = "0.4", default-features = false }
-x11rb = { version = "0.13", features = ["xinput", "composite", "damage", "xtest", "xfixes"] }
+x11rb = { version = "0.13", features = ["xinput", "composite", "damage", "xtest", "xfixes", "shm"] }
 
 [profile.dev.package.regex]
 opt-level = 3
