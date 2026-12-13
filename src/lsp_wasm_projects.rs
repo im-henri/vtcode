@@ -22,7 +22,7 @@ impl Choice {
 pub(crate) struct ScopeInfo {
     pub active: Choice,
     pub options: Vec<Choice>,
-    pub file: PathBuf,
+    pub file: Option<PathBuf>,
     pub count: usize,
     pub skipped: usize,
     pub limited: bool,
@@ -105,7 +105,7 @@ pub(super) fn choices(root: &Path, file: &Path, patterns: &[String]) -> Vec<Choi
 
 // WalkDir normally enforces this policy. Listed paths and a focused
 // subdirectory can bypass the walk, so check their ancestors too.
-pub(super) fn allowed_path(root: &Path, path: &Path) -> bool {
+pub(crate) fn allowed_path(root: &Path, path: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
     };
@@ -154,7 +154,13 @@ fn resolve(root: &Path, dir: &Path, path: &Path) -> Option<PathBuf> {
 }
 
 impl Project {
-    pub fn read(root: &Path, file: &Path, list: &Path, patterns: &[String]) -> Option<Self> {
+    pub fn read(
+        root: &Path,
+        file: Option<&Path>,
+        list: &Path,
+        patterns: &[String],
+        independent: bool,
+    ) -> Option<Self> {
         if !allowed_path(root, list) || !list.symlink_metadata().ok()?.is_file() {
             return None;
         }
@@ -182,26 +188,45 @@ impl Project {
         // A copied project can still contain absolute paths from its original
         // checkout. Anchor them on the active file including the design folder.
         // Never follow the original paths outside this workspace.
-        let relocated = if entries
-            .iter()
-            .any(|p| resolve(root, dir, p).as_deref() == Some(file))
-        {
-            None
-        } else {
+        let relocated = (|| {
+            let Some(file) = file else {
+                // Generated layouts can repeat a name (core/rtl/core).
+                // Every source must agree on its nearest matching ancestor.
+                // The resolved list still needs a readable local member.
+                let name = dir.file_name()?;
+                let mut origin = None;
+                for path in &entries {
+                    if !path.is_absolute() || path.starts_with(root) {
+                        return None;
+                    }
+                    let candidate = path
+                        .ancestors()
+                        .skip(1)
+                        .find(|p| p.file_name() == Some(name))?;
+                    if origin.is_some_and(|p| p != candidate) {
+                        return None;
+                    }
+                    origin = Some(candidate);
+                }
+                return Some((origin?, dir));
+            };
+            if entries
+                .iter()
+                .any(|p| resolve(root, dir, p).as_deref() == Some(file))
+            {
+                return None;
+            }
             let parent = dir.parent()?;
             let suffix = file.strip_prefix(parent).ok()?;
             let mut candidates = entries
                 .iter()
-                .filter(|p| p.is_absolute() && p.ends_with(suffix));
+                .filter(|p| p.is_absolute() && !p.starts_with(root) && p.ends_with(suffix));
             let original = candidates
                 .next()?
                 .ancestors()
                 .nth(suffix.components().count())?;
-            if candidates.next().is_some() {
-                return None;
-            }
-            Some((original, parent))
-        };
+            candidates.next().is_none().then_some((original, parent))
+        })();
         let mut members = HashSet::new();
         let mut paths = Vec::new();
         let limited = entries.len() > MAX_FILES;
@@ -226,7 +251,12 @@ impl Project {
                 skipped += 1;
             }
         }
-        if !members.contains(Url::from_file_path(file).ok()?.as_str()) {
+        // Only a deliberate pick in the browser may exclude the active file.
+        // Never allow an empty list to fall through to a full workspace scan.
+        if !file
+            .is_some_and(|p| Url::from_file_path(p).is_ok_and(|uri| members.contains(uri.as_str())))
+            && (!independent || !paths.iter().any(|p| allowed_path(root, p) && p.is_file()))
+        {
             return None;
         }
         Some(Self {
@@ -248,9 +278,10 @@ mod tests {
     fn find(root: &Path, file: &Path) -> Option<Project> {
         Project::read(
             root,
-            file,
+            Some(file),
             &root.join("design/FILELIST.f"),
             &["*.sv".into(), "*.vhd".into()],
+            false,
         )
     }
 
@@ -301,13 +332,62 @@ mod tests {
         .unwrap();
         let project = Project::read(
             &root,
-            &dir.join("top.sv"),
+            Some(&dir.join("top.sv")),
             &dir.join("FILELIST.f"),
             &["*.sv".into()],
+            false,
         )
         .unwrap();
         assert!(project.relocated);
         assert_eq!(project.paths, [dir.join("top.sv"), dir.join("fu/add.sv")]);
+    }
+
+    #[test]
+    fn no_editor_rebases_copied_cps_lists_only_under_one_design() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("copy");
+        let dir = root.join("core");
+        let old = tmp.path().join("original/core/rtl/core");
+        let list = dir.join("FILELIST.f");
+        fs::create_dir_all(dir.join("units")).unwrap();
+        fs::write(dir.join("top.sv"), "module top; endmodule").unwrap();
+        fs::write(dir.join("units/alu.sv"), "module alu; endmodule").unwrap();
+        let paths = |other: &Path| {
+            format!(
+                "{}\n{}\n",
+                old.join("top.sv").display(),
+                other.join("units/alu.sv").display()
+            )
+        };
+        fs::write(&list, paths(&old)).unwrap();
+        let project = Project::read(&root, None, &list, &["*.sv".into()], true).unwrap();
+        assert!(project.relocated);
+        assert_eq!(
+            project.paths,
+            [dir.join("top.sv"), dir.join("units/alu.sv")]
+        );
+        fs::write(&list, paths(&tmp.path().join("other/core"))).unwrap();
+        assert!(Project::read(&root, None, &list, &["*.sv".into()], true).is_none());
+    }
+
+    #[test]
+    fn manual_lists_can_select_another_design_without_relocating_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let active = root.join("core/top.sv");
+        let other = root.join("copy/core/top.sv");
+        fs::create_dir_all(active.parent().unwrap()).unwrap();
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, "module other; endmodule").unwrap();
+        let list = root.join("core/other.f");
+        fs::write(&list, other.display().to_string()).unwrap();
+        let patterns = ["*.sv".into()];
+        assert!(Project::read(root, Some(&active), &list, &patterns, false).is_none());
+        let design = Project::read(root, Some(&active), &list, &patterns, true).unwrap();
+        assert_eq!(design.paths, [other]);
+        assert!(!design.relocated);
+        fs::write(&list, "missing.sv").unwrap();
+        assert!(Project::read(root, Some(&active), &list, &patterns, true).is_none());
     }
 
     #[test]
@@ -336,6 +416,15 @@ mod tests {
                     .as_str()
             )
         );
-        assert!(Project::read(root, &top, &dir.join("wrong.f"), &["*.sv".into()]).is_none());
+        assert!(
+            Project::read(
+                root,
+                Some(&top),
+                &dir.join("wrong.f"),
+                &["*.sv".into()],
+                false
+            )
+            .is_none()
+        );
     }
 }

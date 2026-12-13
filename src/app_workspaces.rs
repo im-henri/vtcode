@@ -194,6 +194,7 @@ pub(crate) struct Workspaces {
     /// Set by the UI, consumed between event-loop turns, never while draining
     /// a workbench's queue or rendering with its borrowed geometry.
     pub request: Option<Request>,
+    pub(crate) source_launch: Option<crate::extension_sidebar::menu::SourceLaunch>,
     pub(crate) exit: Option<Exit>,
     /// VTCode starts again after this exit instead of ending.
     pub(crate) restart: Option<crate::app_update::PendingRestart>,
@@ -207,8 +208,7 @@ pub(crate) struct Workspaces {
 
 pub(crate) enum Request {
     Switch(u64),
-    // Exercise the shared loader in the foreground in lifecycle tests.
-    #[cfg(test)]
+    // Open a workspace in the foreground without discarding other work.
     Open(PathBuf),
     Add(PathBuf),
     Replace(PathBuf),
@@ -512,7 +512,6 @@ impl App {
                     }
                     changed |= self.switch_workspace(id);
                 }
-                #[cfg(test)]
                 Request::Open(path) => {
                     for (_, foreground) in &mut self.workspaces.remote_ready {
                         *foreground = false;
@@ -590,6 +589,9 @@ impl App {
                 self.background.wake_handle().notify();
             }
         }
+        if self.workspaces.source_launch.is_some() {
+            changed |= crate::extension_sidebar::menu::resume_sources(self);
+        }
         changed
     }
 
@@ -659,7 +661,6 @@ impl App {
         self.workspaces.opening.is_some() || self.workspace_set_loading()
     }
 
-    #[cfg(test)]
     fn begin_open_workspace(&mut self, path: PathBuf) -> bool {
         self.begin_open_workspace_in(path, true)
     }

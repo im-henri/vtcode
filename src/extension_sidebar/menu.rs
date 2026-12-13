@@ -35,6 +35,8 @@ enum Action {
     Pin,
     #[serde(skip)]
     Sources(crate::lsp::wasm::Choice),
+    #[serde(skip)]
+    PickSources(bool),
 }
 
 impl RowAction {
@@ -180,10 +182,249 @@ pub(crate) fn editor(app: &mut App, position: (usize, usize)) {
     }
 }
 
+pub(crate) struct SourcePicker {
+    pub patterns: Vec<String>,
+    language: String,
+    file: Option<std::path::PathBuf>,
+}
+
+pub(crate) struct SourceLaunch {
+    root: std::path::PathBuf,
+    owner: String,
+    list: Option<std::ffi::OsString>,
+}
+
+// A choice made in an empty window opens its folder first. Wait for that
+// workspace's own extension discovery before applying the selection once.
+pub(crate) fn resume_sources(app: &mut App) -> bool {
+    if app.workspace_opening() || app.workspaces.request.is_some() || app.bg_extension_scan_running
+    {
+        return false;
+    }
+    let Some(launch) = app.workspaces.source_launch.take() else {
+        return false;
+    };
+    let root = &app.explorer.root;
+    if crate::portable::workspace_dir(root) != crate::portable::workspace_dir(&launch.root) {
+        return false;
+    }
+    let Some(index) = app
+        .custom_sidebar
+        .views
+        .iter()
+        .position(|v| v.source_browser && v.owner == launch.owner)
+    else {
+        app.notify("The source browser is unavailable in this workspace");
+        return true;
+    };
+    let view = &app.custom_sidebar.views[index];
+    let Some(language) = view.language.as_deref() else {
+        return false;
+    };
+    use crate::lsp::wasm::Choice;
+    let choice = match launch.list {
+        Some(name) => Choice::List(root.join(name)),
+        None => Choice::Folder(root.clone()),
+    };
+    if !app
+        .lsp_manager
+        .select_wasm_scope(language, None, choice, true)
+    {
+        app.notify("Could not start the source browser in this workspace");
+        return true;
+    }
+    app.custom_sidebar.select_view(index);
+    app.custom_sidebar.invalidate();
+    app.open_custom_views();
+    true
+}
+
+pub(super) fn pick_sources(app: &mut App, list: bool) {
+    use crate::{folder_browser::Mode, lsp::wasm::Choice, text_input::TextInputId};
+    let s = &app.custom_sidebar;
+    let Some(language) = s.views.get(s.current).and_then(|v| v.language.as_ref()) else {
+        return;
+    };
+    if s.pinned {
+        app.notify("Unpin the view to change sources");
+        return;
+    }
+    let Some(config) = app
+        .lsp_manager
+        .wasm_servers
+        .get(language)
+        .and_then(|p| p.source_scope.as_ref())
+    else {
+        return;
+    };
+    if list && config.file_list_patterns.is_empty() {
+        return;
+    }
+    let start = match s.scope.as_ref().map(|info| &info.active) {
+        Some(Choice::Folder(path)) => path.to_owned(),
+        Some(Choice::List(path)) => path
+            .parent()
+            .unwrap_or(&app.lsp_manager.workspace_root)
+            .to_owned(),
+        None if app.has_open_folder() => app.lsp_manager.workspace_root.clone(),
+        None => std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(Into::into)
+            .unwrap_or_default(),
+    };
+    let picker = SourcePicker {
+        patterns: config.file_list_patterns.clone(),
+        language: language.clone(),
+        file: s
+            .scope
+            .as_ref()
+            .and_then(|i| i.file.clone())
+            .filter(|_| app.active_source_matches(s.current)),
+    };
+    app.open_path_browser_at(
+        if list {
+            Mode::OpenFile
+        } else {
+            Mode::OpenFolder
+        },
+        start,
+        Some(picker),
+    );
+    app.focus_text_input(TextInputId::FolderName);
+    if !list {
+        app.folder_browser.folder_anchor = Some(0);
+    }
+}
+
+pub(crate) fn confirm_sources(app: &mut App, path: std::path::PathBuf) {
+    use crate::{
+        folder_browser::{Action as BrowserAction, Mode},
+        lsp::wasm::Choice,
+    };
+    let Some(picker) = &app.folder_browser.source else {
+        return;
+    };
+    let root = &app.lsp_manager.workspace_root;
+    let list = app.folder_browser.mode == Mode::OpenFile;
+    let empty = !app.has_open_folder();
+    let error = if !empty && !path.starts_with(root) {
+        Some("Choose a path inside the current workspace.".to_owned())
+    } else if !empty && !crate::lsp::wasm::allowed_path(root, &path) {
+        Some("Hidden, excluded and linked paths cannot be used as sources.".to_owned())
+    } else if list && !crate::lsp::matches_file_patterns(&picker.patterns, &path) {
+        Some(format!(
+            "Choose a file list matching {}",
+            picker.patterns.join(", ")
+        ))
+    } else if list && !path.is_file() {
+        Some("Choose an existing file list.".to_owned())
+    } else if !list && !path.is_dir() {
+        Some("Choose an existing source folder.".to_owned())
+    } else {
+        None
+    };
+    if let Some(error) = error {
+        app.folder_browser.error = Some(error);
+        return;
+    }
+    let s = &app.custom_sidebar;
+    let Some(view) = s
+        .views
+        .get(s.current)
+        .filter(|v| v.language.as_ref() == Some(&picker.language))
+    else {
+        return;
+    };
+    let target = s
+        .views
+        .iter()
+        .position(|v| v.owner == view.owner && v.source_browser);
+    if empty && target.is_some() {
+        let root = if list {
+            path.parent().unwrap().to_owned()
+        } else {
+            path.clone()
+        };
+        app.workspaces.source_launch = Some(SourceLaunch {
+            root: root.clone(),
+            owner: view.owner.clone(),
+            list: list.then(|| path.file_name().unwrap().to_owned()),
+        });
+        app.folder_browser_action(BrowserAction::Close);
+        app.workspaces.request = Some(crate::app_workspaces::Request::Open(root));
+        return;
+    }
+    let choice = if list {
+        Choice::List(path)
+    } else {
+        Choice::Folder(path)
+    };
+    if picker.file.is_some()
+        && s.scope.as_ref().and_then(|info| info.file.as_ref()) != picker.file.as_ref()
+        || !app.lsp_manager.select_wasm_scope(
+            &picker.language,
+            picker.file.as_deref(),
+            choice,
+            target.is_some(),
+        )
+    {
+        app.folder_browser.error =
+            Some("The active source changed. Cancel and reopen this picker.".into());
+        return;
+    }
+    app.folder_browser_action(BrowserAction::Close);
+    if let Some(index) = target {
+        app.custom_sidebar.select_view(index);
+    }
+    refresh_sources(app);
+}
+
+pub(super) fn refresh(app: &mut App) {
+    if let Some(info) = &app.custom_sidebar.scope {
+        apply_choice(app, info.active.clone());
+    }
+}
+
+fn apply_choice(app: &mut App, choice: crate::lsp::wasm::Choice) {
+    let s = &app.custom_sidebar;
+    if let Some(language) = s.views.get(s.current).and_then(|v| v.language.as_deref())
+        && let Some(info) = &s.scope
+        && (choice == info.active || info.options.contains(&choice))
+    {
+        let file = info
+            .file
+            .as_deref()
+            .filter(|_| app.active_source_matches(s.current));
+        let independent = file.is_none()
+            || (choice == info.active && file.is_some_and(|path| !info.contains(path)));
+        if app
+            .lsp_manager
+            .select_wasm_scope(language, file, choice, independent)
+        {
+            refresh_sources(app);
+            return;
+        }
+    }
+    app.notify("Source selection changed. Open the menu again.");
+}
+
+fn refresh_sources(app: &mut App) {
+    let state = &mut app.custom_sidebar;
+    state.invalidate();
+    if state.file_browser() {
+        state.filter.clear();
+        state.folded.clear();
+    }
+    app.lsp_inlay_hints.clear();
+    app.lsp_document_links.clear();
+    app.lsp_document_links_last_version = u64::MAX;
+    app.poll_custom_sidebar();
+}
+
 pub(super) fn sources(app: &mut App, x: u16, y: u16) {
     use crate::lsp::wasm::Choice;
     let s = &app.custom_sidebar;
-    let (Some(info), Some(view)) = (&s.scope, s.views.get(s.current)) else {
+    let Some(view) = s.views.get(s.current) else {
         return;
     };
     if s.pinned {
@@ -195,33 +436,77 @@ pub(super) fn sources(app: &mut App, x: u16, y: u16) {
         ..Default::default()
     };
     let mut items = Vec::new();
-    let root = &app.lsp_manager.workspace_root;
-    let mut options = info.options.clone();
-    if !options.contains(&info.active) {
-        options.insert(0, info.active.clone());
-    }
-    for choice in options {
-        let kind = match choice {
-            Choice::Folder(_) => "Folder",
-            Choice::List(_) => "List",
-        };
-        let path = choice.path();
-        let relative = path.strip_prefix(root).unwrap_or(path);
-        let label = if relative.as_os_str().is_empty() {
-            "Workspace".into()
-        } else {
-            relative.to_string_lossy().into_owned()
-        };
-        let selected = choice == info.active;
-        let mark = if selected { "✓" } else { " " };
-        let title = format!("{mark} {kind}  {}", symbol_label(&label, 56));
+    menu.push(
+        &mut items,
+        &view.owner,
+        "Choose folder…",
+        "",
+        Action::PickSources(false),
+    );
+    if view.file_lists {
         menu.push(
             &mut items,
             &view.owner,
-            &title,
-            if selected { "Refresh" } else { "" },
-            Action::Sources(choice),
+            "Choose file list…",
+            "",
+            Action::PickSources(true),
         );
+    }
+    if let Some(info) = &s.scope {
+        items.last_mut().unwrap().separator_after = true;
+        let name = info
+            .active
+            .path()
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        menu.push(
+            &mut items,
+            &view.owner,
+            "Refresh sources",
+            &symbol_label(&name, 24),
+            Action::Sources(info.active.clone()),
+        );
+        if app.active_source_matches(s.current)
+            && let Some(folder) = info.file.as_deref().and_then(|file| file.parent())
+        {
+            let title = if folder == app.lsp_manager.workspace_root {
+                "Use current folder (Workspace)"
+            } else {
+                "Use current file’s folder"
+            };
+            menu.push(
+                &mut items,
+                &view.owner,
+                title,
+                "",
+                Action::Sources(Choice::Folder(folder.to_owned())),
+            );
+        }
+        if app.active_source_matches(s.current) {
+            // A few nearby shortcuts are useful. Ancestors are available in the picker.
+            let mut names = std::collections::HashSet::new();
+            for choice in info
+                .options
+                .iter()
+                .filter(|c| matches!(c, Choice::List(_)) && **c != info.active)
+                .filter(|c| names.insert(c.path().file_name()))
+                .take(3)
+            {
+                let name = choice
+                    .path()
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                menu.push(
+                    &mut items,
+                    &view.owner,
+                    &format!("Use {}", symbol_label(&name, 34)),
+                    "",
+                    Action::Sources(choice.clone()),
+                );
+            }
+        }
     }
     app.custom_sidebar.menu = menu;
     app.active_pane = ActivePane::Explorer;
@@ -237,8 +522,7 @@ pub(crate) fn sidebar(app: &mut App, x: u16, y: u16) {
     let Some(area) = app.explorer_area else {
         return;
     };
-    if app.custom_sidebar.scope.is_some() && y == area.y + app.custom_sidebar.first_row() as u16 - 2
-    {
+    if app.custom_sidebar.has_sources() && y == area.y + app.custom_sidebar.scope_row() as u16 {
         sources(app, x, y);
         return;
     }
@@ -266,10 +550,11 @@ pub(crate) fn sidebar(app: &mut App, x: u16, y: u16) {
                 menu.push(
                     &mut items,
                     owner,
-                    if state.is_folded(row) {
-                        "Expand section"
-                    } else {
-                        "Collapse section"
+                    match (view.source_browser, state.is_folded(row)) {
+                        (true, true) => "Expand folder",
+                        (true, false) => "Collapse folder",
+                        (false, true) => "Expand section",
+                        (false, false) => "Collapse section",
                     },
                     "Enter",
                     Action::Toggle(row.label.clone()),
@@ -324,7 +609,11 @@ pub(crate) fn sidebar(app: &mut App, x: u16, y: u16) {
                 menu.push(
                     &mut items,
                     owner,
-                    "Go to source",
+                    if view.source_browser {
+                        "Open file"
+                    } else {
+                        "Go to source"
+                    },
                     if primary == RowTarget::Source {
                         "Enter"
                     } else {
@@ -354,15 +643,24 @@ pub(crate) fn sidebar(app: &mut App, x: u16, y: u16) {
                     .views
                     .iter()
                     .filter(|v| {
-                        v.owner == *owner && v.id != view.id && v.inspect && v.language.is_some()
+                        v.owner == *owner
+                            && v.id != view.id
+                            && !v.source_browser
+                            && v.inspect
+                            && v.language.is_some()
                     })
-                    .take(5)
+                    .take(if view.source_browser { 1 } else { 5 })
                 {
                     let tab = other.title.rsplit(" · ").next().unwrap_or(&other.title);
+                    let label = if view.source_browser {
+                        format!("Open file and show {tab}")
+                    } else {
+                        format!("Go to source and show {tab}")
+                    };
                     menu.push(
                         &mut items,
                         owner,
-                        &format!("Go to source and show {tab}"),
+                        &label,
                         "",
                         Action::View(other.id.clone(), Some(loc.clone())),
                     );
@@ -371,11 +669,16 @@ pub(crate) fn sidebar(app: &mut App, x: u16, y: u16) {
             menu.push(
                 &mut items,
                 owner,
-                "Copy label",
+                if view.source_browser && row.location.is_some() {
+                    "Copy file name"
+                } else {
+                    "Copy label"
+                },
                 "Ctrl+C",
                 Action::Copy(row.label.clone()),
             );
-            if let Some(loc) = &row.location
+            if !view.source_browser
+                && let Some(loc) = &row.location
                 && let Ok(path) = loc.uri.to_file_path()
             {
                 menu.push(
@@ -396,7 +699,7 @@ pub(crate) fn sidebar(app: &mut App, x: u16, y: u16) {
         }
     }
     let split = items.len();
-    if state.document.is_some() && state.requests == [None; 2] {
+    if !view.source_browser && state.document.is_some() && state.requests == [None; 2] {
         menu.push(
             &mut items,
             owner,
@@ -543,23 +846,15 @@ pub(crate) fn execute(app: &mut App) {
             }
         }
         Action::Pin => app.custom_sidebar.toggle_pin(),
+        Action::PickSources(list) => pick_sources(app, list),
         Action::Sources(choice) => {
             let state = &app.custom_sidebar;
-            if let Some(view) = state.views.get(state.current).filter(|v| v.owner == owner)
-                && let Some(language) = &view.language
-                && let Some(info) = &state.scope
-                && (choice == info.active || info.options.contains(&choice))
-                && app
-                    .lsp_manager
-                    .select_wasm_scope(language, &info.file, choice)
+            if state
+                .views
+                .get(state.current)
+                .is_some_and(|v| v.owner == owner)
             {
-                app.custom_sidebar.invalidate();
-                app.lsp_inlay_hints.clear();
-                app.lsp_document_links.clear();
-                app.lsp_document_links_last_version = u64::MAX;
-                app.poll_custom_sidebar();
-            } else {
-                app.notify("Source selection changed. Open the menu again.");
+                apply_choice(app, choice);
             }
         }
         Action::Toggle(name) => app.custom_sidebar.toggle_section(name),

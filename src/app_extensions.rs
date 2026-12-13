@@ -228,7 +228,8 @@ impl App {
             self.resume_pending_extension_scan();
             return false;
         }
-        let changed = !manager.records.is_empty() || !notices.is_empty();
+        let changed =
+            self.custom_sidebar.requested || !manager.records.is_empty() || !notices.is_empty();
         self.extension_manager = *manager;
         let install_changed = self.finish_extension_install_scan(generation);
         if changed {
@@ -246,6 +247,13 @@ impl App {
         self.rebuild_keybinding_settings_cache();
         self.refresh_open_extension_view_tabs();
         self.refresh_language_servers(false);
+        if std::mem::take(&mut self.custom_sidebar.requested) {
+            if self.has_custom_views() {
+                self.open_custom_views();
+            } else {
+                self.notify("No extension views are installed");
+            }
+        }
         self.start_extension_catalog();
         if let Some(first) = notices
             .iter()
@@ -310,7 +318,7 @@ impl App {
             }
         }
         self.refresh_custom_views();
-        if self.has_custom_views() {
+        if self.offer_custom_views() {
             commands.push(PaletteCommand {
                 name: "View: Show Extension Views".into(),
                 shortcut: String::new(),

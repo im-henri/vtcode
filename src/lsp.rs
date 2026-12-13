@@ -180,7 +180,7 @@ struct JsonRpcNotification {
 enum LspOutbound {
     /// Local extension worker only. None requests a bounded rescan after overflow.
     WorkspaceFiles(Option<Vec<PathBuf>>),
-    WorkspaceScope(PathBuf, wasm::Choice),
+    WorkspaceScope(Option<PathBuf>, wasm::Selection),
     Json(String),
     SyncKind(TextDocumentSyncKind),
     DidOpen {
@@ -1517,41 +1517,41 @@ impl LspManager {
             .iter()
             .position(|config| self.config_handles_file(config, path));
 
-        if let Some(ci) = config_idx {
-            let config = self.configs[ci].clone();
-            if self.startup_errors.contains_key(&config.language) {
-                return None;
+        self.start_client(config_idx?, Some(path))
+    }
+
+    fn start_client(&mut self, ci: usize, file: Option<&Path>) -> Option<usize> {
+        let config = self.configs[ci].clone();
+        if self.startup_errors.contains_key(&config.language) {
+            return None;
+        }
+        let started = match (
+            &self.remote_workspace,
+            self.wasm_servers.get(&config.language),
+        ) {
+            (None, Some(provider)) => LspClient::start_wasm(
+                &config,
+                provider,
+                &self.workspace_root,
+                file,
+                self.wake.clone(),
+            ),
+            (Some(_), Some(_)) => return None,
+            (Some(remote), None) => LspClient::start_remote(&config, remote, self.wake.clone()),
+            (None, None) => {
+                LspClient::start_with_wake(&config, &self.workspace_root, self.wake.clone())
             }
-            let started = match (
-                &self.remote_workspace,
-                self.wasm_servers.get(&config.language),
-            ) {
-                (None, Some(provider)) => LspClient::start_wasm(
-                    &config,
-                    provider,
-                    &self.workspace_root,
-                    path,
-                    self.wake.clone(),
-                ),
-                (Some(_), Some(_)) => return None,
-                (Some(remote), None) => LspClient::start_remote(&config, remote, self.wake.clone()),
-                (None, None) => {
-                    LspClient::start_with_wake(&config, &self.workspace_root, self.wake.clone())
-                }
-            };
-            match started {
-                Ok(mut client) => {
-                    client.file_associations = Arc::clone(&self.file_associations);
-                    self.clients.push(client);
-                    Some(self.clients.len() - 1)
-                }
-                Err(error) => {
-                    self.startup_errors.insert(config.language, error);
-                    None
-                }
+        };
+        match started {
+            Ok(mut client) => {
+                client.file_associations = Arc::clone(&self.file_associations);
+                self.clients.push(client);
+                Some(self.clients.len() - 1)
             }
-        } else {
-            None
+            Err(error) => {
+                self.startup_errors.insert(config.language, error);
+                None
+            }
         }
     }
 

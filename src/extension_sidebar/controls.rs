@@ -46,6 +46,10 @@ pub(super) enum Control {
     Back,
     Pin,
     Sources,
+    Files(usize),
+    Refresh,
+    PickFolder,
+    PickList,
     Group(usize),
     View(usize),
     Filter,
@@ -68,10 +72,26 @@ pub(super) struct Header {
 }
 
 impl State {
+    pub(super) fn files_index(&self) -> Option<usize> {
+        let current = self.views.get(self.current)?;
+        self.views
+            .iter()
+            .position(|v| v.source_browser && v.owner == current.owner)
+    }
+
+    pub(super) fn has_sources(&self) -> bool {
+        self.scope.is_some() || self.files_index().is_some()
+    }
+    pub(super) fn file_browser(&self) -> bool {
+        self.views
+            .get(self.current)
+            .is_some_and(|view| view.source_browser)
+    }
+    pub(super) fn scope_row(&self) -> usize {
+        1 + usize::from(self.views.len() > 1) + usize::from(self.groups.len() > 1)
+    }
     pub(super) fn first_row(&self) -> usize {
-        2 + usize::from(self.views.len() > 1)
-            + usize::from(self.groups.len() > 1)
-            + usize::from(self.scope.is_some())
+        self.scope_row() + 1 + usize::from(self.has_sources()) + usize::from(self.file_browser())
     }
     pub(super) fn source_first(&self) -> bool {
         self.views.get(self.current).is_some_and(|v| v.source_first)
@@ -94,7 +114,17 @@ impl Header {
             h.push(Control::Back, 0..7, 0, "‹ Back", false);
             h.title.start = 7;
         }
-        if s.document.is_some() && width >= 18 {
+        if s.file_browser() && s.scope.is_some() && width >= 22 {
+            let size = if width >= 31 { 11 } else { 4 };
+            h.push(
+                Control::Refresh,
+                width - size..width,
+                0,
+                if size == 11 { "↻ Refresh" } else { "↻" },
+                false,
+            );
+            h.title.end = width - size;
+        } else if !s.file_browser() && s.document.is_some() && width >= 18 {
             h.push(
                 Control::Pin,
                 width - 8..width,
@@ -104,25 +134,38 @@ impl Header {
             );
             h.title.end = width - 8;
         }
+        let tool = if s.file_browser() {
+            s.previous_view
+                .filter(|&i| i < s.views.len())
+                .unwrap_or_else(|| {
+                    s.groups
+                        .iter()
+                        .find(|g| g.views.contains(&s.current))
+                        .map_or(s.current, |g| g.last)
+                })
+        } else {
+            s.current
+        };
         if s.groups.len() > 1 {
             h.band(
                 s.groups.iter().map(|g| {
                     (
                         Control::Group(g.last),
                         s.views[g.last].group_caption(),
-                        g.views.contains(&s.current),
+                        !s.file_browser() && g.views.contains(&s.current),
                     )
                 }),
                 1,
             );
         }
         if s.views.len() > 1 {
-            if let Some(g) = s.groups.iter().find(|g| g.views.contains(&s.current)) {
+            if let Some(g) = s.groups.iter().find(|g| g.views.contains(&tool)) {
                 h.band(
                     g.views
                         .iter()
+                        .filter(|&&i| !s.views[i].source_browser)
                         .map(|&i| (Control::View(i), s.views[i].caption(), i == s.current)),
-                    filter_y - 1 - usize::from(s.scope.is_some()),
+                    s.scope_row() - 1,
                 );
             } else {
                 for (i, l, r) in tabs(s, width) {
@@ -136,14 +179,57 @@ impl Header {
                 }
             }
         }
-        if s.scope.is_some() {
-            h.push(Control::Sources, 0..width, filter_y - 1, "", false);
+        if s.has_sources() {
+            if let Some(files) = s.files_index() {
+                let end = width.saturating_sub(if width < 30 { 2 } else { 3 });
+                h.push(
+                    Control::Files(if s.file_browser() { tool } else { files }),
+                    0..end,
+                    s.scope_row(),
+                    "",
+                    s.file_browser(),
+                );
+                h.push(Control::Sources, end..width, s.scope_row(), "⋯", false);
+            } else {
+                h.push(Control::Sources, 0..width, s.scope_row(), "", false);
+            }
+            if s.file_browser() {
+                let (folder, list) = if width >= 35 {
+                    ("Choose folder…", "Choose file list…")
+                } else if width >= 28 {
+                    ("Set folder…", "Set file list…")
+                } else {
+                    ("Folder…", "File list…")
+                };
+                if s.views[s.current].file_lists {
+                    let mid = width.saturating_sub(4) / 2;
+                    h.push(Control::PickFolder, 0..mid, filter_y - 1, folder, false);
+                    h.push(
+                        Control::PickList,
+                        (mid + 1).min(width)..width,
+                        filter_y - 1,
+                        list,
+                        false,
+                    );
+                } else {
+                    h.push(
+                        Control::PickFolder,
+                        0..width,
+                        filter_y - 1,
+                        "Choose folder…",
+                        false,
+                    );
+                }
+            }
         }
         let clear = if !s.filter.is_empty() || s.filtering {
             width.min(4)
         } else {
             0
         };
+        if s.file_browser() && s.scope.is_none() {
+            return h;
+        }
         h.push(Control::Filter, 0..width - clear, filter_y, "", false);
         if clear > 0 {
             h.push(Control::Clear, width - clear..width, filter_y, "×", false);
@@ -165,6 +251,9 @@ impl Header {
 
     fn band<'a>(&mut self, items: impl Iterator<Item = (Control, &'a str, bool)>, y: usize) {
         let items: Vec<_> = items.collect();
+        if items.is_empty() {
+            return;
+        }
         let count = items.len().min((self.width / 6).max(1));
         let current = items.iter().position(|i| i.2).unwrap_or_default();
         let first = current.saturating_sub(count / 2).min(items.len() - count);
@@ -243,9 +332,43 @@ impl Header {
             let over = target.contains(mouse);
             let mut style = ui.list_row_style(ui.sidebar_foreground, bg, b.active, true, over);
             match b.control {
-                Control::Sources => {
-                    let Some(info) = &s.scope else { continue };
+                Control::Sources if !b.text.is_empty() => {
+                    style = style.fg(accent(1)).add_modifier(bold);
+                }
+                Control::Files(_) | Control::Sources => {
                     source_hover = over;
+                    let prefix = if matches!(b.control, Control::Files(_)) {
+                        if b.x.len() < 28 {
+                            if s.file_browser() {
+                                "▾ Files"
+                            } else {
+                                "▸ Files"
+                            }
+                        } else if s.file_browser() {
+                            " ▾ Files "
+                        } else {
+                            " ▸ Files "
+                        }
+                    } else {
+                        ""
+                    };
+                    let w = b.x.len().saturating_sub(prefix.width());
+                    let Some(info) = &s.scope else {
+                        let label = if w >= 18 && !s.file_browser() {
+                            "Choose sources…"
+                        } else {
+                            ""
+                        };
+                        f.render_widget(
+                            Paragraph::new(Line::from(vec![
+                                Span::styled(prefix, style.add_modifier(bold)),
+                                Span::styled(label, style),
+                            ]))
+                            .style(style),
+                            target,
+                        );
+                        continue;
+                    };
                     let list = matches!(info.active, crate::lsp::wasm::Choice::List(_));
                     let kind = if list { "List" } else { "Folder" };
                     let name = info
@@ -266,23 +389,35 @@ impl Header {
                     } else {
                         String::new()
                     };
+                    let more = if prefix.is_empty() { " ▾ " } else { "" };
                     let suffix = if status.is_empty() {
-                        let unit = if info.count == 1 { "file" } else { "files" };
-                        format!("  {} {unit} ▾ ", info.count)
+                        let unit = if !prefix.is_empty() {
+                            ""
+                        } else if info.count == 1 {
+                            " file"
+                        } else {
+                            " files"
+                        };
+                        format!("  {}{unit}{more}", info.count)
                     } else {
-                        format!("  {} · {status} ▾ ", info.count)
+                        format!("  {} · {status}{more}", info.count)
                     };
-                    let suffix = if w >= kind.len() + suffix.width() + 2 + name.width().min(12) {
+                    let suffix = if w >= kind.len() + suffix.width() + 2 + name.width().min(20) {
                         suffix
                     } else if alert {
-                        " ! ▾ ".into()
-                    } else if w >= kind.len() + 14 {
-                        format!(" {} ▾ ", info.count)
+                        format!(" {} !{more}", info.count)
                     } else {
-                        " ▾ ".into()
+                        format!(" {}{more}", info.count)
                     };
-                    let room = w.saturating_sub(kind.len() + 2 + suffix.width());
-                    let label = clip(&name, room);
+                    let kind = if w >= kind.len() + suffix.width() + 5 {
+                        format!(" {kind} ")
+                    } else if list {
+                        "≡ ".into()
+                    } else {
+                        "▰ ".into()
+                    };
+                    let room = w.saturating_sub(kind.width() + suffix.width());
+                    let label = symbol_label(&name, room);
                     let gap = room.saturating_sub(label.width());
                     let surface = style.bg.unwrap_or(bg);
                     let tone = if alert {
@@ -299,7 +434,8 @@ impl Header {
                     ));
                     f.render_widget(
                         Paragraph::new(Line::from(vec![
-                            Span::styled(format!(" {kind} "), mark.add_modifier(bold)),
+                            Span::styled(prefix, style.add_modifier(bold)),
+                            Span::styled(kind, mark),
                             Span::styled(format!("{label}{}", " ".repeat(gap)), style),
                             Span::styled(suffix, mark),
                         ]))
@@ -307,6 +443,18 @@ impl Header {
                         target,
                     );
                     continue;
+                }
+                Control::PickFolder | Control::PickList => {
+                    let fill =
+                        crate::app_theme::lerp_color(bg, accent(1), if over { 0.24 } else { 0.09 });
+                    style = base.bg(fill).fg(ui.readable_foreground(
+                        ui.chart_color(1, fill),
+                        fill,
+                        4.5,
+                    ));
+                    if over {
+                        style = style.add_modifier(Modifier::UNDERLINED | bold);
+                    }
                 }
                 Control::Filter | Control::Clear => {
                     search_hover |= over;
@@ -346,9 +494,16 @@ impl Header {
         if self.filter_y >= area.height as usize {
             return;
         }
+        if s.file_browser() && s.scope.is_none() {
+            return;
+        }
         let field = rect(0..w, self.filter_y);
         let desc = &s.views[preview].description;
-        if s.filter.is_empty() && !s.filtering && !desc.is_empty() {
+        if s.filter.is_empty()
+            && !s.filtering
+            && !desc.is_empty()
+            && (!s.file_browser() || source_hover || preview != s.current)
+        {
             let style = ui.list_row_style(ui.sidebar_foreground, bg, false, true, search_hover);
             let muted = style.fg(ui.description_color(style.bg.unwrap_or(bg)));
             let button = if w >= desc.width() + 12 {
@@ -356,11 +511,21 @@ impl Header {
             } else {
                 " ⌕ "
             };
-            let message = if source_hover {
-                s.scope
-                    .as_ref()
-                    .and_then(|i| i.warning)
-                    .unwrap_or("Choose sources · Alt+S")
+            let path;
+            let message = if source_hover && let Some(info) = &s.scope {
+                let location = info.active.path();
+                let relative = location
+                    .strip_prefix(&app.lsp_manager.workspace_root)
+                    .unwrap_or(location);
+                path = if relative.as_os_str().is_empty() {
+                    "Workspace folder".to_string()
+                } else {
+                    symbol_label(
+                        &relative.to_string_lossy(),
+                        w.saturating_sub(1 + button.width()),
+                    )
+                };
+                info.warning.unwrap_or(&path)
             } else if search_hover && s.grouped() {
                 "Filter by name, group or detail"
             } else if search_hover {
@@ -386,7 +551,11 @@ impl Header {
         let mut spans = vec![Span::styled(" ⌕ ", hint)];
         if s.filter.is_empty() && !s.filtering {
             spans.push(Span::styled(
-                "Type to filter",
+                if s.file_browser() {
+                    "Filter files and folders"
+                } else {
+                    "Type to filter"
+                },
                 input.fg(ui.input_placeholder_color(bg)),
             ));
         } else {
@@ -518,7 +687,9 @@ pub(super) fn footer(f: &mut Frame, app: &App, area: Rect, over: Option<(usize, 
         });
     let peek_rows = preview::height(s, area);
     let mut desc = String::new();
-    let mut help = if s.pinned {
+    let mut help = if s.file_browser() {
+        "Alt+S  Sources    F5  Refresh"
+    } else if s.pinned {
         "Space  Resume following"
     } else {
         "↗ Open source   ▸ Expand"
@@ -543,7 +714,15 @@ pub(super) fn footer(f: &mut Frame, app: &App, area: Rect, over: Option<(usize, 
                     let path = loc.uri.to_file_path().ok();
                     let file = path
                         .as_deref()
-                        .and_then(|p| p.file_name())
+                        .and_then(|p| {
+                            if s.file_browser() {
+                                p.strip_prefix(&app.lsp_manager.workspace_root)
+                                    .ok()
+                                    .map(|p| p.as_os_str())
+                            } else {
+                                p.file_name()
+                            }
+                        })
                         .and_then(|n| n.to_str())
                         .unwrap_or_else(|| loc.uri.path().rsplit('/').next().unwrap_or_default());
                     let line = format!(" · L{}", u64::from(loc.range.start.line) + 1);
@@ -624,7 +803,10 @@ pub(super) fn footer(f: &mut Frame, app: &App, area: Rect, over: Option<(usize, 
             RowTarget::Info => {}
         }
     }
-    if !s.status.is_empty() {
+    if s.file_browser() && s.scope.is_none() {
+        desc.clear();
+        help = "Alt+S  Choose sources";
+    } else if !s.status.is_empty() {
         desc.clone_from(&s.status);
     } else if s.filtering || !s.filter.is_empty() {
         if desc.is_empty() {
@@ -640,15 +822,21 @@ pub(super) fn footer(f: &mut Frame, app: &App, area: Rect, over: Option<(usize, 
         && app.mouse_row == area.y
         && w >= 18
         && app.mouse_col >= area.right() - 8
-        && s.document.is_some()
+        && (s.document.is_some() || s.file_browser())
     {
-        desc = if s.pinned {
+        desc = if s.file_browser() {
+            "Rescan the selected sources"
+        } else if s.pinned {
             "Resume following the editor"
         } else {
             "Keep results while browsing"
         }
         .into();
-        help = "Space  Toggle pin";
+        help = if s.file_browser() {
+            "F5  Refresh"
+        } else {
+            "Space  Toggle pin"
+        };
     } else if over.is_none() && app.active_pane != ActivePane::Explorer && selected.is_some() {
         help = if s.pinned {
             "Unpin to follow the editor"

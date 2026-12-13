@@ -229,7 +229,7 @@ impl App {
             1 => SidebarView::Search,
             3 => SidebarView::Remote,
             4 => SidebarView::Extensions,
-            crate::ui_chrome::CUSTOM_ACTIVITY_INDEX if self.has_custom_views() => {
+            crate::ui_chrome::CUSTOM_ACTIVITY_INDEX if self.offer_custom_views() => {
                 SidebarView::Custom
             }
             _ => return,
@@ -272,7 +272,7 @@ impl App {
         };
         self.context_menu_items = ACTIVITY_MENU_ITEMS
             .iter()
-            .take(TOP_ACTIVITY_ICONS.len() + usize::from(self.has_custom_views()))
+            .take(TOP_ACTIVITY_ICONS.len() + usize::from(self.offer_custom_views()))
             .enumerate()
             .skip(visible)
             .map(|(index, &(label, id))| ContextMenuItem {

@@ -86,6 +86,8 @@ struct View {
     group: String,
     description: String,
     source_first: bool,
+    source_browser: bool,
+    file_lists: bool,
     share_trail: bool,
     language: Option<String>,
     inspect: bool,
@@ -93,6 +95,10 @@ struct View {
 
 #[derive(Default)]
 pub(crate) struct State {
+    pub(crate) requested: bool,
+    previous_view: Option<usize>,
+    workspace_files: bool,
+    reveal_current: bool,
     menu: menu::Menu,
     scope: Option<std::sync::Arc<crate::lsp::wasm::ScopeInfo>>,
     trail: Trail,
@@ -123,6 +129,8 @@ pub(crate) struct State {
 
 impl State {
     pub(crate) fn invalidate(&mut self) {
+        self.workspace_files = false;
+        self.reveal_current = false;
         self.scope = None;
         self.pinned = false;
         self.filtering = false;
@@ -153,6 +161,9 @@ impl State {
     }
 
     fn toggle_pin(&mut self) {
+        if self.file_browser() {
+            return;
+        }
         if self.document.is_some() && self.requests == [None; 2] && !self.trail.pending {
             self.pinned = !self.pinned;
             if !self.pinned && self.trail.depth() > 0 {
@@ -297,6 +308,9 @@ impl State {
         let previous = self.current;
         let old = &self.views[previous];
         let next = &self.views[current];
+        if next.source_browser && !old.source_browser && old.owner == next.owner {
+            self.previous_view = Some(previous);
+        }
         let linked = (shortcut
             || (old.share_trail
                 && next.share_trail
@@ -315,7 +329,9 @@ impl State {
                 std::mem::take(&mut self.folded),
             ),
         );
-        if let Some(group) = self.groups.iter_mut().find(|g| g.views.contains(&current)) {
+        if !next.source_browser
+            && let Some(group) = self.groups.iter_mut().find(|g| g.views.contains(&current))
+        {
             group.last = current;
         }
         self.current = current;
@@ -362,8 +378,37 @@ impl State {
 }
 
 impl App {
+    // A window with no folder discovers extensions lazily. Let the activity
+    // button initiate discovery without eagerly starting any providers.
+    pub(crate) fn offer_custom_views(&self) -> bool {
+        self.has_custom_views()
+            || (!self.has_open_folder()
+                && (self.extension_scan_generation == 0 || self.bg_extension_scan_running))
+    }
+
     pub(crate) fn has_custom_views(&self) -> bool {
         !self.custom_sidebar.views.is_empty()
+    }
+
+    fn active_source_matches(&self, index: usize) -> bool {
+        let Some(language) = self
+            .custom_sidebar
+            .views
+            .get(index)
+            .and_then(|v| v.language.as_deref())
+        else {
+            return false;
+        };
+        self.tabs
+            .get(self.active_tab)
+            .filter(|tab| tab.kind == TabKind::File)
+            .and_then(|tab| tab.editor.file_path.as_deref())
+            .is_some_and(|path| {
+                self.lsp_manager
+                    .configs
+                    .iter()
+                    .any(|c| c.language == language && c.handles_file(path))
+            })
     }
 
     pub(crate) fn custom_view_title(&self) -> String {
@@ -391,6 +436,18 @@ impl App {
                     group: view.group.trim().to_owned(),
                     description: view.description.trim().to_owned(),
                     source_first: view.source_first,
+                    source_browser: view.source_browser
+                        && record
+                            .manifest
+                            .language_server
+                            .as_ref()
+                            .is_some_and(|ls| ls.source_scope.is_some()),
+                    file_lists: record
+                        .manifest
+                        .language_server
+                        .as_ref()
+                        .and_then(|ls| ls.source_scope.as_ref())
+                        .is_some_and(|scope| !scope.file_list_patterns.is_empty()),
                     share_trail: view.share_trail,
                     inspect: view.inspect,
                     language: record
@@ -403,6 +460,7 @@ impl App {
         }
         if self.custom_sidebar.views != views {
             self.custom_sidebar = State {
+                requested: self.custom_sidebar.requested,
                 groups: controls::groups(&views),
                 views,
                 ..Default::default()
@@ -416,7 +474,17 @@ impl App {
 
     pub(crate) fn open_custom_views(&mut self) {
         if !self.has_custom_views() {
+            if self.offer_custom_views() {
+                self.custom_sidebar.requested = true;
+                self.start_empty_window_extension_services();
+            }
             return;
+        }
+        if !self.custom_sidebar.pinned
+            && let Some(index) = self.custom_sidebar.files_index()
+            && !self.active_source_matches(index)
+        {
+            self.custom_sidebar.select_view(index);
         }
         self.sidebar_view = SidebarView::Custom;
         self.global_search_active = false;
@@ -430,6 +498,7 @@ impl App {
         if self.sidebar_view != SidebarView::Custom || !self.sidebar_is_visible() || self.zen_mode {
             return false;
         }
+        let matches = self.active_source_matches(self.custom_sidebar.current);
         let state = &mut self.custom_sidebar;
         let Some(view) = state.views.get(state.current) else {
             return false;
@@ -492,6 +561,63 @@ impl App {
         if state.pinned {
             return navigating | state.receive(&mut manager.sidebar_replies, false);
         }
+        if !matches && state.file_browser() {
+            // Listing a design does not require opening a buffer. An absent
+            // textDocument tells the provider there is no editor to highlight.
+            let Some(idx) = manager
+                .clients
+                .iter()
+                .position(|c| c.language == *language && !c.server_dead)
+            else {
+                return state.message(if manager.workspace_root.is_absolute() {
+                    "Choose a folder for all its sources, or a file list for a specific design."
+                } else {
+                    "Choose a folder to open it as a workspace. A file list opens its containing folder."
+                });
+            };
+            let Some(scope) = manager
+                .wasm_scopes
+                .get(language)
+                .filter(|_| manager.clients[idx].initialized)
+            else {
+                return state.message("Indexing sources…");
+            };
+            let changed = !state.workspace_files;
+            state.scope = Some(scope.clone());
+            if changed {
+                state.document = None;
+                state.cursor = None;
+                state.workspace_files = true;
+                state.requests = [None; 2];
+                state.outline.clear();
+                state.inspect.clear();
+                state.visible.clear();
+                state.scroll = 0;
+                state.selected = 0;
+                state.folded.clear();
+                state.status = "Loading files…".into();
+                let params = json!({"view":view.id,"sourceBrowser":true});
+                let client = &mut manager.clients[idx];
+                state.requests[0] = client
+                    .send_request("vtcode/sidebar", Some(params.clone()))
+                    .ok();
+                if view.inspect {
+                    state.trail = Trail::anchor(idx, &params);
+                    state.requests[1] = client.send_request("vtcode/inspect", Some(params)).ok();
+                }
+            }
+            return changed | state.receive(&mut manager.sidebar_replies, false);
+        }
+        if state.workspace_files {
+            state.workspace_files = false;
+            state.trail = Trail::default();
+        }
+        if !matches && state.files_index().is_some() {
+            let scope = manager.wasm_scopes.get(language).cloned();
+            let changed = state.message("Open a source from Files to use this view.");
+            state.scope = scope;
+            return changed;
+        }
         let Some(editor) = self
             .tabs
             .get(self.active_tab)
@@ -520,7 +646,7 @@ impl App {
         let scope = manager
             .wasm_scopes
             .get(language)
-            .filter(|info| info.file == path);
+            .filter(|info| info.file.as_deref() == Some(path));
         let scope_changed = match (&state.scope, scope) {
             (Some(old), Some(new)) => !std::sync::Arc::ptr_eq(old, new),
             (None, None) => false,
@@ -536,11 +662,20 @@ impl App {
             let Ok(uri) = lsp_types::Url::from_file_path(path) else {
                 return false;
             };
-            let params = json!({"view":view.id, "textDocument":{"uri":uri},
+            let mut params = json!({"view":view.id, "textDocument":{"uri":uri},
                 "position":{"line": cursor.0,"character":crate::lsp_positions::to_utf16(&editor.rope,cursor.0,cursor.1)}});
+            if view.source_browser {
+                params["sourceBrowser"] = json!(true);
+            }
             let client = &mut manager.clients[idx];
             if changed {
                 if state.document.is_none_or(|(id, _)| id != doc.0) {
+                    if view.source_browser {
+                        // File groups can default to open for the current file.
+                        // Do not carry fold inversions across document changes.
+                        state.folded.clear();
+                        state.reveal_current = true;
+                    }
                     state.scroll = 0;
                     state.selected = 0;
                     state.outline.clear();
@@ -551,13 +686,21 @@ impl App {
                     .send_request("vtcode/sidebar", Some(params.clone()))
                     .ok();
                 state.document = state.requests[0].map(|_| doc);
-                state.status = "Loading outline…".into();
+                state.status = if view.source_browser {
+                    "Loading files…"
+                } else {
+                    "Loading outline…"
+                }
+                .into();
                 redraw = true;
             }
-            if view.inspect {
+            if view.inspect && (!view.source_browser || changed) {
                 state.trail = Trail::anchor(idx, &params);
                 state.requests[1] = client.send_request("vtcode/inspect", Some(params)).ok();
                 state.cursor = state.requests[1].map(|_| cursor);
+            }
+            if view.source_browser {
+                state.cursor = Some(cursor);
             }
         }
         redraw |= state.receive(
@@ -635,12 +778,13 @@ pub(crate) fn key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
     // A stationary pointer must not override arrow-key or filter previews.
     s.keyboard_at = Some((app.mouse_col, app.mouse_row));
     match code {
-        KeyCode::Char('s' | 'S') if modifiers.contains(KeyModifiers::ALT) && s.scope.is_some() => {
+        KeyCode::Char('s' | 'S') if modifiers.contains(KeyModifiers::ALT) && s.has_sources() => {
             if let Some(area) = app.explorer_area {
-                let y = area.y + s.first_row() as u16 - 2;
+                let y = area.y + s.scope_row() as u16;
                 menu::sources(app, area.x + 1, y);
             }
         }
+        KeyCode::F(5) if s.file_browser() && s.scope.is_some() => menu::refresh(app),
         KeyCode::Tab | KeyCode::BackTab => {
             s.next_view(code == KeyCode::BackTab || modifiers.contains(KeyModifiers::SHIFT))
         }
@@ -949,6 +1093,10 @@ pub(crate) fn click(app: &mut App, col: u16, row: u16) {
             Some(Control::Back) => s.navigate(Navigation::Back(1)),
             Some(Control::Pin) => s.toggle_pin(),
             Some(Control::Sources) => menu::sources(app, col, row),
+            Some(Control::Files(index)) => s.select_view(index),
+            Some(Control::Refresh) => menu::refresh(app),
+            Some(Control::PickFolder) => menu::pick_sources(app, false),
+            Some(Control::PickList) => menu::pick_sources(app, true),
             Some(Control::View(i) | Control::Group(i)) => s.select_view(i),
             Some(Control::Filter) => s.filtering = true,
             Some(Control::Clear) => s.clear_filter(),
@@ -1051,9 +1199,23 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
     if state.height == 0 {
         return;
     }
+    if state.reveal_current && state.requests == [None; 2] {
+        state.reveal_current = false;
+        if state.filter.is_empty()
+            && let Some(i) = state
+                .visible
+                .iter()
+                .position(|&i| state.row(i).kind == "focus")
+        {
+            state.selected = i;
+            state.reveal();
+        }
+    }
     if state.visible.is_empty() {
         let message = if !state.status.is_empty() {
             state.status.as_str()
+        } else if state.filter.is_empty() && state.file_browser() {
+            "No matching source files in this selection"
         } else if state.filter.is_empty() {
             "No symbols"
         } else {
@@ -1115,7 +1277,11 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
         let section = row.kind == "section";
         let context = row.kind == "context";
         let main = row.kind == "focus";
-        let base = if main || section || context {
+        let files = state.file_browser();
+        let base = if files && section {
+            ui.list_row_style(ui.sidebar_foreground, bg, selected, focused, hovered)
+                .add_modifier(bold)
+        } else if main || section || context {
             ui.list_row_style(
                 ui.section_foreground,
                 ui.bg_section,
@@ -1141,6 +1307,8 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
                 },
                 child.map_or(ui.chart_colors[1], |c| role(&c.kind, ui).1),
             )
+        } else if files && row.kind == "file" {
+            (" ", ui.description_foreground)
         } else {
             role(&row.kind, ui)
         };
@@ -1169,7 +1337,8 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
             .fg(ui.list_match_color(surface, selected))
             .add_modifier(bold | Modifier::UNDERLINED);
         let mut branch = String::new();
-        if state.can_navigate(i)
+        if !files
+            && state.can_navigate(i)
             && w >= 18
             && (row.depth > 0
                 || row.branch.is_some()
@@ -1196,11 +1365,12 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
         }
         if grouped
             && !section
-            && !main
+            && (!main || files)
             && !context
             && branch.is_empty()
             && i >= state.inspect.len()
             && w >= 26
+            && (!files || row.depth > 0)
         {
             branch.push_str("  ");
         }
@@ -1214,7 +1384,11 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, mut area: Rect) {
         } else {
             state.action_label(i, w).into()
         };
-        let arrow = if (grouped || state.source_first()) && row.location.is_some() && w >= 18 {
+        let arrow = if (grouped || state.source_first())
+            && row.location.is_some()
+            && w >= 18
+            && (!state.file_browser() || hovered)
+        {
             " ↗"
         } else {
             ""
@@ -1438,6 +1612,8 @@ mod tests {
                 group: String::new(),
                 description: String::new(),
                 source_first: false,
+                source_browser: false,
+                file_lists: false,
                 share_trail: false,
                 language: Some("rtl".into()),
                 inspect: true,
@@ -1603,6 +1779,8 @@ mod tests {
                 provider: "Navigator".into(),
                 description: "Open source".into(),
                 source_first: name == "Graph",
+                source_browser: false,
+                file_lists: false,
                 share_trail: group == "Signals",
                 language: Some("demo".into()),
                 inspect: true,
@@ -2250,7 +2428,7 @@ mod tests {
         );
         assert_eq!(info.count, 1);
         let row = app.custom_sidebar.first_row() as u16 - 2;
-        click(&mut app, 4, row);
+        click(&mut app, 45, row);
         assert!(app.context_menu_active);
         app.context_menu_selected = app
             .context_menu_items
@@ -2574,6 +2752,242 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires VTCODE_RTL_DIR with a source browser view"]
+    fn rtl_files_without_an_editor_wasm() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let design = root.join("design");
+        std::fs::create_dir(&design).unwrap();
+        let top = design.join("top.sv");
+        let child = design.join("child.sv");
+        let list = root.join("only.f");
+        std::fs::write(&top, "module top; endmodule").unwrap();
+        std::fs::write(&child, "module child; endmodule").unwrap();
+        std::fs::write(&list, "design/child.sv\n").unwrap();
+        std::fs::write(root.join("unrelated.sv"), "module ignored; endmodule").unwrap();
+        let dir = PathBuf::from(std::env::var_os("VTCODE_RTL_DIR").unwrap());
+        let (found, notices) = crate::extension_manifest::discover_extensions(&[dir]);
+        let mut app = App::test_new();
+        app.tabs.clear();
+        app.explorer.root = root.to_owned();
+        app.extension_manager.sync_discovered(found, notices);
+        app.refresh_palette_commands();
+        app.refresh_language_servers(false);
+        app.explorer_area = Some(Rect::new(0, 0, 45, 24));
+        app.open_custom_views();
+        assert!(app.custom_sidebar.file_browser());
+        assert!(app.lsp_manager.clients.is_empty());
+        let y = app.custom_sidebar.scope_row() as u16;
+        // The entire row opens Files, apart from the source menu on the right.
+        click(&mut app, 21, y);
+        assert!(!app.custom_sidebar.file_browser());
+        click(&mut app, 2, y);
+        assert!(app.custom_sidebar.file_browser());
+        let ready = |app: &mut App, count| {
+            wait(app, |a| {
+                let s = &a.custom_sidebar;
+                s.requests == [None; 2]
+                    && s.scope.as_ref().is_some_and(|scope| scope.count == count)
+                    && s.outline.iter().filter(|r| r.location.is_some()).count() == count
+            })
+        };
+        click(&mut app, 33, y + 1);
+        assert!(app.change_dir_active && app.folder_browser.source.is_some());
+        app.folder_browser.folder = list.display().to_string();
+        app.confirm_folder_browser();
+        ready(&mut app, 1);
+        assert_eq!(app.custom_sidebar.outline[0].label, "child.sv");
+        assert_eq!(app.custom_sidebar.outline[0].kind, "file");
+        assert!(app.tabs.is_empty());
+        assert!(app.lsp_manager.last_notified_version.is_empty());
+        std::fs::write(&list, "design/child.sv\ndesign/top.sv\n").unwrap();
+        key(&mut app, KeyCode::F(5), KeyModifiers::NONE);
+        ready(&mut app, 2);
+        click(&mut app, 4, y + 1);
+        app.folder_browser.folder = design.display().to_string();
+        app.confirm_folder_browser();
+        ready(&mut app, 2);
+        assert_eq!(
+            app.custom_sidebar.scope.as_ref().unwrap().active.path(),
+            design
+        );
+        assert!(app.tabs.is_empty());
+        assert_eq!(app.lsp_manager.clients.len(), 1);
+        let mut ed = Editor::test_with_text("module top; endmodule");
+        ed.file_path = Some(top.clone());
+        app.lsp_manager
+            .sync_document(&top, ed.content_version, ed.rope.clone());
+        app.tabs.push(Tab::new_file(ed));
+        app.active_tab = 0;
+        app.poll_custom_sidebar();
+        ready(&mut app, 2);
+        assert!(
+            app.custom_sidebar
+                .outline
+                .iter()
+                .any(|r| r.kind == "focus" && r.label == "top.sv")
+        );
+        app.lsp_manager.did_close(&top);
+        app.tabs.clear();
+        app.poll_custom_sidebar();
+        ready(&mut app, 2);
+        assert!(app.custom_sidebar.outline.iter().all(|r| r.kind == "file"));
+        assert_eq!(app.lsp_manager.clients.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires VTCODE_RTL_DIR with a source browser view"]
+    fn rtl_source_picker_wasm() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let design = root.join("core");
+        let other = root.join("another design");
+        let lists = root.join("source lists");
+        for dir in [&design, &other, &lists] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let top = design.join("top.sv");
+        let source = "module top; endmodule";
+        std::fs::write(&top, source).unwrap();
+        std::fs::write(other.join("other.sv"), "module other; endmodule").unwrap();
+        std::fs::write(other.join("ignore.sv"), "module ignored; endmodule").unwrap();
+        std::fs::write(lists.join("only.f"), "../another design/other.sv\n").unwrap();
+        std::fs::write(lists.join("bad.f"), "+incdir+test\n").unwrap();
+        let dir = PathBuf::from(std::env::var_os("VTCODE_RTL_DIR").unwrap());
+        let (found, notices) = crate::extension_manifest::discover_extensions(&[dir]);
+        let mut app = App::test_new();
+        app.explorer.root = root.to_owned();
+        app.extension_manager.sync_discovered(found, notices);
+        app.refresh_palette_commands();
+        app.refresh_language_servers(false);
+        let mut ed = Editor::test_with_text(source);
+        ed.file_path = Some(top.clone());
+        app.lsp_manager
+            .sync_document(&top, ed.content_version, ed.rope.clone());
+        app.tabs = vec![Tab::new_file(ed)];
+        app.active_tab = 0;
+        app.explorer_area = Some(Rect::new(0, 0, 45, 26));
+        let files = app
+            .custom_sidebar
+            .views
+            .iter()
+            .position(|v| v.source_browser)
+            .unwrap();
+        app.custom_sidebar.select_view(files);
+        app.open_custom_views();
+        let ready = |app: &mut App| {
+            wait(app, |a| {
+                let s = &a.custom_sidebar;
+                s.scope.is_some() && s.requests == [None; 2] && !s.outline.is_empty()
+            })
+        };
+        let names = |app: &App| {
+            app.custom_sidebar
+                .outline
+                .iter()
+                .filter(|row| row.location.is_some())
+                .map(|r| r.label.clone())
+                .collect::<Vec<_>>()
+        };
+        let pick = |app: &mut App, list: bool| {
+            let y = app.custom_sidebar.scope_row() as u16 + 1;
+            click(app, if list { 33 } else { 5 }, y);
+            assert!(app.change_dir_active && app.folder_browser.source.is_some());
+            assert_eq!(
+                app.folder_browser.mode == crate::folder_browser::Mode::OpenFile,
+                list
+            );
+        };
+        let submit = |app: &mut App, path: &std::path::Path| {
+            app.folder_browser.folder = format!("\"{}\"", path.display());
+            app.confirm_folder_browser();
+        };
+        ready(&mut app);
+        assert_eq!(names(&app), ["top.sv"]);
+        for width in [22, 30, 44, 65] {
+            let header = Header::new(&app.custom_sidebar, width);
+            let y = app.custom_sidebar.scope_row();
+            assert!(matches!(header.at(1, y), Some(Control::Files(_))));
+            assert!(matches!(header.at(width - 1, y), Some(Control::Sources)));
+            assert!(matches!(header.at(1, y + 1), Some(Control::PickFolder)));
+            assert!(matches!(
+                header.at(width - 1, y + 1),
+                Some(Control::PickList)
+            ));
+            assert!(matches!(header.at(1, y + 2), Some(Control::Filter)));
+        }
+        pick(&mut app, false);
+        // Filtering runs again when the background listing arrives. The first
+        // keystroke must still replace the default directory at that point.
+        app.filter_folder_browser();
+        assert_eq!(app.folder_browser.folder_anchor, Some(0));
+        app.folder_browser.folder = "../another design".into();
+        app.filter_folder_browser();
+        assert_eq!(app.folder_browser.folder, "../another design");
+        submit(&mut app, root.parent().unwrap());
+        assert!(app.change_dir_active && app.folder_browser.error.is_some());
+        app.folder_browser_action(crate::folder_browser::Action::Close);
+        assert_eq!(names(&app), ["top.sv"]);
+        pick(&mut app, false);
+        submit(&mut app, &other);
+        assert!(!app.change_dir_active);
+        ready(&mut app);
+        assert_eq!(names(&app), ["ignore.sv", "other.sv"]);
+        assert!(!app.custom_sidebar.scope.as_ref().unwrap().contains(&top));
+        pick(&mut app, true);
+        submit(&mut app, &top);
+        assert!(app.change_dir_active && app.folder_browser.error.is_some());
+        submit(&mut app, &lists.join("only.f"));
+        ready(&mut app);
+        assert_eq!(names(&app), ["other.sv"]);
+        assert_eq!(app.custom_sidebar.scope.as_ref().unwrap().count, 1);
+        pick(&mut app, true);
+        submit(&mut app, &lists.join("bad.f"));
+        ready(&mut app);
+        assert!(app.custom_sidebar.scope.as_ref().unwrap().warning.is_some());
+        assert_eq!(names(&app), ["other.sv"]);
+        pick(&mut app, false);
+        submit(&mut app, &design);
+        ready(&mut app);
+        assert_eq!(names(&app), ["top.sv"]);
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(
+            app.editor().unwrap().file_path.as_deref(),
+            Some(top.as_path())
+        );
+        assert_eq!(app.explorer.root, root);
+
+        // Select a list from a different editor, then follow it to a member
+        // that already had a saved folder. The new list must stay selected.
+        let pair = lists.join("pair.f");
+        std::fs::write(&pair, "../core/top.sv\n../another design/other.sv\n").unwrap();
+        pick(&mut app, false);
+        submit(&mut app, &other);
+        ready(&mut app);
+        let mut ed = Editor::test_with_text("module other; endmodule");
+        let path = other.join("other.sv");
+        ed.file_path = Some(path.clone());
+        app.lsp_manager
+            .sync_document(&path, ed.content_version, ed.rope.clone());
+        app.tabs.push(Tab::new_file(ed));
+        app.active_tab = 1;
+        app.poll_custom_sidebar();
+        ready(&mut app);
+        pick(&mut app, true);
+        submit(&mut app, &pair);
+        ready(&mut app);
+        assert_eq!(names(&app), ["other.sv", "top.sv"]);
+        app.active_tab = 0;
+        app.poll_custom_sidebar();
+        ready(&mut app);
+        assert_eq!(
+            app.custom_sidebar.scope.as_ref().unwrap().active.path(),
+            pair
+        );
+        assert_eq!(names(&app), ["other.sv", "top.sv"]);
+    }
+
+    #[test]
     #[ignore = "requires VTCODE_RTL_DIR and the CPS example designs"]
     fn rtl_project_port_hints() {
         let root = std::env::var_os("VTCODE_CPS_WORKSPACE")
@@ -2719,7 +3133,10 @@ mod tests {
             let line = |y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>();
             let source = line(first - 2);
             assert!(
-                source.contains("Folder") && source.contains("module") && source.contains('▾'),
+                source.contains("▸ Files")
+                    && source.contains("Folder")
+                    && source.contains("module")
+                    && source.contains('⋯'),
                 "{source}"
             );
             let focus_line = line(first + 1);

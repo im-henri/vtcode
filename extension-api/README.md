@@ -107,14 +107,24 @@ impl LanguageServer for Notes {
   source selector by adding `"sourceScope": { "fileListPatterns": ["*.f"] }`
   to `languageServer`. The current source folder and its descendants form
   the initial scope. The header shows the selected folder or list and file
-  count. Users can widen the folder, explicitly select a nearby list, or
-  refresh. The host never selects a list by finding its filename.
+  count. Users can choose a workspace folder, explicitly select a file list,
+  or refresh. The host never selects a list by finding its filename.
   Up to eight `*.suffix` patterns are supported. Lists are UTF-8 files of at
   most 1 MiB with one source path per line. All normal workspace access and
   source size limits apply. List files are not sent to the language worker
   as source documents. On scope changes the guest receives `didClose` for
   departing sources and updates for incoming ones, including unsaved edits.
   Omitting `sourceScope` preserves workspace-wide indexing.
+- Set `"sourceBrowser": true` on the sidebar view that lists indexed files
+  to give it a dedicated full-width Files row and native source pickers.
+  The host includes `sourceBrowser: true` in its sidebar and inspect requests
+  for this view. A manual selection may exclude the active editor file. Build
+  this view from the indexed documents even if the request URI is absent.
+  A user can select sources before opening a file. The worker starts with
+  the chosen sources and receives requests without `textDocument` or
+  `position` until an editor is available. Avoid assuming a current file.
+  Return an empty array when the index is empty. The host owns the source
+  label, count and path dialogs.
 - VTCode coalesces shared Rope snapshots between requests, computes changes
   off the UI thread, and skips cancelled queries before entering Wasm.
   Reuse parsed data across requests. Avoid rebuilding a workspace on an edit.

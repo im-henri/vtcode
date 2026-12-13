@@ -2455,7 +2455,7 @@ pub(crate) fn activity_overflow_button(app: &App) -> Option<(Rect, usize)> {
     if app.activity_bar_position != crate::settings::ActivityBarPosition::Top {
         return None;
     }
-    let layout = top_activity_layout(app.activity_bar_area?, app.has_custom_views());
+    let layout = top_activity_layout(app.activity_bar_area?, app.offer_custom_views());
     Some((layout.overflow?, layout.visible))
 }
 
@@ -2522,7 +2522,7 @@ pub(crate) fn activity_regions(
 pub(crate) fn activity_item_at(app: &App, col: u16, row: u16) -> Option<usize> {
     let point = (col, row).into();
     let area = app.activity_bar_area.filter(|area| area.contains(point))?;
-    activity_regions(area, app.activity_bar_position, app.has_custom_views())
+    activity_regions(area, app.activity_bar_position, app.offer_custom_views())
         .into_iter()
         .find_map(|(item, index)| item.contains(point).then_some(index))
 }
@@ -2609,7 +2609,7 @@ pub(crate) fn draw_activity_bar(f: &mut Frame, app: &App, area: Rect) {
         }
     };
     f.render_widget(Paragraph::new("").style(Style::default().bg(bg)), area);
-    let custom = app.has_custom_views();
+    let custom = app.offer_custom_views();
     for (item_area, index) in activity_regions(area, position, custom) {
         let active = if index == ACTIVITY_OVERFLOW_INDEX {
             app.activity_overflow_menu_open()

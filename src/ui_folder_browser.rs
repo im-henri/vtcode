@@ -382,6 +382,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     let layout = layout(area);
     let mode = app.folder_browser.mode;
     let files = mode == Mode::OpenFile;
+    let sources = app.folder_browser.source.is_some();
     let can_switch_device = app.folder_browser_can_switch_device();
     let remote = app.folder_browser_remote().is_some();
     app.folder_browser.controls.clear();
@@ -401,6 +402,8 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         f,
         layout.title,
         match mode {
+            Mode::OpenFile if sources => "  ▤  Choose source file list",
+            Mode::OpenFolder if sources => "  ▰  Choose source folder",
             Mode::OpenFile if remote => "  ▤  Open File · Remote",
             Mode::OpenFile if can_switch_device => "  ▤  Open File · This Device",
             Mode::OpenFile => "  ▤  Open File",
@@ -520,7 +523,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
             (false, false) => " Remote ",
         };
         Some((text, Action::SwitchDevice, true))
-    } else if !files {
+    } else if !files && !sources {
         Some((
             " + New folder ",
             Action::NewFolder,
@@ -549,7 +552,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         );
     }
     let hidden_width = layout.tools.width.saturating_sub(tool_width).min(21);
-    if search_width > 0 {
+    if search_width > 0 && !sources {
         control(
             f,
             app,
@@ -594,7 +597,9 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         label(
             f,
             Rect::new(layout.tools.right() - 33, layout.tools.y, 32, 1),
-            if files {
+            if sources {
+                "Ctrl+L  Path   Ctrl+F  Search"
+            } else if files {
                 "Ctrl+L  Path"
             } else {
                 "Ctrl+L  Path   Ctrl+Shift+N  New"
@@ -849,6 +854,8 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
             }
         } else if app.folder_browser_is_computer() {
             "No file systems are available."
+        } else if files && sources {
+            "No matching file lists here."
         } else if files {
             "This folder is empty."
         } else {
@@ -860,6 +867,10 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
             } else {
                 "Clear the search to see all folders."
             }
+        } else if files && sources {
+            "Browse to a list or paste its path below."
+        } else if sources {
+            "Choose this folder to include its sources."
         } else if files {
             "Type a filename or path to open it."
         } else if mode == Mode::AddFolder {
@@ -923,6 +934,22 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         "  Reading folder…".into()
     } else if app.folder_browser.new_folder {
         "  Choose a name for the new folder.".into()
+    } else if let Some(source) = &app.folder_browser.source {
+        if !app.has_open_folder() && files {
+            format!(
+                "  {}   ·   Opens the list’s folder as a workspace",
+                source.patterns.join("  ")
+            )
+        } else if !app.has_open_folder() {
+            "  Opens this folder as a workspace and includes subfolders".into()
+        } else if files {
+            format!(
+                "  {}   ·   One source path per line   ·   Workspace only",
+                source.patterns.join("  ")
+            )
+        } else {
+            "  Includes subfolders   ·   Workspace only".into()
+        }
     } else if app.folder_browser.search.is_empty() {
         let action = if files {
             "Double-click to open"
@@ -955,7 +982,9 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         "",
         Style::default().bg(app.colors.bg_sidebar),
     );
-    let prefix = if files {
+    let prefix = if files && sources {
+        " File list  "
+    } else if files {
         " File: "
     } else if app.folder_browser.new_folder {
         " New folder: "
@@ -999,6 +1028,10 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     );
     let primary = if opening_file {
         " Opening… "
+    } else if files && sources {
+        " Use file list "
+    } else if sources {
+        " Use folder "
     } else if files {
         " Open "
     } else if app.folder_browser.creating {

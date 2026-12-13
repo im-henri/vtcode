@@ -100,6 +100,8 @@ pub(crate) struct SidebarView {
     #[serde(default)]
     pub source_first: bool,
     #[serde(default)]
+    pub source_browser: bool,
+    #[serde(default)]
     pub share_trail: bool,
     #[serde(default = "default_enabled")]
     pub inspect: bool,

@@ -270,7 +270,7 @@ pub(super) fn open_source(app: &mut App, loc: &lsp_types::Location) {
             .any(|r| r.navigation.is_some());
     if !jump(app, loc) {
         app.notify_error("Could not open this source location in the current workspace");
-    } else if keep || app.custom_sidebar.source_first() {
+    } else if !app.custom_sidebar.file_browser() && (keep || app.custom_sidebar.source_first()) {
         app.custom_sidebar.pinned = true;
     }
 }

@@ -172,6 +172,7 @@ struct DeviceDraft {
 #[derive(Default)]
 pub(crate) struct FolderBrowser {
     pub mode: Mode,
+    pub source: Option<crate::extension_sidebar::menu::SourcePicker>,
     pub focus: Focus,
     pub address_cursor: usize,
     pub address_anchor: Option<usize>,
@@ -323,7 +324,9 @@ impl App {
     }
 
     pub(crate) fn folder_browser_can_switch_device(&self) -> bool {
-        self.folder_browser.mode == Mode::OpenFile && self.remote_workspace.is_some()
+        self.folder_browser.source.is_none()
+            && self.folder_browser.mode == Mode::OpenFile
+            && self.remote_workspace.is_some()
     }
 
     pub(crate) fn folder_browser_entry_is_file(&self, index: usize) -> bool {
@@ -357,15 +360,49 @@ impl App {
     }
 
     pub(crate) fn open_path_browser(&mut self, mode: Mode) {
+        self.open_path_browser_at(mode, self.explorer.root.clone(), None);
+    }
+
+    pub(crate) fn open_path_browser_at(
+        &mut self,
+        mode: Mode,
+        start: PathBuf,
+        source: Option<crate::extension_sidebar::menu::SourcePicker>,
+    ) {
         let generation = self.folder_browser.generation.wrapping_add(1);
         self.folder_browser = FolderBrowser {
             mode,
+            source,
             generation,
             columns: self.folder_browser.columns,
             ..FolderBrowser::default()
         };
         self.change_dir_active = true;
-        self.folder_browser_path = self.explorer.root.clone();
+        self.folder_browser_path = start;
+        if self.folder_browser.source.is_some() && self.has_open_folder() {
+            let locations = &mut self.folder_browser.locations;
+            locations.push(("Workspace".into(), self.lsp_manager.workspace_root.clone()));
+            if let Some(dir) = self
+                .editor()
+                .and_then(|ed| ed.file_path.as_deref()?.parent())
+                .map(Path::to_owned)
+                && dir != self.lsp_manager.workspace_root
+            {
+                self.folder_browser
+                    .locations
+                    .push(("Editor folder".into(), dir));
+            }
+            if !self
+                .folder_browser
+                .locations
+                .iter()
+                .any(|(_, p)| p == &self.folder_browser_path)
+            {
+                self.folder_browser
+                    .locations
+                    .push(("Source folder".into(), self.folder_browser_path.clone()));
+            }
+        }
         if mode == Mode::OpenFile && self.folder_browser_path.as_os_str().is_empty() {
             self.folder_browser_path = self
                 .editor()
@@ -608,7 +645,13 @@ impl App {
             .folder_browser_entries
             .iter()
             .enumerate()
-            .filter(|(_, p)| {
+            .filter(|(i, p)| {
+                if self.folder_browser_entry_is_file(*i)
+                    && let Some(source) = &browser.source
+                    && !crate::lsp::matches_file_patterns(&source.patterns, p)
+                {
+                    return false;
+                }
                 query.is_empty()
                     || self
                         .folder_browser_entry_name(p)
@@ -659,7 +702,10 @@ impl App {
                 self.folder_browser.folder_cursor = 0;
                 self.folder_browser.folder_anchor = None;
             }
-        } else if !self.folder_browser.new_folder {
+        } else if !self.folder_browser.new_folder
+            && !(self.folder_browser.source.is_some() && self.folder_browser.focus == Focus::Folder)
+        {
+            // A background listing may finish while the user is entering a source path.
             self.folder_browser.folder = self.display_path(&self.folder_browser_path);
             self.folder_browser.folder_cursor = self.folder_browser.folder.len();
             self.folder_browser.folder_anchor = None;
@@ -708,6 +754,14 @@ impl App {
         } else {
             normalized_path(&path)
         };
+        if self.folder_browser.source.is_some()
+            && self.has_open_folder()
+            && !crate::lsp::wasm::allowed_path(&self.lsp_manager.workspace_root, &path)
+        {
+            self.folder_browser.error =
+                Some("Choose a visible source folder inside the workspace.".into());
+            return;
+        }
         if path != self.folder_browser_path {
             self.folder_browser
                 .back
@@ -727,7 +781,7 @@ impl App {
         if let Some((index, path)) = self.selected_browser_entry() {
             let path = path.to_path_buf();
             if self.folder_browser_entry_is_file(index) {
-                self.open_path_dialog_location(path);
+                self.choose_browser_file(path);
             } else {
                 self.navigate_folder_browser(path);
             }
@@ -743,7 +797,11 @@ impl App {
     }
 
     pub(crate) fn folder_browser_parent(&self) -> Option<PathBuf> {
-        if self.folder_browser_is_computer() {
+        if self.folder_browser_is_computer()
+            || (self.folder_browser.source.is_some()
+                && self.has_open_folder()
+                && self.folder_browser_path == self.lsp_manager.workspace_root)
+        {
             return None;
         }
         if let Some(remote) = self.folder_browser_remote() {
@@ -810,7 +868,10 @@ impl App {
                 self.folder_browser.address_anchor = Some(0);
             }
             Action::NewFolder => {
-                if self.folder_browser.mode == Mode::OpenFile || self.folder_browser_is_computer() {
+                if self.folder_browser.source.is_some()
+                    || self.folder_browser.mode == Mode::OpenFile
+                    || self.folder_browser_is_computer()
+                {
                     return;
                 }
                 self.folder_browser.new_folder = true;
@@ -848,6 +909,7 @@ impl App {
                     self.cancel_remote_location();
                 }
                 self.change_dir_active = false;
+                self.folder_browser.source = None;
                 if self.folder_browser.mode == Mode::SaveLocation {
                     self.save_as_active = true;
                     self.modal.kind = None;
@@ -1050,6 +1112,10 @@ impl App {
                 return;
             }
         };
+        if self.folder_browser.source.is_some() {
+            crate::extension_sidebar::menu::confirm_sources(self, normalized_path(&path));
+            return;
+        }
         let remote_folder = self
             .remote_workspace
             .as_ref()
@@ -1098,6 +1164,16 @@ impl App {
         self.folder_browser_action(Action::Close);
     }
 
+    fn choose_browser_file(&mut self, path: PathBuf) {
+        if self.folder_browser.source.is_none() {
+            self.open_path_dialog_location(path);
+        } else if path.is_dir() {
+            self.navigate_folder_browser(path);
+        } else {
+            crate::extension_sidebar::menu::confirm_sources(self, normalized_path(&path));
+        }
+    }
+
     fn submit_browser_path(&mut self, id: TextInputId) {
         let value = if id == TextInputId::FolderAddress {
             &self.change_dir_query
@@ -1106,7 +1182,7 @@ impl App {
         };
         match self.browser_typed_path(value) {
             Ok(path) if self.folder_browser.mode == Mode::OpenFile => {
-                self.open_path_dialog_location(path)
+                self.choose_browser_file(path)
             }
             Ok(path) => self.navigate_folder_browser(path),
             Err(error) => self.folder_browser.error = Some(error.to_string()),

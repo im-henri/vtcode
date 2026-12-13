@@ -10,7 +10,16 @@ use wasmtime::{Instance, Linker, Memory, Module, Store, StoreLimits, TypedFunc};
 #[path = "lsp_wasm_projects.rs"]
 mod projects;
 use projects::Project;
+pub(crate) use projects::allowed_path;
 pub(crate) use projects::{Choice, ScopeInfo};
+
+#[derive(Clone)]
+pub(crate) struct Selection {
+    choice: Choice,
+    // The file browser can inspect a different design without opening an
+    // arbitrary source or injecting the active document into its index.
+    independent: bool,
+}
 
 const MAX_SOURCE: usize = 8 << 20;
 const MAX_INDEX: usize = 32 << 20;
@@ -139,7 +148,7 @@ struct Sources {
     open: HashMap<String, (i32, Rope)>,
     project: Option<Project>,
     // Keep an explicit choice when switching between already-open designs.
-    selections: HashMap<String, Choice>,
+    selections: HashMap<String, Selection>,
     focus: String,
     truncated: bool,
     skipped: HashSet<String>,
@@ -190,16 +199,41 @@ impl LspManager {
     pub(crate) fn select_wasm_scope(
         &mut self,
         language: &str,
-        file: &Path,
-        selection: Choice,
+        file: Option<&Path>,
+        choice: Choice,
+        independent: bool,
     ) -> bool {
-        if let Some(client) = self
-            .clients
-            .iter()
-            .find(|c| c.language == language && c.is_file_open(file))
+        if self.remote_workspace.is_some()
+            || !self.workspace_root.is_absolute()
+            || !self
+                .wasm_servers
+                .get(language)
+                .is_some_and(|p| p.source_scope.is_some())
+        {
+            return false;
+        }
+        // A user-selected project can start the provider without a text
+        // document. The worker will index exactly that choice on startup.
+        let client = self.clients.iter().position(|c| c.language == language);
+        let client = client.or_else(|| {
+            if file.is_some() || !independent {
+                return None;
+            }
+            let ci = self.configs.iter().position(|c| c.language == language)?;
+            self.start_client(ci, None)
+        });
+        if let Some(client) = client.map(|idx| &self.clients[idx])
+            && !client.server_dead
+            && file.is_none_or(|p| client.is_file_open(p))
             && client
                 .outbound_tx
-                .send(LspOutbound::WorkspaceScope(file.to_owned(), selection))
+                .send(LspOutbound::WorkspaceScope(
+                    file.map(Path::to_owned),
+                    Selection {
+                        choice,
+                        independent,
+                    },
+                ))
                 .is_ok()
         {
             self.cancel_inlay_hint_request();
@@ -231,10 +265,9 @@ impl LspManager {
                         matches_file_patterns(&scope.file_list_patterns, &change.path)
                             && active.is_some_and(|info| {
                                 info.active.path() == change.path
-                                    || change
-                                        .path
-                                        .parent()
-                                        .is_some_and(|p| info.file.starts_with(p))
+                                    || change.path.parent().is_some_and(|p| {
+                                        info.file.as_ref().is_some_and(|file| file.starts_with(p))
+                                    })
                             })
                     })
                 });
@@ -268,7 +301,7 @@ impl LspManager {
 
 struct Worker {
     root: PathBuf,
-    initial_file: PathBuf,
+    initial_file: Option<PathBuf>,
     provider: Provider,
     patterns: Vec<String>,
     pending: Arc<Mutex<HashMap<i64, PendingRequest>>>,
@@ -319,7 +352,7 @@ impl Worker {
         Ok(())
     }
 
-    fn report_scope(&self, sources: &Sources, file: &Path, warning: Option<&'static str>) {
+    fn report_scope(&self, sources: &Sources, file: Option<&Path>, warning: Option<&'static str>) {
         let (Some(project), Some(config)) = (&sources.project, &self.provider.source_scope) else {
             return;
         };
@@ -329,9 +362,11 @@ impl Worker {
             .filter(|uri| !sources.disk.contains_key(*uri) && sources.includes(uri))
             .count();
         self.emit(LspEvent::WasmScope(Arc::new(ScopeInfo {
-            file: file.to_owned(),
+            file: file.map(Path::to_owned),
             active: project.choice.clone(),
-            options: projects::choices(&self.root, file, &config.file_list_patterns),
+            options: file
+                .map(|p| projects::choices(&self.root, p, &config.file_list_patterns))
+                .unwrap_or_default(),
             count: sources.disk.len() + open,
             skipped: sources.skipped.len() + project.skipped,
             members: project.members.clone(),
@@ -345,57 +380,100 @@ impl Worker {
         &self,
         guest: &mut Guest,
         sources: &mut Sources,
-        file: &Path,
+        file: Option<&Path>,
         rescan: bool,
-        selected: Option<Choice>,
+        selected: Option<Selection>,
     ) -> Result<()> {
         if !self.provider.workspace_files || !self.root.is_absolute() {
             return Ok(());
         }
-        let Ok(uri) = Url::from_file_path(file) else {
-            return Ok(());
-        };
+        let uri = file.and_then(|path| Url::from_file_path(path).ok());
         let first = sources.focus.is_empty();
-        sources.focus = uri.to_string();
+        sources.focus = uri.map(String::from).unwrap_or_default();
+        let focus = sources.focus.as_str();
         let mut warning = None;
         let project = if let Some(config) = &self.provider.source_scope {
             let current = sources
                 .project
                 .as_ref()
-                .filter(|p| p.includes(uri.as_str()));
-            let selected = selected.or_else(|| sources.selections.get(uri.as_str()).cloned());
-            if current.is_some_and(|p| selected.as_ref().is_none_or(|s| s == &p.choice)) && !rescan
+                .filter(|p| file.is_none() || p.includes(focus));
+            let requested = selected.is_some();
+            let selected = selected.or_else(|| sources.selections.get(focus).cloned());
+            if current.is_some_and(|p| selected.as_ref().is_none_or(|s| s.choice == p.choice))
+                && !rescan
             {
                 self.report_scope(sources, file, None);
                 return Ok(());
             }
-            let default = file.parent().unwrap_or(&self.root);
+            let default = file.and_then(Path::parent).unwrap_or(&self.root);
             let explicit = selected.is_some();
-            let selection = selected.or_else(|| current.map(|p| p.choice.clone()));
+            let independent = file.is_none() || selected.as_ref().is_some_and(|s| s.independent);
+            let selection = selected
+                .map(|s| s.choice)
+                .or_else(|| current.map(|p| p.choice.clone()));
             let project = match selection {
                 Some(Choice::List(list))
                     if matches_file_patterns(&config.file_list_patterns, &list) =>
                 {
-                    Project::read(&self.root, file, &list, &self.patterns).unwrap_or_else(|| {
+                    if let Some(project) =
+                        Project::read(&self.root, file, &list, &self.patterns, independent)
+                    {
+                        project
+                    } else if independent
+                        && (requested || file.is_none())
+                        && sources.project.is_some()
+                    {
+                        self.report_scope(
+                            sources,
+                            file,
+                            Some("Invalid or empty file list. Previous sources kept."),
+                        );
+                        return Ok(());
+                    } else if file.is_none() {
+                        warning = Some(
+                            "No readable sources in this list. Choose another list or folder.",
+                        );
+                        Project {
+                            choice: Choice::List(list),
+                            ..Project::folder(default)
+                        }
+                    } else {
                         warning = Some(
                             "List unavailable or does not include this file. Using its folder.",
                         );
                         Project::folder(default)
-                    })
+                    }
                 }
                 Some(Choice::Folder(dir))
-                    if file.starts_with(&dir) && projects::allowed_path(&self.root, &dir) =>
+                    if (independent || file.is_some_and(|p| p.starts_with(&dir)))
+                        && projects::allowed_path(&self.root, &dir)
+                        && dir.is_dir() =>
                 {
                     Project::folder(&dir)
                 }
+                _ if file.is_none() => return Ok(()),
                 _ => Project::folder(default),
             };
             if explicit && warning.is_none() {
-                sources
-                    .selections
-                    .insert(uri.to_string(), project.choice.clone());
+                if requested {
+                    // A file opened from the new list may already have a saved
+                    // folder from an earlier visit. Keep choices for unrelated
+                    // designs, but never let a member switch this selection back.
+                    sources
+                        .selections
+                        .retain(|member, _| !project.includes(member));
+                }
+                if file.is_some() {
+                    sources.selections.insert(
+                        focus.to_owned(),
+                        Selection {
+                            choice: project.choice.clone(),
+                            independent,
+                        },
+                    );
+                }
             } else if warning.is_some() {
-                sources.selections.remove(uri.as_str());
+                sources.selections.remove(focus);
             }
             Some(project)
         } else {
@@ -428,14 +506,19 @@ impl Worker {
         let mut stale = std::mem::take(&mut sources.disk);
         sources.bytes = 0;
         let mut paths = Vec::new();
-        let mut folder = self.root.as_path();
-        if let Some(project) = &mut sources.project {
-            match &project.choice {
-                Choice::Folder(dir) => folder = dir,
-                Choice::List(_) => paths = std::mem::take(&mut project.paths),
-            }
-        }
-        if paths.is_empty() && projects::allowed_path(&self.root, folder) {
+        let folder = match &mut sources.project {
+            None => Some(self.root.as_path()),
+            Some(project) => match &project.choice {
+                Choice::Folder(dir) => Some(dir.as_path()),
+                Choice::List(_) => {
+                    paths = std::mem::take(&mut project.paths);
+                    None
+                }
+            },
+        };
+        if let Some(folder) = folder
+            && projects::allowed_path(&self.root, folder)
+        {
             let depth = folder
                 .strip_prefix(&self.root)
                 .unwrap()
@@ -570,15 +653,19 @@ impl Worker {
                     }
                 }
                 LspOutbound::WorkspaceScope(file, selection) => {
-                    self.index(&mut guest, &mut sources, &file, true, Some(selection))?;
+                    self.index(
+                        &mut guest,
+                        &mut sources,
+                        file.as_deref(),
+                        true,
+                        Some(selection),
+                    )?;
                 }
                 LspOutbound::WorkspaceFiles(None) => {
-                    if let Some(path) = Url::parse(&sources.focus)
+                    let path = Url::parse(&sources.focus)
                         .ok()
-                        .and_then(|u| u.to_file_path().ok())
-                    {
-                        self.index(&mut guest, &mut sources, &path, true, None)?;
-                    }
+                        .and_then(|u| u.to_file_path().ok());
+                    self.index(&mut guest, &mut sources, path.as_deref(), true, None)?;
                 }
                 LspOutbound::WorkspaceFiles(Some(paths)) => {
                     let before = (sources.disk.len(), sources.skipped.len());
@@ -588,12 +675,11 @@ impl Worker {
                         }
                         self.refresh(&mut guest, &mut sources, &path)?;
                     }
-                    if before != (sources.disk.len(), sources.skipped.len())
-                        && let Some(file) = Url::parse(&sources.focus)
+                    if before != (sources.disk.len(), sources.skipped.len()) {
+                        let file = Url::parse(&sources.focus)
                             .ok()
-                            .and_then(|u| u.to_file_path().ok())
-                    {
-                        self.report_scope(&sources, &file, None);
+                            .and_then(|u| u.to_file_path().ok());
+                        self.report_scope(&sources, file.as_deref(), None);
                     }
                 }
                 LspOutbound::SyncKind(_) => {}
@@ -621,7 +707,7 @@ impl Worker {
                         && sources.open.contains_key(uri)
                         && let Some(path) = Url::parse(uri).ok().and_then(|u| u.to_file_path().ok())
                     {
-                        self.index(&mut guest, &mut sources, &path, false, None)?;
+                        self.index(&mut guest, &mut sources, Some(&path), false, None)?;
                     }
                     let mut result = guest.call(raw.as_bytes(), &[])?;
                     if id.is_some() {
@@ -633,7 +719,9 @@ impl Worker {
                             result["capabilities"].is_object(),
                             "missing server capabilities"
                         );
-                        self.index(&mut guest, &mut sources, &self.initial_file, false, None)?;
+                        if let Some(file) = self.initial_file.as_deref() {
+                            self.index(&mut guest, &mut sources, Some(file), false, None)?;
+                        }
                     }
                     let Some(id) = id else { continue };
                     if matches!(method, "vtcode/sidebar" | "vtcode/inspect") {
@@ -685,7 +773,7 @@ impl LspClient {
         config: &LspServerConfig,
         provider: &Provider,
         root: &Path,
-        initial_file: &Path,
+        initial_file: Option<&Path>,
         wake: crate::background::UiWake,
     ) -> Result<Self, String> {
         static NEXT: AtomicU32 = AtomicU32::new(0x4000_0000);
@@ -695,7 +783,7 @@ impl LspClient {
         let pending_requests = Arc::new(Mutex::new(HashMap::new()));
         let worker = Worker {
             root: root.into(),
-            initial_file: initial_file.into(),
+            initial_file: initial_file.map(Path::to_owned),
             provider: provider.clone(),
             patterns: config.file_patterns.clone(),
             stopped: stopped.clone(),
