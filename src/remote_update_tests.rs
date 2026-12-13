@@ -259,9 +259,8 @@ fn the_update_script_reports_the_exit_status_and_the_new_version() {
 
 use ratatui::layout::Size;
 
-/// Unix only: on Windows the stand-in for SSH would be Git's `sh`, which
-/// keeps console input that `read` did not use inside its own process, where
-/// `head` cannot see it. A real server reads from a Unix terminal or pipe.
+/// Use a Unix PTY like the one on the remote host. The Windows SSH test
+/// below exercises the file-backed transport against a real Unix shell.
 #[cfg(unix)]
 #[test]
 fn a_release_crosses_the_ssh_terminal_intact_and_the_new_build_installs_it() {
@@ -348,9 +347,8 @@ fn a_release_crosses_the_ssh_terminal_intact_and_the_new_build_installs_it() {
     );
 }
 
-/// Unix only: on Windows the stand-in for SSH would be Git's `sh`, which
-/// keeps console input that `read` did not use inside its own process, where
-/// `head` cannot see it. A real server reads from a Unix terminal or pipe.
+/// Deliver the header, manifest and archive in a single PTY write. A
+/// buffered shell read used to consume archive bytes before `head` ran.
 #[cfg(unix)]
 #[test]
 fn a_damaged_release_is_never_run() {
@@ -379,7 +377,16 @@ fn a_damaged_release_is_never_run() {
                 root: "root",
                 signed: b"{}",
             };
-            transfer(io, &shipment, &mut |_| {})?;
+            let mut payload = Vec::new();
+            encode(
+                &shipment,
+                &mut |data| {
+                    payload.extend_from_slice(data);
+                    Ok(())
+                },
+                &mut |_| {},
+            )?;
+            io.write(&payload)?;
             Ok(io.expect("DONE")?)
         })
         .unwrap();

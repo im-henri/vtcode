@@ -259,7 +259,7 @@ fn finish_remote_update(status: &str, version: &str) -> Result<String, String> {
 }
 
 /// Receives the release on the server. It reports what it runs on, reads a
-/// header line, the signed release information and the archive, then
+/// length-prefixed header, the signed release information and the archive, then
 /// installs it. Every failure ends with a DONE mark, so the client never
 /// waits for nothing.
 fn upload_script(executable: &str) -> String {
@@ -277,10 +277,11 @@ fn upload_script(executable: &str) -> String {
          trap 'rm -rf \"$dir\"' EXIT\n\
          stty raw -echo 2>/dev/null\n\
          {ready}\n\
-         IFS= read -r header || {no_header}\n\
-         IFS= read -r signed || {no_header}\n\
+         length=$(head -c 8) || {no_header}\n\
+         header=$(head -c \"$length\") || {no_header}\n\
          set -- $header\n\
-         printf '%s' \"$signed\" | base64 -d > \"$dir/m\" || {bad_data}\n\
+         [ \"$#\" = 4 ] || {no_header}\n\
+         head -c \"$4\" | base64 -d > \"$dir/m\" || {bad_data}\n\
          head -c \"$1\" | base64 -d > \"$dir/a\" || {bad_data}\n\
          stty sane 2>/dev/null\n\
          printf '%s  %s\\n' \"$2\" \"$dir/a\" > \"$dir/sum\"\n\
@@ -560,22 +561,24 @@ fn transfer(
     encode(shipment, &mut |bytes| io.write(bytes), progress)
 }
 
-/// What the upload script reads: a header line, the signed release
-/// information and the archive, all in base64 lines.
+/// A shell's `read` can buffer bytes from the next part of a PTY upload,
+/// leaving `head` waiting forever. Give every part an exact byte count so
+/// only `head -c` reads stdin. The header length is eight decimal digits.
 fn encode(
     shipment: &Shipment,
     sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
     progress: &mut dyn FnMut(u8),
 ) -> Result<(), String> {
     progress(0);
+    let signed = STANDARD.encode(shipment.signed);
     let header = format!(
-        "{} {} {}\n{}\n",
+        "{} {} {} {}\n",
         encoded_len(shipment.size),
         shipment.sha256,
         shipment.root,
-        STANDARD.encode(shipment.signed)
+        signed.len() + 1
     );
-    sink(header.as_bytes())?;
+    sink(format!("{:08}{header}{signed}\n", header.len()).as_bytes())?;
     let mut file = std::fs::File::open(shipment.archive).map_err(|error| error.to_string())?;
     let mut buffer = vec![0; LINE_BYTES * 1024];
     let mut sent = 0u64;
