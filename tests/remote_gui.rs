@@ -137,17 +137,14 @@ fn connect(display: &str, cookie: Vec<u8>) -> io::Result<RustConnection> {
     .map_err(io::Error::other)
 }
 
-#[test]
-fn private_display_input_damage_and_reconnect() {
-    let nonce: [u8; 16] = ring::rand::generate(&ring::rand::SystemRandom::new())
-        .unwrap()
-        .expose();
-    let key = format!("{:032x}", u128::from_be_bytes(nonce));
-    let mut viewer = Viewer::open(&key);
+fn shell_environment(key: &str) -> (String, PathBuf, String) {
     let mut shell = Command::new(EXE)
-        .args(["--gui-shell", &key])
+        .args(["--gui-shell", key])
         .env("SHELL", "/bin/sh")
         .env("WAYLAND_DISPLAY", "should-be-unset")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/login/desktop")
+        .env("DBUS_STARTER_ADDRESS", "unix:path=/login/desktop")
+        .env("GTK_USE_PORTAL", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -156,17 +153,66 @@ fn private_display_input_damage_and_reconnect() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"test -z \"$WAYLAND_DISPLAY\" && echo \"$DISPLAY\" && echo \"$XAUTHORITY\"\n")
+        .write_all(
+            br#"test -z "$WAYLAND_DISPLAY$DBUS_STARTER_ADDRESS$GTK_USE_PORTAL" &&
+printf '%s\n' "$DISPLAY" "$XAUTHORITY" "$DBUS_SESSION_BUS_ADDRESS"
+"#,
+        )
         .unwrap();
     let output = shell.wait_with_output().unwrap();
     assert!(output.status.success());
     let env = String::from_utf8(output.stdout).unwrap();
-    let (display, path) = env.trim().split_once('\n').unwrap();
-    let path = PathBuf::from(path);
-    for f in [&*path, path.parent().unwrap()] {
+    let mut lines = env.lines();
+    let display = lines.next().unwrap().to_owned();
+    let path = PathBuf::from(lines.next().unwrap());
+    let bus = lines.next().unwrap().to_owned();
+    assert_eq!(
+        bus,
+        format!("unix:path={}/bus", path.parent().unwrap().display())
+    );
+    (display, path, bus)
+}
+
+#[test]
+fn private_display_input_damage_and_reconnect() {
+    let nonce: [u8; 16] = ring::rand::generate(&ring::rand::SystemRandom::new())
+        .unwrap()
+        .expose();
+    let key = format!("{:032x}", u128::from_be_bytes(nonce));
+    let mut viewer = Viewer::open(&key);
+    let env = shell_environment(&key);
+    let (display, path, bus) = &env;
+    let socket = path.with_file_name("bus");
+    // The daemon is optional. When available, verify a working bus, with
+    // no desktop portal that could steal file dialogs from this display.
+    if Command::new("dbus-daemon")
+        .arg("--version")
+        .output()
+        .is_ok_and(|p| p.status.success())
+    {
+        UnixStream::connect(&socket).expect("private session bus");
+        if let Ok(reply) = Command::new("dbus-send")
+            .env("DBUS_SESSION_BUS_ADDRESS", bus)
+            .args([
+                "--session",
+                "--print-reply",
+                "--reply-timeout=2000",
+                "--dest=org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus.ListActivatableNames",
+            ])
+            .output()
+        {
+            assert!(reply.status.success(), "{reply:?}");
+            assert!(
+                !String::from_utf8_lossy(&reply.stdout).contains("org.freedesktop.portal.Desktop")
+            );
+        }
+    }
+    for f in [path.as_path(), path.parent().unwrap()] {
         assert_eq!(fs::metadata(f).unwrap().permissions().mode() & 0o077, 0);
     }
-    let bytes = fs::read(&path).unwrap();
+    let bytes = fs::read(path).unwrap();
     assert!(connect(display, vec![0; 16]).is_err());
     let c = connect(display, bytes[bytes.len() - 16..].to_vec()).unwrap();
 
@@ -378,6 +424,7 @@ fn private_display_input_damage_and_reconnect() {
     assert_eq!(resources.value, b"Xft.antialias: 1\nXft.dpi: 144\n");
     drop(viewer);
     let mut viewer = Viewer::open(&key);
+    assert_eq!(env, shell_environment(&key));
     viewer.until(|msg, _| matches!(msg,Update::Show(w) if w.id==id && w.w==300));
     // The viewer may reconnect after the windows have already been sent.
     viewer.send(Input::WindowIcons);
@@ -469,6 +516,8 @@ fn private_display_input_damage_and_reconnect() {
         assert!(start.elapsed() < WAIT);
         thread::sleep(Duration::from_millis(10));
     }
+    assert!(!socket.exists());
+    assert!(!path.with_file_name("bus.conf").exists());
 }
 
 // Reconstruct from actual messages. The viewport includes short edge tiles,

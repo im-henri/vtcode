@@ -189,6 +189,65 @@ fn keycode(key: PhysicalKey) -> Option<u8> {
 fn title(info: &Window) -> String {
     format!("{} — VTCode Remote", info.title)
 }
+
+fn monitor_bounds(
+    monitor: &winit::monitor::MonitorHandle,
+) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
+        use winit::platform::windows::MonitorHandleExtWindows;
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the OS validates the monitor handle and fills our MONITORINFO.
+        if unsafe { GetMonitorInfoW(monitor.hmonitor() as _, &mut info) } != 0 {
+            let r = info.rcWork;
+            return (
+                PhysicalPosition::new(r.left, r.top),
+                PhysicalSize::new((r.right - r.left) as u32, (r.bottom - r.top) as u32),
+            );
+        }
+    }
+    (monitor.position(), monitor.size())
+}
+
+fn dialog_axis(origin: i32, parent: u32, child: u32, start: i32, span: u32) -> i32 {
+    let centered = origin + (parent as i32 - child as i32) / 2;
+    centered.clamp(start, start + span.saturating_sub(child) as i32)
+}
+
+// Transient dialogs often map at (0, 0) in X11, expecting the window
+// manager to place them. Use the actual frame sizes on the owner's monitor
+// once, before showing the window. Later moves belong to the user.
+fn place_dialog(parent: &Native, dialog: &Native) {
+    let (Ok(origin), Some(monitor)) = (parent.outer_position(), parent.current_monitor()) else {
+        return;
+    };
+    let (start, span) = monitor_bounds(&monitor);
+    let owner = parent.outer_size();
+    let frame = dialog.outer_size();
+    let inner = dialog.inner_size();
+    let fit = PhysicalSize::new(
+        inner
+            .width
+            .saturating_sub(frame.width.saturating_sub(span.width))
+            .max(1),
+        inner
+            .height
+            .saturating_sub(frame.height.saturating_sub(span.height))
+            .max(1),
+    );
+    if fit != inner {
+        let _ = dialog.request_inner_size(fit);
+    }
+    dialog.set_outer_position(PhysicalPosition::new(
+        dialog_axis(origin.x, owner.width, frame.width, start.x, span.width),
+        dialog_axis(origin.y, owner.height, frame.height, start.y, span.height),
+    ));
+}
+
 struct Packet(Update, Vec<u8>);
 struct Viewer {
     windows: BTreeMap<u32, Local>,
@@ -286,6 +345,9 @@ impl Viewer {
         let size = PhysicalSize::new(u32::from(info.w), u32::from(info.h));
         let parent = info.parent.and_then(|id| self.windows.get(&id));
         let position = parent.and_then(|p| {
+            if !info.popup {
+                return p.window.outer_position().ok();
+            }
             let orig = p.window.inner_position().ok()?;
             Some(PhysicalPosition::new(
                 orig.x + i32::from(info.x) - i32::from(p.info.x),
@@ -353,6 +415,11 @@ impl Viewer {
             attrs = attrs.with_override_redirect(true);
         }
         let window = Arc::new(el.create_window(attrs).map_err(describe)?);
+        if !info.popup
+            && let Some(p) = parent
+        {
+            place_dialog(&p.window, &window);
+        }
         let ctx = softbuffer::Context::new(window.clone()).map_err(describe)?;
         let surface = softbuffer::Surface::new(&ctx, window.clone()).map_err(describe)?;
         self.windows.insert(
@@ -661,6 +728,15 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         ready: false,
     };
     el.run_app(&mut viewer).map_err(describe)
+}
+
+#[test]
+fn remote_gui_dialog_placement_stays_on_the_owners_monitor() {
+    assert_eq!(dialog_axis(150, 1440, 800, 0, 1920), 470);
+    assert_eq!(dialog_axis(-200, 500, 800, 0, 1920), 0);
+    assert_eq!(dialog_axis(1500, 800, 800, 0, 1920), 1120);
+    assert_eq!(dialog_axis(-1540, 1200, 700, -1920, 1920), -1290);
+    assert_eq!(dialog_axis(200, 700, 1200, 40, 1000), 40);
 }
 
 #[test]

@@ -206,6 +206,71 @@ fn start(dir: &Path) -> io::Result<(Server, u16, UnixStream)> {
     Err(io::Error::other("No free virtual display"))
 }
 
+fn bus_address(dir: &Path) -> String {
+    format!("unix:path={}/bus", dir.display())
+}
+
+// A desktop session bus can send file choosers to a different display.
+// Let apps on this display talk to each other without importing the login
+// desktop's service activation directories. An auto-started portal can also
+// keep Xvfb alive after the last application and viewer close.
+fn start_bus(dir: &Path) -> io::Result<Server> {
+    let socket = dir.join("bus");
+    let _ = fs::remove_file(&socket);
+    let config = dir.join("bus.conf");
+    // The address contains only a fixed prefix, uid and hexadecimal session id.
+    fs::write(
+        &config,
+        format!(
+            r#"<busconfig>
+  <type>session</type>
+  <listen>{}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>"#,
+            bus_address(dir)
+        ),
+    )?;
+    let mut command = Command::new("dbus-daemon");
+    command
+        .arg("--nofork")
+        .arg(format!("--config-file={}", config.display()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    // SAFETY: prctl takes only scalar arguments. Do not leave a session bus
+    // running if the display supervisor is killed without running Drop.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut bus = Server(command.spawn()?);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if let Some(status) = bus.0.try_wait()? {
+            return Err(io::Error::other(format!(
+                "dbus-daemon exited with {status}"
+            )));
+        }
+        if let Ok(stream) = UnixStream::connect(&socket)
+            && peer(&stream)? == bus.0.id()
+        {
+            return Ok(bus);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Err(io::Error::other(
+        "Timed out starting the private session bus",
+    ))
+}
+
 pub(super) fn host(key: &str) -> io::Result<()> {
     let dir = directory(key)?;
     let _lock = exclusive(dir.join("host.lock"))?;
@@ -214,6 +279,9 @@ pub(super) fn host(key: &str) -> io::Result<()> {
     let listener = UnixListener::bind(&socket)?;
     listener.set_nonblocking(true)?;
     let (mut child, number, probe) = start(&dir)?;
+    let bus = start_bus(&dir)
+        .map_err(|e| eprintln!("Private session bus unavailable: {e}"))
+        .ok();
     let until = Instant::now() + Duration::from_secs(45);
     let mut startup_probe = Some(probe);
     while child.0.try_wait()?.is_none() && (startup_probe.is_none() || Instant::now() < until) {
@@ -253,7 +321,10 @@ pub(super) fn host(key: &str) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
+    drop(bus);
     drop(child);
+    let _ = fs::remove_file(dir.join("bus"));
+    let _ = fs::remove_file(dir.join("bus.conf"));
     let _ = fs::remove_file(socket);
     let _ = fs::remove_file(dir.join("authority"));
     Ok(())
@@ -349,6 +420,14 @@ pub(super) fn shell(key: &str) -> io::Result<()> {
         .envs(integration.env)
         .env("DISPLAY", format!(":{number}"))
         .env("XAUTHORITY", dir.join("authority"))
+        // Even when dbus-daemon is absent, give toolkits an explicit private
+        // address. Unsetting it lets them rediscover the login desktop's bus.
+        .env("DBUS_SESSION_BUS_ADDRESS", bus_address(&dir))
+        .env_remove("DBUS_SESSION_BUS_PID")
+        .env_remove("DBUS_SESSION_BUS_WINDOWID")
+        .env_remove("DBUS_STARTER_ADDRESS")
+        .env_remove("DBUS_STARTER_BUS_TYPE")
+        .env_remove("GTK_USE_PORTAL")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("WAYLAND_SOCKET")
         .env("XDG_SESSION_TYPE", "x11")

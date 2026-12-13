@@ -171,6 +171,13 @@ no system X server, GPU, extra listening port or internet access. The display
 runs where the headless service runs, including inside a scheduler allocation.
 A separate job on another node cannot use that display.
 
+New terminals on the same display share a private D-Bus session when
+`dbus-daemon` is available. This keeps file pickers in VTCode instead of
+sending them to the host's logged-in desktop. VTCode does not start desktop
+services on this bus. Apps that require a desktop portal and have no built-in
+dialog may not work. Without `dbus-daemon`, X11 apps can still use their
+own dialogs.
+
 When an application publishes an X11 window icon (`_NET_WM_ICON`), VTCode
 uses it for the local window and the Windows taskbar. The icon is sent
 when the window opens or reconnects and whenever the icon changes. Windows

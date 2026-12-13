@@ -17,6 +17,16 @@ tiles. It checks that adjacent copies combine across the window and that
 small edits across tile boundaries survive the next scroll.
 It does not use a desktop session or an installed X server.
 
+## File dialogs on a host with a desktop session
+
+Use an SSH host with a logged-in desktop. In a new remote GUI terminal,
+launch a fresh Code OSS instance with an isolated user data directory.
+Choose **File → Open Folder**, cancel the picker and repeat. Check that
+the picker opens on the client each time, that **Open File** also works,
+and that the editor accepts input after cancellation. Repeat with a second
+toolkit such as GTK. Close the apps and disconnect. Check that the private
+bus exits with Xvfb without ending the host's desktop session.
+
 ## Native window over SSH
 
 Build VTCode on both ends. Use a disposable workspace and an SSH host that
