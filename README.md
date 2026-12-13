@@ -56,6 +56,9 @@ Inline predictions from a separately downloaded language model, blended with pat
 ### Remote over SSH
 Save SSH targets, connect from the **Remote** sidebar, and edit, search, run Git and open terminals on the server as if it were local.
 
+### Built-in remote GUI
+Launch Linux X11 apps from the remote terminal and use them in native windows on your desktop. VTCode streams compressed updates over the same SSH connection. No VNC setup required. → [Enable remote GUI](docs/remote.md#remote-x11-windows)
+
 ### Workspaces and terminals
 Keep several folders open at once, each with its own tabs, terminals and agent chats. Save them as named workspaces. Drag tabs out into their own terminal windows.
 

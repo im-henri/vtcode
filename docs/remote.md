@@ -19,7 +19,7 @@ vtcode --remote user@host --remote-install-dir /opt/vtcode/bin --remote-folder '
 The install directory is the directory containing `vtcode`. Leave it unset to
 use the remote PATH. The folder defaults to the remote working directory. VTCode
 quotes the paths for a POSIX-style remote shell. Quote paths with spaces or a
-leading `~/` on the command line so your local sheI ll passes them through to VTCode.
+leading `~/` on the command line so your local shell passes them through to VTCode.
 
 ## Updating the server
 
