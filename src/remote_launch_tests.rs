@@ -2,6 +2,80 @@ use super::*;
 use ratatui::{Terminal, backend::TestBackend};
 
 #[test]
+fn remote_gui_sidebar_tracks_the_live_display_and_warns_when_reusing_a_workspace() {
+    use crate::{app::App, app_remote_targets::Action, gui::Mode};
+    let root = tempfile::tempdir().unwrap();
+    let mut remote = workspace::Workspace::new(super::super::tests::connection(
+        root.path(),
+        Arc::default(),
+        Arc::default(),
+    ));
+    let recipe = |gui| {
+        Arc::new(Recipe {
+            launch: crate::remote_targets::Target {
+                host: "dev".into(),
+                name: "dev".into(),
+                gui,
+                ..Default::default()
+            }
+            .launch()
+            .unwrap(),
+            cwd: root.path().to_owned(),
+            diagnostics: Default::default(),
+        })
+    };
+    remote.recipe = Some(recipe(Mode::Clipboard));
+    let mut app = App::new_deferred(remote.view_root.clone());
+    app.remote_workspace = Some(remote.clone());
+    app.remote_targets.path = Some(root.path().join("remote-targets.json"));
+    app.open_remote_sidebar();
+    app.explorer_width = 38;
+    let sidebar = |app: &mut App| {
+        let mut terminal = Terminal::new(TestBackend::new(120, 35)).unwrap();
+        terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>()
+    };
+    assert!(sidebar(&mut app).contains("GUI stopped"));
+    remote.client.set_gui_session(Some("test".into()));
+    assert!(sidebar(&mut app).contains("GUI ready · Clipboard shared"));
+    assert!(
+        app.remote_targets
+            .hits
+            .iter()
+            .any(|(_, action)| *action == Action::NewTerminal)
+    );
+    let mut requested = remote.clone();
+    requested.recipe = Some(recipe(Mode::Off));
+    app.workspaces.remote_ready.push_back((requested, true));
+    app.poll_workspace_requests();
+    assert!(
+        app.notification_history
+            .iter()
+            .any(|n| n.0.contains("clipboard sharing on"))
+    );
+    let target = remote.recipe.as_ref().unwrap().target().unwrap();
+    app.begin_remote_target_form(target.clone(), Some(target));
+    crate::ui_remote_targets::activate(&mut app, Action::ToggleGui);
+    assert!(sidebar(&mut app).contains("Save, then close and reopen"));
+    app.close_remote_target_form();
+    remote.client.set_gui_session(None);
+    assert!(!sidebar(&mut app).contains("GUI ready"));
+    assert!(
+        !app.remote_targets
+            .hits
+            .iter()
+            .any(|(_, action)| *action == Action::NewTerminal)
+    );
+    remote.disconnect();
+}
+
+#[test]
 fn remote_gui_input_mode_follows_ssh_tty_options() {
     let launch = |args: &[&str]| {
         Launch::parse(args.iter().map(OsString::from))

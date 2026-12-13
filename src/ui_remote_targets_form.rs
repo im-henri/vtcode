@@ -3,13 +3,14 @@ use super::*;
 use ratatui::{layout::Margin, widgets::Borders};
 
 const COLUMN_GAP: u16 = 5;
-const TWO_COLUMN_WIDTH: u16 = 78;
+const TWO_COLUMN_WIDTH: u16 = 70;
 
 enum Row {
     Section(&'static str),
     Label(usize, &'static str),
     Input(usize, &'static str),
     Hint(String),
+    Note(String),
     Mode(LaunchMode),
     Advanced,
     Toggle(usize, bool, &'static str, Action),
@@ -100,6 +101,74 @@ fn mode_width(mode: LaunchMode) -> u16 {
     mode_label(mode).width() as u16 + 6
 }
 
+fn remote_apps(rows: &mut Rows, form: &Form, [left, right]: [u16; 2]) {
+    let enabled = form.gui.enabled();
+    let sharing = form.gui == crate::gui::Mode::Clipboard;
+    let width = if right == 0 {
+        left
+    } else {
+        left + COLUMN_GAP + right
+    };
+    let gui = Row::Toggle(Form::GUI, enabled, "Enable remote GUI", Action::ToggleGui);
+    let clipboard = Row::Toggle(
+        Form::CLIPBOARD,
+        sharing,
+        "Share text clipboard",
+        Action::ToggleClipboard,
+    );
+    let description = "X11 apps run on the Linux host. Their windows open on this desktop.";
+    let privacy = if sharing {
+        "Remote apps can read and replace text you copy in any local app."
+    } else {
+        "If enabled, remote apps can read and replace local clipboard text."
+    };
+    rows.push([Row::Section("Remote apps"), Row::Gap]);
+    if enabled && right > 0 {
+        rows.push([gui, clipboard]);
+        let hints = |text, w: u16| {
+            App::wrap_setting_text_for_width(text, w as usize)
+                .into_iter()
+                .map(Row::Hint)
+        };
+        let mut a = hints(description, left);
+        let mut b = hints(privacy, right);
+        rows.extend(
+            (0..a.len().max(b.len()))
+                .map(|_| [a.next().unwrap_or(Row::Gap), b.next().unwrap_or(Row::Gap)]),
+        );
+    } else {
+        rows.push([gui, Row::Gap]);
+        note(rows, description, width);
+        if enabled {
+            rows.push([Row::Gap, Row::Gap]);
+            rows.push([clipboard, Row::Gap]);
+            note(rows, privacy, width);
+        }
+    }
+    if enabled {
+        rows.push([Row::Gap, Row::Gap]);
+        note(
+            rows,
+            "Use a matching VTCode build on x86-64 Linux. No separate X server is needed.",
+            width,
+        );
+        note(
+            rows,
+            "After connecting, choose Terminal → New Terminal and run the app command.",
+            width,
+        );
+    }
+    rows.push([Row::Gap, Row::Gap]);
+}
+
+fn note(rows: &mut Rows, text: &str, width: u16) {
+    rows.extend(
+        App::wrap_setting_text_for_width(text, width.max(1) as usize)
+            .into_iter()
+            .map(|s| [Row::Note(s), Row::Gap]),
+    );
+}
+
 fn rows(form: &Form, widths: [u16; 2], inline_modes: bool) -> Rows {
     use LaunchMode::{FullCommand, Generated};
     let mut rows = vec![[Row::Section("Launch mode"), Row::Gap]];
@@ -117,13 +186,13 @@ fn rows(form: &Form, widths: [u16; 2], inline_modes: bool) -> Rows {
             field::NAME,
             "Target name",
             "Development",
-            "The name shown in Remote Explorer.",
+            "Shown in Remote Explorer.",
         ),
         (
             field::HOST,
             "SSH host",
             "user@hostname or SSH alias",
-            "Uses your SSH config, keys and agent.",
+            "Uses your SSH config and keys.",
         ),
     ];
     let launch: (&str, &[Field]) = match form.launch_mode {
@@ -134,13 +203,13 @@ fn rows(form: &Form, widths: [u16; 2], inline_modes: bool) -> Rows {
                     field::FOLDER,
                     "Project folder (optional)",
                     "~/project",
-                    "Blank opens the remote working directory.",
+                    "Blank uses the working directory.",
                 ),
                 (
                     field::INSTALL_DIR,
                     "VTCode install directory",
                     "/opt/vtcode/bin",
-                    "Directory containing vtcode. Blank uses the remote PATH.",
+                    "Leave blank if vtcode is on the remote PATH.",
                 ),
             ],
         ),
@@ -155,6 +224,7 @@ fn rows(form: &Form, widths: [u16; 2], inline_modes: bool) -> Rows {
         ),
     };
     append_sections(&mut rows, [("SSH connection", connection), launch], widths);
+    remote_apps(&mut rows, form, widths);
     rows.push([Row::Advanced, Row::Gap]);
     if form.advanced {
         rows.push([Row::Gap, Row::Gap]);
@@ -163,8 +233,12 @@ fn rows(form: &Form, widths: [u16; 2], inline_modes: bool) -> Rows {
             &[(
                 field::SSH_COMMAND,
                 "Local SSH command",
-                "ssh -e none -tt -p 2222",
-                "Overrides the local SSH executable and flags.",
+                "Use default SSH options",
+                if form.gui.enabled() {
+                    "Overrides SSH and its flags. Remote apps do not need -X or -Y."
+                } else {
+                    "Overrides the local SSH executable and flags."
+                },
             )],
         );
         let sections = match form.launch_mode {
@@ -191,26 +265,6 @@ fn rows(form: &Form, widths: [u16; 2], inline_modes: bool) -> Rows {
             FullCommand => [ssh, ("", &[])],
         };
         append_sections(&mut rows, sections, widths);
-        rows.push([
-            Row::Toggle(
-                Form::GUI,
-                form.gui.enabled(),
-                "Show remote X11 windows locally",
-                Action::ToggleGui,
-            ),
-            Row::Gap,
-        ]);
-        if form.gui.enabled() {
-            rows.push([
-                Row::Toggle(
-                    Form::CLIPBOARD,
-                    form.gui == crate::gui::Mode::Clipboard,
-                    "Share text clipboard with remote apps",
-                    Action::ToggleClipboard,
-                ),
-                Row::Gap,
-            ]);
-        }
     }
     rows
 }
@@ -332,15 +386,33 @@ pub(crate) fn draw_form_tab(f: &mut Frame, app: &mut App, area: Rect) {
     };
     let help_rows = u16::from(content.height >= button_rows + header_rows + 8);
     let footer_gap = u16::from(content.height >= button_rows + header_rows + 4);
-    let errors = form.error.as_ref().map_or_else(Vec::new, |error| {
-        App::wrap_setting_text_for_width(error, content.width.max(1) as usize)
+    let message = form.error.as_deref().or_else(|| {
+        let original = form.original.as_ref()?;
+        if original.gui == form.gui || original.host != form.fields[field::HOST].text.trim() {
+            return None;
+        }
+        let connection = app.remote_target_connection(original)?;
+        use crate::app_remote_targets::ConnectionStatus;
+        matches!(
+            connection.status,
+            ConnectionStatus::Current | ConnectionStatus::Connected
+        )
+        .then_some("Save, then close and reopen this workspace in Remote to apply GUI changes.")
     });
-    let error_rows = (errors.len().min(3) as u16).min(
+    let messages = message.map_or_else(Vec::new, |text| {
+        App::wrap_setting_text_for_width(text, content.width.max(1) as usize)
+    });
+    let message_style = if form.error.is_some() {
+        style.fg(app.colors.ui.error_text_color(bg))
+    } else {
+        accent
+    };
+    let message_rows = (messages.len().min(3) as u16).min(
         content
             .height
             .saturating_sub(header_rows + button_rows + help_rows + footer_gap + 2),
     );
-    let footer_rows = (button_rows + help_rows + error_rows + footer_gap).min(content.height);
+    let footer_rows = (button_rows + help_rows + message_rows + footer_gap).min(content.height);
 
     if header_rows > 0 {
         line(
@@ -391,14 +463,56 @@ pub(crate) fn draw_form_tab(f: &mut Frame, app: &mut App, area: Rect) {
                 _ => false,
             })
         }) {
-            let top = position.saturating_sub(usize::from(focus < field::COUNT && body.height > 1));
-            let bottom = position + 1;
+            // Keep the explanation with its control, including when enabling
+            // remote apps reveals the clipboard choice below the fold.
+            let height = body.height as usize;
+            let context = matches!(focus, Form::GUI | Form::CLIPBOARD);
+            let mut top = position
+                .saturating_sub(usize::from((focus < field::COUNT || context) && height > 1));
+            let mut bottom = position + 1;
+            if context {
+                let end = layout
+                    .iter()
+                    .position(|row| matches!(row[0], Row::Advanced))
+                    .unwrap_or(layout.len());
+                bottom = end.saturating_sub(1).min(position + height);
+                top = top.max(bottom.saturating_sub(height));
+            }
             if top < scroll {
                 scroll = top;
-            } else if bottom > scroll + body.height as usize {
-                scroll = bottom.saturating_sub(body.height as usize);
+            } else if bottom > scroll + height {
+                scroll = bottom.saturating_sub(height);
             }
         }
+    }
+    // Keep the setting discoverable even when the form becomes a long
+    // single column. This shortcut only scrolls to the checkbox.
+    if header_rows > 0
+        && body.height > 0
+        && content.width >= 33
+        && let Some(i) = layout
+            .iter()
+            .position(|row| matches!(row[0], Row::Toggle(Form::GUI, ..)))
+        && !(scroll..scroll + body.height as usize).contains(&i)
+    {
+        let name = if content.width >= 42 {
+            "Remote GUI"
+        } else {
+            "GUI"
+        };
+        let state = if form.gui.enabled() { "on" } else { "off" };
+        let arrow = if i < scroll { "↑" } else { "↓" };
+        let label = format!("{name} {state} {arrow}");
+        let width = label.width() as u16 + 4;
+        form_button(
+            f,
+            app,
+            Rect::new(content.right() - width, content.y, width, 1),
+            &label,
+            Action::ShowGuiSettings,
+            false,
+            false,
+        );
     }
     if interactive {
         let form = app.remote_targets.form.as_mut().unwrap();
@@ -439,6 +553,7 @@ pub(crate) fn draw_form_tab(f: &mut Frame, app: &mut App, area: Rect) {
                     );
                 }
                 Row::Hint(hint) => line(f, column, y, hint.as_str(), dim),
+                Row::Note(text) => line(f, body, y, text.as_str(), dim),
                 Row::Input(id, placeholder) => {
                     input(f, app, column, TextInputId::RemoteTarget(*id), placeholder)
                 }
@@ -475,15 +590,25 @@ pub(crate) fn draw_form_tab(f: &mut Frame, app: &mut App, area: Rect) {
                     false,
                     focused && focus == Form::ADVANCED,
                 ),
-                Row::Toggle(id, checked, text, action) => form_button(
-                    f,
-                    app,
-                    Rect::new(body.x, y, body.width.min(text.width() as u16 + 8), 1),
-                    &format!("[{}] {text}", if *checked { 'x' } else { ' ' }),
-                    *action,
-                    false,
-                    focused && focus == *id,
-                ),
+                Row::Toggle(id, checked, text, action) => {
+                    let area = Rect::new(column.x, y, column.width.min(text.width() as u16 + 7), 1);
+                    let selected = focused && focus == *id;
+                    let hovered =
+                        interactive && area.contains((app.mouse_col, app.mouse_row).into());
+                    let mut style =
+                        app.colors
+                            .ui
+                            .button_style(bg, false, selected || hovered, true);
+                    if selected {
+                        style = style.add_modifier(Modifier::BOLD);
+                    }
+                    let mark = if *checked { 'x' } else { ' ' };
+                    let cursor = if selected { '›' } else { ' ' };
+                    line(f, area, y, format!("{cursor} [{mark}] {text} "), style);
+                    if interactive {
+                        app.remote_targets.form_hits.push((area, *action));
+                    }
+                }
                 Row::Gap => {}
             }
         }
@@ -510,13 +635,13 @@ pub(crate) fn draw_form_tab(f: &mut Frame, app: &mut App, area: Rect) {
             Rect::new(content.x, body.bottom(), content.width, 1),
         );
     }
-    for (offset, error) in errors.iter().take(error_rows as usize).enumerate() {
+    for (offset, text) in messages.iter().take(message_rows as usize).enumerate() {
         line(
             f,
             content,
             body.bottom() + footer_gap + offset as u16,
-            error.as_str(),
-            style.fg(app.colors.ui.error_text_color(bg)),
+            text.as_str(),
+            message_style,
         );
     }
     let button_y = content
@@ -542,6 +667,12 @@ pub(crate) fn draw_form_tab(f: &mut Frame, app: &mut App, area: Rect) {
             "Reload replaces this draft. Save a Copy keeps both."
         } else if focused && focus == Form::LAUNCH_MODE {
             "←/→ Change mode · Tab Next"
+        } else if focused && matches!(focus, Form::GUI | Form::CLIPBOARD) {
+            if content.width < 49 {
+                "Space Toggle · Tab Next"
+            } else {
+                "Space Toggle · Tab Next · Ctrl+Enter Connect"
+            }
         } else if content.width < 49 {
             "Tab Next · Ctrl+S Save"
         } else {

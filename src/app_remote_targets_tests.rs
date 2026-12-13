@@ -41,7 +41,10 @@ fn remote_gui_settings_follow_the_target_and_reset_clipboard_on_disable() {
     let (_temp, mut app) = fixture();
     add(&mut app, "GUI", "example");
     key(&mut app, KeyCode::F(2));
-    crate::ui_remote_targets::activate(&mut app, Action::Advanced);
+    let screen = draw(&mut app, 120, 35);
+    assert!(screen.contains("[ ] Enable remote GUI"));
+    assert!(!screen.contains("Share text clipboard"));
+    assert!(!screen.contains("Local SSH command"));
     for _ in 0..4 {
         key(&mut app, KeyCode::Tab);
     }
@@ -61,8 +64,11 @@ fn remote_gui_settings_follow_the_target_and_reset_clipboard_on_disable() {
     );
     key(&mut app, KeyCode::F(2));
     let screen = draw(&mut app, 132, 52);
-    assert!(screen.contains("[x] Show remote X11 windows locally"));
+    assert!(screen.contains("[x] Enable remote GUI"));
     assert!(screen.contains("[x] Share text clipboard"));
+    assert!(screen.contains("Remote apps can read and replace"));
+    assert!(screen.contains("Terminal → New Terminal"));
+    assert!(!app.remote_targets.form.as_ref().unwrap().advanced);
     crate::ui_remote_targets::activate(&mut app, Action::ToggleGui);
     assert!(!draw(&mut app, 132, 52).contains("Share text clipboard"));
     key(&mut app, KeyCode::Char(' '));
@@ -70,6 +76,88 @@ fn remote_gui_settings_follow_the_target_and_reset_clipboard_on_disable() {
         app.remote_targets.form.as_ref().unwrap().target().gui,
         Mode::Windows
     );
+}
+
+#[test]
+fn remote_gui_compact_shortcut_reveals_settings_without_enabling_sharing() {
+    use crate::gui::Mode;
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let (_temp, mut app) = fixture();
+    app.explorer_width = 38;
+    app.edit_remote_target(None, false);
+    let click = |app: &mut App, wanted| {
+        let area = app
+            .remote_targets
+            .form_hits
+            .iter()
+            .find_map(|(area, action)| (*action == wanted).then_some(*area))
+            .unwrap();
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            crate::mouse::handle_mouse(
+                app,
+                MouseEvent {
+                    kind,
+                    column: area.x + area.width / 2,
+                    row: area.y,
+                    modifiers: KeyModifiers::NONE,
+                },
+            );
+        }
+    };
+    assert!(draw(&mut app, 80, 24).contains("GUI off ↓"));
+    click(&mut app, Action::ShowGuiSettings);
+    assert!(draw(&mut app, 80, 24).contains("[ ] Enable remote GUI"));
+    assert_eq!(app.remote_targets.form.as_ref().unwrap().gui, Mode::Off);
+    click(&mut app, Action::ToggleGui);
+    let screen = draw(&mut app, 80, 24);
+    assert!(screen.contains("[ ] Share text clipboard"));
+    assert!(screen.contains("Space Toggle"));
+    assert_eq!(app.remote_targets.form.as_ref().unwrap().gui, Mode::Windows);
+    click(&mut app, Action::ToggleClipboard);
+    assert!(draw(&mut app, 80, 24).contains("[x] Share text clipboard"));
+    key(&mut app, KeyCode::BackTab);
+    key(&mut app, KeyCode::Char(' '));
+    assert!(!draw(&mut app, 80, 24).contains("Share text clipboard"));
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(
+        app.remote_targets.form.as_ref().unwrap().focus,
+        Form::ADVANCED
+    );
+    crate::ui_remote_targets::activate(&mut app, Action::LaunchMode(LaunchMode::FullCommand));
+    draw(&mut app, 140, 38);
+    click(&mut app, Action::ToggleGui);
+    draw(&mut app, 140, 38);
+    click(&mut app, Action::ToggleClipboard);
+    assert_eq!(
+        app.remote_targets.form.as_ref().unwrap().target().gui,
+        Mode::Clipboard
+    );
+    crate::ui_remote_targets::activate(&mut app, Action::Advanced);
+    crate::ui_remote_targets::activate(&mut app, Action::Advanced);
+    assert!(draw(&mut app, 140, 38).contains("[x] Share text clipboard"));
+}
+
+#[test]
+fn remote_gui_target_and_sign_in_distinguish_clipboard_access_and_failed_setup() {
+    let (_temp, mut app) = fixture();
+    add(&mut app, "Lab", "dev");
+    app.remote_targets.store.as_mut().unwrap().targets[0].gui = crate::gui::Mode::Windows;
+    assert!(draw(&mut app, 120, 35).contains("GUI"));
+    let hint = crate::ui_remote_targets::hover_text(&app, Action::Select(0));
+    assert!(hint.contains("Remote GUI on · Clipboard off"));
+    preview_login(&mut app);
+    app.remote_targets.attempt.as_mut().unwrap().target.gui = crate::gui::Mode::Clipboard;
+    let screen = draw(&mut app, 140, 35);
+    assert!(screen.contains("Remote GUI on · Clipboard shared"));
+    assert!(screen.contains("Passwords and passphrases are hidden"));
+    app.remote_targets.attempt.as_mut().unwrap().error = Some("Remote GUI: No display".into());
+    let screen = draw(&mut app, 140, 35);
+    assert!(screen.contains("Remote GUI: No display"));
+    assert!(screen.contains("To connect without remote apps"));
+    assert!(screen.contains("Edit Target"));
 }
 
 #[test]
@@ -91,6 +179,8 @@ fn keyboard_form_creates_edits_and_reloads_a_target_without_touching_local_buffe
     assert!(app.paste_into_focused_text_input("/work/project λ"));
     key(&mut app, KeyCode::Tab);
     assert!(app.paste_into_focused_text_input("~/opt/VT Code"));
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(app.remote_targets.form.as_ref().unwrap().focus, Form::GUI);
     key(&mut app, KeyCode::Tab);
     assert!(app.focused_text_input_id().is_none());
     key(&mut app, KeyCode::Enter);
@@ -392,7 +482,14 @@ fn remote_sidebar_and_forms_fit_small_viewports_and_restore_from_the_session() {
         draw(&mut app, width, height);
         app.edit_remote_target(Some(0), false);
         app.remote_targets.form.as_mut().unwrap().advanced = true;
+        app.remote_targets.form.as_mut().unwrap().gui = crate::gui::Mode::Clipboard;
         draw(&mut app, width, height);
+        assert!(
+            app.remote_targets
+                .form_hits
+                .iter()
+                .all(|(area, _)| area.intersection(Rect::new(0, 0, width, height)) == *area)
+        );
         app.close_remote_target_form();
         assert!(app.remote_targets.form.is_none());
     }
@@ -1210,9 +1307,23 @@ fn remote_target_ui_previews() {
             .unwrap();
         }
     }
+    app.remote_targets.store.as_mut().unwrap().targets[1].gui = crate::gui::Mode::Windows;
     capture(&mut app, "remote-sidebar", 120, 35);
     app.edit_remote_target(Some(0), false);
     capture(&mut app, "remote-target-form", 120, 35);
+    capture(&mut app, "remote-target-compact", 80, 24);
+    crate::ui_remote_targets::activate(&mut app, Action::ToggleGui);
+    capture(&mut app, "remote-target-gui", 120, 35);
+    capture(&mut app, "remote-target-gui-wide", 150, 40);
+    for (name, width, height) in [
+        ("remote-target-gui-compact", 80, 24),
+        ("remote-target-gui-small", 60, 18),
+    ] {
+        app.remote_targets.form.as_mut().unwrap().reveal = true;
+        capture(&mut app, name, width, height);
+    }
+    crate::ui_remote_targets::activate(&mut app, Action::ToggleGui);
+    app.focus_text_input(TextInputId::RemoteTarget(field::NAME));
     app.remote_targets.form.as_mut().unwrap().advanced = true;
     capture(&mut app, "remote-target-advanced", 120, 35);
     capture(&mut app, "remote-target-small", 60, 18);
@@ -1225,6 +1336,7 @@ fn remote_target_ui_previews() {
     capture(&mut app, "remote-target-validation", 120, 35);
     app.close_remote_target_form();
     preview_login(&mut app);
+    app.remote_targets.attempt.as_mut().unwrap().target.gui = crate::gui::Mode::Windows;
     capture(&mut app, "remote-target-sign-in", 120, 35);
     capture(&mut app, "remote-target-sign-in-small", 80, 24);
     app.remote_targets.attempt.as_mut().unwrap().error =

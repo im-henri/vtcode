@@ -16,6 +16,14 @@ use ratatui::{
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr;
 
+fn gui_label(gui: crate::gui::Mode) -> &'static str {
+    match gui {
+        crate::gui::Mode::Off => "Remote GUI off",
+        crate::gui::Mode::Windows => "Remote GUI on · Clipboard off",
+        crate::gui::Mode::Clipboard => "Remote GUI on · Clipboard shared",
+    }
+}
+
 pub(crate) fn line(f: &mut Frame, area: Rect, y: u16, value: impl Into<String>, style: Style) {
     if y < area.bottom() && area.width > 0 {
         f.render_widget(
@@ -69,6 +77,10 @@ fn enabled(app: &App, action: Action) -> bool {
         | Action::Remove(_)
         | Action::SaveCurrent => app.remote_targets.can_edit(),
         Action::Connect(_) => !app.workspace_opening() && app.workspaces.exit.is_none(),
+        Action::NewTerminal => app
+            .remote_workspace
+            .as_ref()
+            .is_some_and(|r| r.client.gui_ready()),
         Action::Save(_) => !app
             .remote_targets
             .form
@@ -140,6 +152,9 @@ pub(crate) fn activate(app: &mut App, action: Action) {
         Action::ReloadForm => app.reload_remote_target_form(),
         Action::SaveCopy => app.save_remote_target_copy(),
         Action::SaveCurrent => app.save_current_remote_target(),
+        Action::NewTerminal => {
+            app.execute_palette_command("new_terminal");
+        }
         Action::Status => {
             app.execute_palette_command("remote_connection_status");
         }
@@ -204,6 +219,12 @@ pub(crate) fn activate(app: &mut App, action: Action) {
             app.remote_targets.form_hits.clear();
             app.remove_text_input_regions(|id| matches!(id, TextInputId::RemoteTarget(_)));
         }
+        Action::ShowGuiSettings => {
+            if let Some(form) = &mut app.remote_targets.form {
+                form.focus = Form::GUI;
+                form.reveal = true;
+            }
+        }
         Action::ToggleGui | Action::ToggleClipboard => {
             use crate::gui::Mode;
             if let Some(form) = &mut app.remote_targets.form {
@@ -225,6 +246,7 @@ pub(crate) fn activate(app: &mut App, action: Action) {
                 form.reveal = true;
             }
             app.remote_targets.form_hits.clear();
+            app.remove_text_input_regions(|id| matches!(id, TextInputId::RemoteTarget(_)));
         }
         Action::Advanced => {
             if let Some(form) = &mut app.remote_targets.form {
@@ -483,8 +505,11 @@ pub(crate) fn hover_text(app: &App, action: Action) -> String {
                     &target.folder
                 };
                 format!(
-                    "{}\nSSH: {}\nFolder: {}\nEnter Open · F2 Edit · Shift+F10 Actions",
-                    target.name, target.host, folder
+                    "{}\nSSH: {}\nFolder: {}\n{}\nEnter Open · F2 Edit · Shift+F10 Actions",
+                    target.name,
+                    target.host,
+                    folder,
+                    gui_label(target.gui)
                 )
             })
             .unwrap_or_default(),
@@ -492,6 +517,7 @@ pub(crate) fn hover_text(app: &App, action: Action) -> String {
             "Close this remote workspace; other open workspaces stay available".into()
         }
         Action::Status => "Show SSH connection status and diagnostics".into(),
+        Action::NewTerminal => "Open a remote terminal to run an X11 app".into(),
         Action::SaveCurrent => "Save the current SSH connection as a reusable target".into(),
         _ => String::new(),
     }
@@ -881,6 +907,11 @@ pub(crate) fn form_key(app: &mut App, key: KeyEvent) -> bool {
             };
             activate(app, action);
         }
+        KeyCode::Char(' ')
+            if form.focus >= field::COUNT && key.kind == crossterm::event::KeyEventKind::Repeat =>
+        {
+            return true;
+        }
         KeyCode::Char(' ') if form.focus == Form::ADVANCED => activate(app, Action::Advanced),
         KeyCode::Char(' ') if form.focus == Form::GUI => activate(app, Action::ToggleGui),
         KeyCode::Char(' ') if form.focus == Form::CLIPBOARD => {
@@ -1254,6 +1285,30 @@ fn draw_connection(f: &mut Frame, app: &mut App, content: Rect, style: Style, fo
         );
     }
     let mut terminal_y = content.y + if failed { 5 } else { 3 };
+    if attempt.target.gui.enabled() && terminal_y + 4 < footer_y {
+        let hint = if attempt
+            .error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("Remote GUI:"))
+        {
+            "To connect without remote apps, choose Edit Target and uncheck Enable remote GUI."
+        } else {
+            gui_label(attempt.target.gui)
+        };
+        let lines = App::wrap_setting_text_for_width(hint, content.width.max(1) as usize);
+        if lines.len() + 3 < footer_y.saturating_sub(terminal_y) as usize {
+            for text in lines {
+                line(
+                    f,
+                    content,
+                    terminal_y,
+                    text,
+                    style.add_modifier(Modifier::BOLD),
+                );
+                terminal_y += 1;
+            }
+        }
+    }
     if !failed && terminal_y < footer_y {
         let help = "Passwords and passphrases are hidden by SSH. Type, then Enter. Ctrl+V pastes; Esc cancels.";
         let lines = App::wrap_setting_text_for_width(help, content.width.max(1) as usize);

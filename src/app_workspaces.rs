@@ -624,6 +624,9 @@ impl App {
                 if show {
                     self.switch_workspace(id);
                 }
+                if let Some(remote) = &folder.remote {
+                    self.check_reused_gui(id, remote);
+                }
                 id
             } else {
                 let mut next = folder
@@ -631,6 +634,14 @@ impl App {
                     .into_app_with_remote(self.background.wake_handle(), folder.remote);
                 next.workspace_visible = show;
                 next.start_workspace_services();
+                if selected
+                    && next
+                        .remote_workspace
+                        .as_ref()
+                        .is_some_and(|r| r.client.gui_ready())
+                {
+                    next.notify("Remote GUI ready. Choose Terminal → New Terminal to run an app.");
+                }
                 if show {
                     self.insert_workspace(next);
                     self.workspaces.active
@@ -721,13 +732,43 @@ impl App {
         true
     }
 
+    // The same folder can already be open under different GUI settings.
+    // Reusing its buffers also keeps its original display and clipboard.
+    fn check_reused_gui(&mut self, id: u64, requested: &crate::remote::workspace::Workspace) {
+        let current = if self.workspaces.active == id {
+            Some(&*self)
+        } else {
+            self.workspaces
+                .parked
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| &*p.app)
+        };
+        let Some(existing) = current.and_then(|app| app.remote_workspace.as_ref()) else {
+            return;
+        };
+        let (Some(active), Some(request)) = (&existing.recipe, &requested.recipe) else {
+            return;
+        };
+        if active.gui_mode() != request.gui_mode() {
+            let state = match active.gui_mode() {
+                crate::gui::Mode::Off => "remote GUI off",
+                crate::gui::Mode::Windows => "remote GUI on and clipboard sharing off",
+                crate::gui::Mode::Clipboard => "clipboard sharing on",
+            };
+            self.notify_warn(format!("This workspace is already open with {state}. Close it in Remote, then connect again to apply the new settings."));
+        }
+    }
+
     fn begin_open_remote_target(
         &mut self,
         remote: crate::remote::workspace::Workspace,
         foreground: bool,
     ) -> bool {
         if let Some(id) = self.find_open_workspace(&remote.view_root) {
-            return foreground && self.switch_workspace(id);
+            let switched = foreground && self.switch_workspace(id);
+            self.check_reused_gui(id, &remote);
+            return switched;
         }
         let record = self.workspaces.last.path.clone();
         let catalog = self.workspaces.sets.path.clone();

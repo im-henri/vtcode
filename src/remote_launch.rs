@@ -98,6 +98,10 @@ pub(crate) struct Recipe {
     pub(crate) diagnostics: super::diagnostics::Log,
 }
 impl Recipe {
+    pub(crate) fn gui_mode(&self) -> crate::gui::Mode {
+        self.launch.startup.gui
+    }
+
     pub(crate) fn matches(&self, launch: &Launch) -> bool {
         self.launch == *launch
     }

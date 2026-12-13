@@ -58,6 +58,7 @@ to manage saved targets. Choose **+ Add** to open the **Add Remote Target** tab.
 Enter a name and SSH host or config alias, then fill in **Project folder** and
 **VTCode install directory** as needed. Enter paths directly, including any
 spaces. You can switch to other tabs while the setup tab holds your draft.
+To open Linux app windows on this desktop, see [Remote apps](#remote-x11-windows).
 **Save & Connect** opens the workspace. **Save** keeps the target for later.
 SSH authentication appears in a sign-in tab.
 
@@ -140,15 +141,30 @@ Use `F1` for the command palette if its other shortcut is intercepted.
 
 ## Remote X11 windows
 
-On Windows or an X11/XWayland Linux desktop, turn on **Show remote X11 windows
-locally** under **Advanced** in a saved target. For a one-off connection, run
+Run an X11 app on an x86-64 Linux host and use its windows on your Windows
+or X11/XWayland Linux desktop.
+
+1. In **Remote**, choose **+** to add an SSH target or **Edit** to change one.
+   Enter the target name, SSH host and any project or install paths.
+2. Under **Remote apps**, select **Enable remote GUI**. On a small screen,
+   the **GUI** arrow beside the title jumps to these settings. Leave **Share
+   text clipboard** off unless you trust the host with your clipboard.
+3. Choose **Save & Connect** and sign in. The **GUI** label in the target list
+   indicates a saved preference. **GUI ready** on the current connection
+   means the display is available.
+4. Choose **Terminal → New Terminal** and run the installed app's command.
+   Each window appears on your desktop with **VTCode Remote** in its title.
+
+Saving settings keeps existing connections running with their previous
+settings. If the workspace is already open, save the target, close that
+workspace in **Remote**, then connect again.
+
+For a one-off connection, run
 
 ```sh
 vtcode --remote user@host --remote-gui
 ```
 
-Open a new VTCode terminal on the remote host and run an X11 application as
-usual. Each window appears on your desktop with **VTCode Remote** in its title.
 The application and its libraries must already be on the host. A matching
 x86-64 Linux VTCode includes Xvfb, its keyboard maps and core fonts. It needs
 no system X server, GPU, extra listening port or internet access. The display
@@ -187,7 +203,7 @@ On Windows, direct GUI connections use a private console for SSH sign-in
 and a separate pipe for the protocol. You can still answer SSH prompts in
 VTCode without allocating a remote SSH terminal.
 
-**Share text clipboard with remote apps** or `--remote-gui=clipboard` enables
+**Share text clipboard** or `--remote-gui=clipboard` enables
 automatic two-way sharing of text up to 1 MiB. This includes text already on
 your clipboard and text copied in unrelated apps. Only use it with a trusted
 host. Sharing is off by default. Apps on the same display share an X11 trust

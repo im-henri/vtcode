@@ -19,7 +19,12 @@ fn current_connection(f: &mut Frame, app: &mut App, area: Rect, y: u16) -> u16 {
         return y;
     }
     let connected = remote.client.connected();
+    let gui_ready = remote.client.gui_ready();
     let recipe = remote.recipe.as_ref().and_then(|recipe| recipe.target());
+    let gui = remote
+        .recipe
+        .as_ref()
+        .map_or(crate::gui::Mode::Off, |recipe| recipe.gui_mode());
     let saved = app
         .remote_targets
         .store
@@ -84,10 +89,22 @@ fn current_connection(f: &mut Frame, app: &mut App, area: Rect, y: u16) -> u16 {
             },
             style.fg(dim),
         );
+        let show_gui = connected && (gui_ready || gui.enabled());
+        if show_gui {
+            let status = if !gui_ready {
+                "GUI stopped · Close and reopen"
+            } else if gui == crate::gui::Mode::Clipboard {
+                "GUI ready · Clipboard shared"
+            } else {
+                "GUI ready · Clipboard off"
+            };
+            line(f, area, y + 2, status, style);
+        }
+        let actions_y = y + 2 + u16::from(show_gui);
         button(
             f,
             app,
-            Rect::new(area.x, y + 2, area.width.min(15), 1),
+            Rect::new(area.x, actions_y, area.width.min(15), 1),
             if saved.is_some() {
                 "Connection"
             } else {
@@ -102,7 +119,26 @@ fn current_connection(f: &mut Frame, app: &mut App, area: Rect, y: u16) -> u16 {
             false,
             false,
         );
-        y + 4
+        if gui_ready {
+            let (x, row) = if area.width >= 32 {
+                (area.x + 16, actions_y)
+            } else {
+                (area.x, actions_y + 1)
+            };
+            button(
+                f,
+                app,
+                Rect::new(x, row, 16.min(area.width), 1),
+                "New Terminal",
+                Action::NewTerminal,
+                true,
+                false,
+                false,
+            );
+            row + 2
+        } else {
+            actions_y + 2
+        }
     } else {
         y + 2
     }
@@ -407,9 +443,19 @@ pub(crate) fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
             .colors
             .ui
             .readable_foreground(dim, row_style.bg.unwrap_or(bg), 4.5);
+        let badge = target.gui.enabled() && row_width >= 12;
+        if badge {
+            line(
+                f,
+                Rect::new(list.x + row_width - 3, y + 1, 3, 1),
+                y + 1,
+                "GUI",
+                row_style.add_modifier(Modifier::BOLD),
+            );
+        }
         line(
             f,
-            Rect::new(list.x, y + 1, row_width, 1),
+            Rect::new(list.x, y + 1, row_width - if badge { 4 } else { 0 }, 1),
             y + 1,
             detail,
             row_style.fg(detail_fg),

@@ -1106,6 +1106,9 @@ impl Client {
     pub(crate) fn set_gui_session(&self, key: Option<String>) {
         *self.0.gui_session.lock().unwrap() = key;
     }
+    pub(crate) fn gui_ready(&self) -> bool {
+        self.connected() && self.0.gui_session.lock().unwrap().is_some()
+    }
     /// Queue Spawn before returning the pipe endpoint. Following stdin messages
     /// use the same ordered writer, so initialization cannot overtake startup.
     /// Neither process creation nor its acknowledgement waits on the UI thread.

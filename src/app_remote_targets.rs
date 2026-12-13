@@ -94,16 +94,16 @@ impl Form {
             LaunchMode::Generated => order.extend([field::FOLDER, field::INSTALL_DIR]),
             LaunchMode::FullCommand => order.push(field::REMOTE_COMMAND),
         }
+        order.push(Self::GUI);
+        if self.gui.enabled() {
+            order.push(Self::CLIPBOARD);
+        }
         order.push(Self::ADVANCED);
         if self.advanced {
             if self.launch_mode == LaunchMode::Generated {
                 order.extend([field::LAUNCH_PREFIX, field::SHELL]);
             }
             order.push(field::SSH_COMMAND);
-            order.push(Self::GUI);
-            if self.gui.enabled() {
-                order.push(Self::CLIPBOARD);
-            }
         }
         order.extend(if self.conflict {
             [Self::RELOAD, Self::SAVE_COPY, Self::CANCEL]
@@ -130,6 +130,7 @@ pub(crate) enum Action {
     Menu(usize),
     LaunchMode(LaunchMode),
     Advanced,
+    ShowGuiSettings,
     ToggleGui,
     ToggleClipboard,
     Save(bool),
@@ -143,6 +144,7 @@ pub(crate) enum Action {
     SaveCopy,
     SaveCurrent,
     Status,
+    NewTerminal,
     Disconnect,
     /// The connection failed on an older server: update it.
     UpdateServer,
@@ -466,10 +468,9 @@ impl App {
                 LaunchMode::FullCommand
             },
             gui: target.gui,
-            advanced: target.gui.enabled()
-                || [&target.launch_prefix, &target.shell, &target.ssh_command]
-                    .iter()
-                    .any(|value| !value.trim().is_empty()),
+            advanced: [&target.launch_prefix, &target.shell, &target.ssh_command]
+                .iter()
+                .any(|value| !value.trim().is_empty()),
             fields: [
                 target.name,
                 target.host,
