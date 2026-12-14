@@ -818,30 +818,7 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
         // Menu bar hover
         if let Some(menu_area) = app.menu_bar_area {
             if row == menu_area.y {
-                let labels = App::menu_labels();
-                let visible_count = crate::ui_chrome::visible_menu_label_count(menu_area.width);
-                let mut x = menu_area.x + 3;
-                let mut found = false;
-                for (i, label) in labels.iter().take(visible_count).enumerate() {
-                    let w = UnicodeWidthStr::width(*label) as u16 + 2;
-                    if col >= x && col < x + w {
-                        app.hovered_menu = Some(i);
-                        found = true;
-                        break;
-                    }
-                    x += w;
-                }
-                if !found && crate::ui_chrome::menu_overflow_visible(menu_area.width) {
-                    let width =
-                        UnicodeWidthStr::width(crate::ui_chrome::MENU_OVERFLOW_LABEL) as u16;
-                    if col >= x && col < x.saturating_add(width) {
-                        app.hovered_menu = Some(visible_count);
-                        found = true;
-                    }
-                }
-                if !found {
-                    app.hovered_menu = None;
-                }
+                app.hovered_menu = crate::ui_chrome::menu_layout(app, menu_area).item_at(col);
                 // Close button hover (rightmost 3 chars of title bar)
                 let right_edge = menu_area.x + menu_area.width;
                 app.hovered_close_button = col >= right_edge.saturating_sub(3);
@@ -1073,43 +1050,17 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                         app.execute_palette_command("toggle_review_mode");
                         return;
                     }
-                    let labels = App::menu_labels();
-                    let visible_count = crate::ui_chrome::visible_menu_label_count(menu_area.width);
-                    let mut x = menu_area.x + 3; // skip icon
-                    for (i, label) in labels.iter().take(visible_count).enumerate() {
-                        let w = UnicodeWidthStr::width(*label) as u16 + 2;
-                        if col >= x && col < x + w {
-                            if app.menu_active && app.menu_selected == i && app.menu_open {
-                                app.menu_active = false;
-                                app.menu_open = false;
-                            } else {
-                                app.menu_active = true;
-                                app.menu_selected = i;
-                                app.menu_open = true;
-                                app.menu_item_selected = 0;
-                            }
-                            return;
+                    if let Some(i) = crate::ui_chrome::menu_layout(app, menu_area).item_at(col) {
+                        if app.menu_active && app.menu_selected == i && app.menu_open {
+                            app.menu_active = false;
+                            app.menu_open = false;
+                        } else {
+                            app.menu_active = true;
+                            app.menu_selected = i;
+                            app.menu_open = true;
+                            app.menu_item_selected = 0;
                         }
-                        x += w;
-                    }
-                    if crate::ui_chrome::menu_overflow_visible(menu_area.width) {
-                        let width =
-                            UnicodeWidthStr::width(crate::ui_chrome::MENU_OVERFLOW_LABEL) as u16;
-                        if col >= x && col < x.saturating_add(width) {
-                            if app.menu_active
-                                && app.menu_selected == visible_count
-                                && app.menu_open
-                            {
-                                app.menu_active = false;
-                                app.menu_open = false;
-                            } else {
-                                app.menu_active = true;
-                                app.menu_selected = visible_count;
-                                app.menu_open = true;
-                                app.menu_item_selected = 0;
-                            }
-                            return;
-                        }
+                        return;
                     }
                     // Close button (✕) at right edge: " ✕ " = 3 chars
                     let right_edge = menu_area.x + menu_area.width;

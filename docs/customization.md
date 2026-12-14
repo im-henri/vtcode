@@ -28,6 +28,18 @@ If a managed VPN or proxy causes an untrusted-issuer error, ask your network
 administrator to check that its approved CA certificate is in the system trust store.
 - **Performance & activity:** pin the live monitor while you work: CPU/memory trends, UI responsiveness, slow calls, worker queues, task timings, and workspace details. Resource sampling runs at most every 10 seconds while visible and the app is focused.
 
+## Clock and date
+
+Open **Settings → Workbench → Layout → Clock Position**. The clock starts
+**Off**. Choose **Top right** beside Review and Agent Chat, **Top left** beside
+the app logo, or **Bottom left** or **Bottom right** on the status bar.
+Turn on **Show Date with Clock** to display `2026-12-14 09:05` instead of `09:05`.
+The clock uses local 24-hour time. It hides the date first when space is tight
+and disappears when its bar is hidden.
+
+In `settings.json`, set `clockPosition` to `"off"`, `"topLeft"`, `"topRight"`,
+`"bottomLeft"` or `"bottomRight"`. Set `clockShowDate` to `true` to include the date.
+
 ## Language servers
 
 A [Wasm extension](../extension-api/README.md#language-servers-in-wasm) can

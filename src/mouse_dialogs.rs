@@ -1,7 +1,6 @@
 use crate::app::App;
 use crate::helpers::len_as_u16;
 use crossterm::event::{MouseButton, MouseEventKind};
-use unicode_width::UnicodeWidthStr;
 
 /// Scroll a selection index up or down within bounds.
 fn scroll_index(current: &mut usize, up: bool, max: usize) {
@@ -193,22 +192,12 @@ pub(crate) fn handle_mouse_dialogs(
         // Menu bar hover: highlight labels and switch dropdown
         if app.menu_active && app.menu_open {
             if let Some(menu_area) = app.menu_bar_area {
-                if row == menu_area.y {
-                    let labels = App::menu_labels();
-                    let mut x = menu_area.x + 3;
-                    for (i, label) in labels
-                        .iter()
-                        .take(crate::ui_chrome::visible_menu_label_count(menu_area.width))
-                        .enumerate()
-                    {
-                        let w = UnicodeWidthStr::width(*label) as u16 + 2;
-                        if col >= x && col < x + w {
-                            app.menu_selected = i;
-                            app.menu_item_selected = 0;
-                            return true;
-                        }
-                        x += w;
-                    }
+                if row == menu_area.y
+                    && let Some(i) = crate::ui_chrome::menu_layout(app, menu_area).label_at(col)
+                {
+                    app.menu_selected = i;
+                    app.menu_item_selected = 0;
+                    return true;
                 }
             }
             // Rendering owns the clamped popup and its visible row offset.

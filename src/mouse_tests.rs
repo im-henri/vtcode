@@ -890,7 +890,7 @@ fn compact_menu_overflow_opens_the_first_hidden_menu() {
     let area = Rect::new(0, 0, 40, 1);
     app.menu_bar_area = Some(area);
     let labels = App::menu_labels();
-    let visible = crate::ui_chrome::visible_menu_label_count(area.width);
+    let visible = crate::ui_chrome::menu_layout(&app, area).count;
     assert!(visible < labels.len());
     let overflow_x = area.x
         + 3

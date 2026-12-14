@@ -223,6 +223,8 @@ impl App {
             update_mode: Some(self.update_mode.setting_value().to_owned()),
             show_breadcrumbs: Some(self.show_breadcrumbs),
             show_status_bar: Some(show_status_bar),
+            clock_position: Some(self.clock.position),
+            clock_show_date: Some(self.clock.show_date),
             status_bar_items: self.status_bar_pins.clone(),
             show_tab_bar: Some(show_tab_bar),
             dock_style_tabs: Some(self.dock_style_tabs),
@@ -639,6 +641,12 @@ impl App {
         if let Some(v) = s.show_status_bar {
             self.show_status_bar = v;
         }
+        if let Some(position) = s.clock_position {
+            self.clock.position = position;
+        }
+        if let Some(show) = s.clock_show_date {
+            self.clock.show_date = show;
+        }
         self.status_bar_pins = s.status_bar_items.clone();
         if let Some(v) = s.show_tab_bar {
             self.show_tab_bar = v;
@@ -993,6 +1001,12 @@ impl App {
     pub(crate) fn apply_effective_settings(&mut self) {
         let mut effective = self.settings_for_scope(crate::settings::SettingsScope::Workspace);
         effective.validate();
+        if effective.clock_position != self.settings_effective.clock_position
+            || effective.clock_show_date != self.settings_effective.clock_show_date
+        {
+            self.tab_window_redraw_pending |=
+                self.main_window_in_background || self.has_detached_windows();
+        }
         let files_changed = effective.files_exclude != self.settings_effective.files_exclude;
         let search_changed =
             files_changed || effective.search_exclude != self.settings_effective.search_exclude;
@@ -1686,6 +1700,8 @@ impl App {
     /// saved view state with the defaults for a newly opened workspace.
     pub(crate) fn apply_session_settings(&mut self) {
         let mut settings = self.settings_global.merge(&self.settings_workspace);
+        settings.clock_position = Some(settings.clock_position.unwrap_or_default());
+        settings.clock_show_date = Some(settings.clock_show_date.unwrap_or_default());
         settings.dock_style_tabs = Some(settings.dock_style_tabs.unwrap_or_default());
         settings.dock_tab_alignment = Some(settings.dock_tab_alignment.unwrap_or_default());
         settings.compact_tab_names = Some(settings.compact_tab_names.unwrap_or_default());

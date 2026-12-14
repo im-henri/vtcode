@@ -23,6 +23,58 @@ fn saved(app: &App, scope: SettingsScope) -> Settings {
 }
 
 #[test]
+fn clock_preferences_are_opt_in_and_inherit_independently() {
+    use crate::settings::ClockPosition;
+
+    let (_dir, mut app) = fixture();
+    assert_eq!(app.clock.position, ClockPosition::Off);
+    assert!(!app.clock.show_date);
+    for (id, kind) in [
+        ("clock_position", "dropdown"),
+        ("clock_show_date", "checkbox"),
+    ] {
+        assert_eq!(App::setting_field_kind(id), kind);
+        assert_eq!(App::settings_category_for_id(id), 2);
+        assert_eq!(App::settings_section_for_id(id), Some("Layout"));
+    }
+
+    app.settings_scope = SettingsScope::Global;
+    app.apply_settings_dropdown_value("clock_position", "Top right");
+    app.toggle_setting("clock_show_date");
+    let global = saved(&app, SettingsScope::Global);
+    assert_eq!(global.clock_position, Some(ClockPosition::TopRight));
+    assert_eq!(global.clock_show_date, Some(true));
+
+    app.settings_scope = SettingsScope::Workspace;
+    app.apply_settings_dropdown_value("clock_position", "Bottom left");
+    let folder = saved(&app, SettingsScope::Workspace);
+    assert_eq!(folder.clock_position, Some(ClockPosition::BottomLeft));
+    assert_eq!(folder.clock_show_date, None);
+    assert!(app.clock.show_date);
+    app.toggle_setting("clock_show_date");
+    assert!(!app.clock.show_date);
+
+    app.settings_scope = SettingsScope::Global;
+    let items = app.settings_items();
+    for (id, expected) in [("clock_position", "Top right"), ("clock_show_date", "On")] {
+        assert!(
+            items
+                .iter()
+                .any(|(_, value, key)| key == id && value == expected)
+        );
+    }
+    app.settings_scope = SettingsScope::Workspace;
+    assert!(app.reset_setting_in_selected_scope("clock_position"));
+    assert_eq!(app.clock.position, ClockPosition::TopRight);
+    assert!(!app.clock.show_date);
+    assert!(app.reset_setting_in_selected_scope("clock_show_date"));
+    assert!(app.clock.show_date);
+    app.settings_scope = SettingsScope::Global;
+    assert!(app.reset_setting_in_selected_scope("clock_position"));
+    assert_eq!(app.clock.position, ClockPosition::Off);
+}
+
+#[test]
 fn diff_algorithm_defaults_to_smart_and_rebuilds_an_open_diff_when_switched() {
     use crate::diff_algorithm::DiffAlgorithm::{Classic, Smart};
 

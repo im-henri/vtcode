@@ -5202,6 +5202,7 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
         // Real state changes paint whether or not the terminal has focus: the
         // window stays visible, and hosts deliver wheel and click input to an
         // unfocused window. Only cosmetic timers above are focus-gated.
+        needs_redraw |= windows.refresh_clocks();
         let background_due =
             windows.background_draw_wait(std::time::Instant::now()) == Some(Duration::ZERO);
         needs_redraw |= background_due;
@@ -5386,6 +5387,7 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
             // Schedule peers before waiting, even when there is no further input.
             windows.invalidate_pending_workspace_redraw(app);
             if draw_changed && windows.active() == active_window {
+                windows.record_clock(active_window, app);
                 windows.focused_frame_drawn();
             }
             let render_finished = std::time::Instant::now();
@@ -5725,6 +5727,9 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
                 next_event_wait_with_output(app, false, !periodic_disk_paths.is_empty(), false)
             };
             if let Some(delay) = background_wait.filter(|wait| !wait.is_zero()) {
+                wait = Some(wait.map_or(delay, |wait| wait.min(delay)));
+            }
+            if output_ready && let Some(delay) = windows.clock_wait() {
                 wait = Some(wait.map_or(delay, |wait| wait.min(delay)));
             }
             let mut next_event = windows.next_event(&mut main_events)?;

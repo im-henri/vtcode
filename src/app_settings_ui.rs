@@ -391,6 +391,7 @@ impl App {
             "theme"
             | "sidebar_pos"
             | "activity_bar_position"
+            | "clock_position"
             | "dock_tab_alignment"
             | "update_mode"
             | "rulers"
@@ -433,6 +434,7 @@ impl App {
             | "activity_bar"
             | "breadcrumbs"
             | "status_bar"
+            | "clock_show_date"
             | "tab_bar"
             | "dock_style_tabs"
             | "compact_tab_names"
@@ -527,6 +529,8 @@ impl App {
             "update_mode" => "update.mode",
             "breadcrumbs" => "showBreadcrumbs",
             "status_bar" => "showStatusBar",
+            "clock_position" => "clockPosition",
+            "clock_show_date" => "clockShowDate",
             "tab_bar" => "showTabBar",
             "dock_style_tabs" => "dockStyleTabs",
             "dock_tab_alignment" => "dockTabAlignment",
@@ -709,6 +713,12 @@ impl App {
             return fallback.to_string();
         };
         match setting_id {
+            "clock_position" => {
+                serde_json::from_value::<crate::settings::ClockPosition>(value.clone())
+                    .unwrap_or_default()
+                    .label()
+                    .into()
+            }
             "theme" => self
                 .loaded_themes
                 .iter()
@@ -969,6 +979,12 @@ impl App {
             "indent_guides" => "Show vertical guides at indentation levels.",
             "breadcrumbs" => "Show breadcrumbs navigation above the editor.",
             "status_bar" => "Show or hide the status bar at the bottom.",
+            "clock_position" => {
+                "Show local time in the top menu bar or bottom status bar. Top right puts the clock beside Review and Agent Chat. Off by default."
+            }
+            "clock_show_date" => {
+                "Show the date (YYYY-MM-DD) before the time when the clock is on and space allows."
+            }
             "tab_bar" => "Show or hide the tab bar at the top of the editor.",
             "dock_style_tabs" => {
                 "Size tabs to their titles, up to 32 columns each. Hover to expand a title. Scroll when the compact tabs no longer fit. Off by default."
@@ -1515,6 +1531,16 @@ impl App {
                 "Show Status Bar".into(),
                 on_off(self.show_status_bar),
                 "status_bar".into(),
+            ),
+            (
+                "Clock Position".into(),
+                self.clock.position.label().into(),
+                "clock_position".into(),
+            ),
+            (
+                "Show Date with Clock".into(),
+                on_off(self.clock.show_date),
+                "clock_show_date".into(),
             ),
             (
                 "Show Tab Bar".into(),

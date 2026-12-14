@@ -432,6 +432,44 @@ fn non_document_views_do_not_invent_file_metadata() {
 }
 
 #[test]
+fn status_clock_uses_spare_cells_without_taking_over_hit_targets() {
+    let mut app = app_with_file();
+    app.clock.show_date = true;
+    let clock = regex::Regex::new(r" (?:\d{4}-\d{2}-\d{2} )?\d{2}:\d{2} ").unwrap();
+    for position in [ClockPosition::BottomLeft, ClockPosition::BottomRight] {
+        app.clock.position = position;
+        let mut sizes = std::collections::BTreeSet::new();
+        for width in 6..=100 {
+            let terminal = draw(&mut app, width, 2);
+            let text = row(&terminal, 1);
+            let Some(label) = clock.find(&text) else {
+                sizes.insert(0);
+                continue;
+            };
+            let x = text[..label.start()].width() as u16;
+            let end = x + label.len() as u16;
+            sizes.insert(label.len());
+            if position == ClockPosition::BottomLeft {
+                assert_eq!(x, 0);
+            } else {
+                let details = app
+                    .status_bar_items
+                    .iter()
+                    .find(|item| item.2 == "file_details")
+                    .unwrap();
+                assert_eq!(end, details.0);
+            }
+            assert!(
+                app.status_bar_items
+                    .iter()
+                    .all(|&(left, cells, _)| left + cells <= x || left >= end)
+            );
+        }
+        assert_eq!(sizes, [0, 7, 18].into());
+    }
+}
+
+#[test]
 fn status_resizes_without_overlaps_or_partial_hit_targets() {
     let mut app = app_with_file();
     app.cached_git_branch = "feature/界面/very-long-branch-name/👩‍💻".into();

@@ -473,6 +473,62 @@ fn screen_text(terminal: &Terminal<TestBackend>) -> String {
 }
 
 #[test]
+fn clock_only_schedules_a_minute_boundary_while_painted() {
+    use crate::settings::ClockPosition;
+
+    let mut app = app_with_tabs(&["main.txt"]);
+    let mut windows = Windows::new(&app);
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    let mut draw = |app: &mut App, windows: &mut Windows| {
+        terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+        windows.record_clock(MAIN_WINDOW, app);
+        windows.clock_wait()
+    };
+    assert_eq!(draw(&mut app, &mut windows), None);
+    app.clock.position = ClockPosition::TopRight;
+    assert!(draw(&mut app, &mut windows).is_some_and(|wait| wait <= Duration::from_secs(60)));
+    windows.clock_minutes.insert(MAIN_WINDOW, 0);
+    assert!(windows.refresh_clocks());
+    assert_eq!(windows.clock_wait(), None);
+    app.show_menu_bar = false;
+    assert_eq!(draw(&mut app, &mut windows), None);
+    app.clock.position = ClockPosition::BottomRight;
+    assert!(draw(&mut app, &mut windows).is_some_and(|wait| wait <= Duration::from_secs(60)));
+    app.show_status_bar = false;
+    assert_eq!(draw(&mut app, &mut windows), None);
+    app.show_status_bar = true;
+    app.zen_mode = true;
+    assert_eq!(draw(&mut app, &mut windows), None);
+}
+
+#[test]
+fn clock_in_the_main_window_keeps_ticking_with_a_detached_editor_focused() {
+    let mut app = app_with_tabs(&["main.txt", "detached.txt"]);
+    let view = app.tabs[1].editor.navigation_id;
+    assert!(app.open_detached_window(1, view));
+    assert!(app.activate_window(1));
+    let mut windows = Windows::new(&app);
+    windows.id = 1;
+    let mut main = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    app.tab_window_redraw_pending = false;
+    app.apply_settings_dropdown_value("clock_position", "Top right");
+    windows.invalidate_pending_workspace_redraw(&mut app);
+    windows.paint_main_background(&mut main, &mut app).unwrap();
+    assert!(windows.clock_minutes.contains_key(&MAIN_WINDOW));
+    let mut detached = Terminal::new(TestBackend::new(90, 24)).unwrap();
+    detached
+        .draw(|frame| crate::ui::draw(frame, &mut app))
+        .unwrap();
+    windows.record_clock(1, &app);
+    assert!(!windows.clock_minutes.contains_key(&1));
+    windows.clock_minutes.insert(MAIN_WINDOW, 0);
+    assert!(!windows.refresh_clocks());
+    assert!(windows.background_draw_ready());
+    windows.paint_main_background(&mut main, &mut app).unwrap();
+    assert!(windows.clock_wait().is_some());
+}
+
+#[test]
 fn background_frames_wait_only_for_damaged_windows_in_the_changed_workspace() {
     let mut app = app_with_tabs(&["main.txt", "detached.txt"]);
     let view = app.tabs[1].editor.navigation_id;

@@ -7,6 +7,7 @@ use crate::{
 use ratatui::Frame;
 
 pub(crate) fn draw(frame: &mut Frame, app: &mut App, window: WindowId) {
+    app.clock.hide();
     let Some(desk) = app.window_desk(window) else {
         return;
     };

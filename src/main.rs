@@ -302,6 +302,7 @@ mod ui_animation_frame;
 mod ui_chat;
 mod ui_chrome;
 mod ui_chrome_tabs;
+mod ui_clock;
 mod ui_colors;
 mod ui_comment_peek;
 mod ui_commit_details;

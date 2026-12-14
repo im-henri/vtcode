@@ -64,6 +64,69 @@ fn click(app: &mut App, col: u16, row: u16) {
 }
 
 #[test]
+fn clock_shares_title_bar_space_with_menus_navigation_and_review() {
+    let mut app = navigation_app();
+    app.clock.show_date = true;
+    for position in [ClockPosition::TopLeft, ClockPosition::TopRight] {
+        app.clock.position = position;
+        for width in [40, 60, 80, 140] {
+            let area = Rect::new(0, 0, width, 1);
+            let buffer = draw(&mut app, area);
+            let menu = menu_layout(&app, area);
+            let cells = |x, end| {
+                (x..end)
+                    .map(|col| buffer[(col, 0)].symbol())
+                    .collect::<String>()
+            };
+            let review = review_button_area(area).unwrap();
+            let chat = agent_chat_button_area(area).unwrap();
+            assert_eq!(
+                cells(review.x, review.right()),
+                review_button_label(width, false).unwrap()
+            );
+            assert_eq!(cells(chat.x, chat.right()), TITLE_BAR_CHAT_LABEL);
+            assert_eq!(cells(width - 3, width), " × ");
+            let clock_width = match width {
+                40 => 0,
+                60 => 7,
+                _ => 18,
+            };
+            let x = if position == ClockPosition::TopLeft {
+                3
+            } else {
+                review.x - clock_width
+            };
+            let label = cells(x, x + clock_width);
+            assert_eq!(label.contains(':'), clock_width > 0, "{label:?}");
+            assert_eq!(label.contains('-'), clock_width == 18, "{label:?}");
+            for col in x..x + clock_width {
+                assert_eq!(menu.item_at(col), None);
+                assert!(navigation_button_at(&app, col, 0).is_none());
+                assert!(
+                    !workspace_button_area(&app)
+                        .is_some_and(|button| button.contains((col, 0).into()))
+                );
+            }
+            if menu.overflow {
+                let overflow = (0..width)
+                    .find(|&col| buffer[(col, 0)].symbol() == "…")
+                    .unwrap();
+                assert_eq!(menu.item_at(overflow), Some(menu.count));
+            }
+        }
+    }
+
+    app.clock.position = ClockPosition::TopLeft;
+    let buffer = draw(&mut app, Rect::new(0, 0, 140, 1));
+    let file = (0..140).find(|&x| buffer[(x, 0)].symbol() == "F").unwrap();
+    mouse(&mut app, MouseEventKind::Moved, file, 0);
+    assert_eq!(app.hovered_menu, Some(0));
+    click(&mut app, file, 0);
+    assert!(app.menu_open);
+    assert_eq!(menu_dropdown_anchor_x(&app), file - 1);
+}
+
+#[test]
 fn title_buttons_share_history_with_keyboard_and_side_buttons() {
     let mut app = navigation_app();
     let area = Rect::new(0, 0, 140, 1);

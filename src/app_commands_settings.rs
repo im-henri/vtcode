@@ -1,6 +1,6 @@
 use crate::animation_config::clamp_animation_duration_ms;
 use crate::app::App;
-use crate::settings::DockTabAlignment;
+use crate::settings::{ClockPosition, DockTabAlignment};
 
 impl App {
     pub(crate) fn toggle_setting(&mut self, id: &str) {
@@ -405,6 +405,15 @@ impl App {
             "status_bar" => {
                 self.show_status_bar = !self.show_status_bar;
             }
+            "clock_position" => {
+                let positions = ClockPosition::ALL;
+                let current = positions
+                    .iter()
+                    .position(|&p| p == self.clock.position)
+                    .unwrap();
+                self.clock.position = positions[(current + 1) % positions.len()];
+            }
+            "clock_show_date" => self.clock.show_date = !self.clock.show_date,
             "tab_bar" => {
                 self.show_tab_bar = !self.show_tab_bar;
             }
@@ -575,6 +584,7 @@ impl App {
             ),
             "sidebar_pos" => Some(vec!["Left".to_string(), "Right".to_string()]),
             "activity_bar_position" => Some(vec!["Top".into(), "Left".into()]),
+            "clock_position" => Some(ClockPosition::ALL.map(|p| p.label().to_owned()).into()),
             "dock_tab_alignment" => Some(
                 DockTabAlignment::ALL
                     .map(|alignment| alignment.label().to_owned())
@@ -914,6 +924,14 @@ impl App {
             "activity_bar_position" => {
                 if let Some(position) = crate::settings::ActivityBarPosition::parse(value) {
                     self.activity_bar_position = position;
+                }
+            }
+            "clock_position" => {
+                if let Some(position) = ClockPosition::ALL
+                    .into_iter()
+                    .find(|p| p.label().eq_ignore_ascii_case(value))
+                {
+                    self.clock.position = position;
                 }
             }
             "dock_tab_alignment" => {

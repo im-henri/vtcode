@@ -239,6 +239,7 @@ pub(crate) struct App {
     // Breadcrumb
     pub show_breadcrumbs: bool,
     pub show_status_bar: bool,
+    pub(crate) clock: crate::ui_clock::Clock,
     pub show_tab_bar: bool,
     pub(crate) dock_style_tabs: bool,
     pub(crate) dock_tab_alignment: crate::settings::DockTabAlignment,
@@ -1402,6 +1403,7 @@ impl App {
             panel_tab_areas: Vec::new(),
             show_breadcrumbs: true,
             show_status_bar: true,
+            clock: Default::default(),
             show_tab_bar: true,
             dock_style_tabs: false,
             dock_tab_alignment: Default::default(),

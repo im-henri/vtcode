@@ -19,6 +19,7 @@ use crate::{
     app_vtcomplete_inline::Availability,
     app_vtcomplete_settings::InlineEagerness,
     editor::Editor,
+    settings::ClockPosition,
     ui_performance::clip_middle,
 };
 
@@ -817,6 +818,12 @@ pub(crate) fn draw_bar(f: &mut Frame, app: &mut App, area: Rect) {
             remaining -= width;
         }
     }
+    // Keep compact controls clickable before spending space on the clock.
+    let clock_width = match app.clock.position {
+        ClockPosition::BottomLeft | ClockPosition::BottomRight => app.clock.width(remaining),
+        _ => 0,
+    };
+    remaining -= clock_width;
     // Spend only spare space on full labels, in the same priority order.
     for index in candidates {
         if !visible[index] {
@@ -838,6 +845,20 @@ pub(crate) fn draw_bar(f: &mut Frame, app: &mut App, area: Rect) {
         .sum();
     let mut left_x = area.x;
     let mut right_x = details_area.x.saturating_sub(right_width as u16);
+    if clock_width > 0 {
+        let width = clock_width as u16;
+        let x = if app.clock.position == ClockPosition::BottomLeft {
+            left_x += width;
+            area.x
+        } else {
+            right_x -= width;
+            details_area.x - width
+        };
+        f.render_widget(
+            Paragraph::new(app.clock.label(clock_width)).style(Style::default().fg(fg).bg(bg)),
+            Rect::new(x, area.y, width, 1),
+        );
+    }
     for (index, item) in items.iter().enumerate() {
         if !visible[index] {
             continue;

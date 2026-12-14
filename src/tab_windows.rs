@@ -204,6 +204,8 @@ pub(crate) struct Windows {
     next_window: WindowId,
     last_background_window: WindowId,
     next_background_paint: Instant,
+    // A detached editor can be focused while only the main window shows a clock.
+    clock_minutes: BTreeMap<WindowId, i64>,
     notices: mpsc::Sender<(WindowId, frontend::Notice)>,
     incoming: mpsc::Receiver<(WindowId, frontend::Notice)>,
     wake: UiWake,
@@ -280,6 +282,7 @@ impl Windows {
             next_window: 1,
             last_background_window: MAIN_WINDOW,
             next_background_paint: Instant::now(),
+            clock_minutes: BTreeMap::new(),
             notices,
             incoming,
             #[cfg(target_os = "linux")]
@@ -368,6 +371,33 @@ impl Windows {
         }
     }
 
+    pub(crate) fn record_clock(&mut self, window: WindowId, app: &App) {
+        if let Some(minute) = app.clock.shown_minute() {
+            self.clock_minutes.insert(window, minute);
+        } else {
+            self.clock_minutes.remove(&window);
+        }
+    }
+
+    pub(crate) fn clock_wait(&self) -> Option<Duration> {
+        crate::ui_clock::next_wait(self.clock_minutes.values())
+    }
+
+    pub(crate) fn refresh_clocks(&mut self) -> bool {
+        if self.clock_wait() != Some(Duration::ZERO) {
+            return false;
+        }
+        // A dirty window re-registers on paint. A slow writer must not keep
+        // an expired timer alive while it waits to accept another frame.
+        let visible = std::mem::take(&mut self.clock_minutes);
+        for &window in visible.keys() {
+            if window != self.id {
+                self.invalidate_window(window);
+            }
+        }
+        visible.contains_key(&self.id)
+    }
+
     pub(crate) fn background_draw_ready(&self) -> bool {
         (!self.is_main() && self.main_dirty)
             || self.windows.iter().any(|(&id, window)| {
@@ -421,6 +451,7 @@ impl Windows {
         if let Some(owner) = workspace_mut(app, self.main_workspace) {
             self.apply_main_resize(terminal)?;
             terminal.draw(|frame| crate::ui::draw_background_window(frame, owner, MAIN_WINDOW))?;
+            self.record_clock(MAIN_WINDOW, owner);
         }
         self.main_dirty = false;
         Ok(())
@@ -466,6 +497,8 @@ impl Windows {
                 .is_err()
             {
                 failed.push(id);
+            } else {
+                self.record_clock(id, owner);
             }
             self.last_background_window = id;
             if std::time::Instant::now() >= budget {
@@ -714,6 +747,7 @@ impl Windows {
         let Some(window) = self.windows.remove(&id) else {
             return false;
         };
+        self.clock_minutes.remove(&id);
         if self.keyboard_window == Some(id) {
             self.keyboard_window = None;
         }

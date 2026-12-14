@@ -14,6 +14,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, TabTextColor};
 use crate::explorer::{GitStatus, GitStatusSummary};
+use crate::settings::ClockPosition;
 use crate::text_input::TextInputId;
 use crate::ui_editor::draw_editor;
 use crate::ui_helpers::{
@@ -375,7 +376,7 @@ const TITLE_BAR_EDITOR_LABEL: &str = " Editor ";
 const TITLE_BAR_REVIEW_COMPACT_LABEL: &str = " ◉ ";
 const TITLE_BAR_EDITOR_COMPACT_LABEL: &str = " ↩ ";
 const TITLE_BAR_NAVIGATION_WIDTH: usize = 6;
-pub(crate) const MENU_OVERFLOW_LABEL: &str = " … ";
+const MENU_OVERFLOW_LABEL: &str = " … ";
 
 fn agent_chat_button_label(area_width: u16) -> Option<&'static str> {
     // Keep the menu overflow and close button usable even in narrow windows.
@@ -449,7 +450,47 @@ pub(crate) fn agent_chat_button_area(area: Rect) -> Option<Rect> {
     ))
 }
 
-pub(crate) fn visible_menu_label_count(area_width: u16) -> usize {
+pub(crate) struct MenuLayout {
+    start: u16,
+    pub count: usize,
+    overflow: bool,
+    left_clock: usize,
+    right_clock: usize,
+}
+
+impl MenuLayout {
+    fn label_x(&self, index: usize) -> u16 {
+        self.start
+            + App::menu_labels()
+                .iter()
+                .take(index)
+                .map(|label| label.width() as u16 + 2)
+                .sum::<u16>()
+    }
+
+    pub(crate) fn label_at(&self, col: u16) -> Option<usize> {
+        let mut x = self.start;
+        for (index, label) in App::menu_labels().iter().take(self.count).enumerate() {
+            let right = x + label.width() as u16 + 2;
+            if (x..right).contains(&col) {
+                return Some(index);
+            }
+            x = right;
+        }
+        None
+    }
+
+    pub(crate) fn item_at(&self, col: u16) -> Option<usize> {
+        self.label_at(col).or_else(|| {
+            let x = self.label_x(self.count);
+            (self.overflow && (x..x + MENU_OVERFLOW_LABEL.width() as u16).contains(&col))
+                .then_some(self.count)
+        })
+    }
+}
+
+pub(crate) fn menu_layout(app: &App, area: Rect) -> MenuLayout {
+    let area_width = area.width;
     let labels = App::menu_labels();
     let fixed = UnicodeWidthStr::width(TITLE_BAR_LOGO)
         + TITLE_BAR_CLOSE_BTN_WIDTH
@@ -457,18 +498,24 @@ pub(crate) fn visible_menu_label_count(area_width: u16) -> usize {
         + review_reserved_width(area_width)
         + navigation_reserved_width(area_width)
         + if area_width >= 48 { 12 } else { 0 };
+    // Keep room for menu overflow, navigation, workspace and the action buttons.
+    let available = (area_width as usize).saturating_sub(fixed + MENU_OVERFLOW_LABEL.width());
+    let (left_clock, right_clock) = match app.clock.position {
+        ClockPosition::TopLeft => (app.clock.width(available), 0),
+        ClockPosition::TopRight => (0, app.clock.width(available)),
+        _ => (0, 0),
+    };
+    let fixed = fixed + left_clock + right_clock;
     let all_width = labels
         .iter()
         .map(|label| UnicodeWidthStr::width(*label) + 2)
         .sum::<usize>();
-    if fixed + all_width <= area_width as usize {
-        return labels.len();
-    }
-
-    let available =
-        (area_width as usize).saturating_sub(fixed + UnicodeWidthStr::width(MENU_OVERFLOW_LABEL));
+    let overflow = fixed + all_width > area_width as usize
+        && fixed + MENU_OVERFLOW_LABEL.width() <= area_width as usize;
+    let available = (area_width as usize)
+        .saturating_sub(fixed + usize::from(overflow) * MENU_OVERFLOW_LABEL.width());
     let mut used = 0usize;
-    labels
+    let count = labels
         .iter()
         .take_while(|label| {
             let width = UnicodeWidthStr::width(**label) + 2;
@@ -479,18 +526,16 @@ pub(crate) fn visible_menu_label_count(area_width: u16) -> usize {
                 true
             }
         })
-        .count()
-}
-
-pub(crate) fn menu_overflow_visible(area_width: u16) -> bool {
-    let fixed = UnicodeWidthStr::width(TITLE_BAR_LOGO)
-        + TITLE_BAR_CLOSE_BTN_WIDTH
-        + agent_chat_reserved_width(area_width)
-        + review_reserved_width(area_width)
-        + navigation_reserved_width(area_width)
-        + if area_width >= 48 { 12 } else { 0 };
-    visible_menu_label_count(area_width) < App::menu_labels().len()
-        && area_width as usize >= fixed + UnicodeWidthStr::width(MENU_OVERFLOW_LABEL)
+        .count();
+    MenuLayout {
+        start: area
+            .x
+            .saturating_add((TITLE_BAR_LOGO.width() + left_clock) as u16),
+        count,
+        overflow,
+        left_clock,
+        right_clock,
+    }
 }
 
 struct TitleBarCenterLayout {
@@ -538,17 +583,12 @@ fn workspace_label(app: &App, width: usize) -> String {
     label
 }
 
-fn title_bar_center_layout(app: &App, area: Rect) -> TitleBarCenterLayout {
-    let used = UnicodeWidthStr::width(TITLE_BAR_LOGO)
-        + App::menu_labels()
-            .iter()
-            .take(visible_menu_label_count(area.width))
-            .map(|label| UnicodeWidthStr::width(*label) + 2)
-            .sum::<usize>()
-        + usize::from(menu_overflow_visible(area.width))
-            * UnicodeWidthStr::width(MENU_OVERFLOW_LABEL);
+fn title_bar_center_layout(app: &App, area: Rect, menu: &MenuLayout) -> TitleBarCenterLayout {
+    let used = usize::from(menu.label_x(menu.count) - area.x)
+        + usize::from(menu.overflow) * MENU_OVERFLOW_LABEL.width();
     let remaining = (area.width as usize).saturating_sub(
-        used + TITLE_BAR_CLOSE_BTN_WIDTH
+        used + menu.right_clock
+            + TITLE_BAR_CLOSE_BTN_WIDTH
             + agent_chat_reserved_width(area.width)
             + review_reserved_width(area.width),
     );
@@ -576,11 +616,13 @@ fn title_bar_center_layout(app: &App, area: Rect) -> TitleBarCenterLayout {
 }
 
 pub(crate) fn workspace_button_area(app: &App) -> Option<Rect> {
-    title_bar_center_layout(app, app.menu_bar_area?).workspace
+    let area = app.menu_bar_area?;
+    title_bar_center_layout(app, area, &menu_layout(app, area)).workspace
 }
 
 pub(crate) fn navigation_button_at(app: &App, col: u16, row: u16) -> Option<(Rect, bool)> {
-    let buttons = title_bar_center_layout(app, app.menu_bar_area?).navigation?;
+    let area = app.menu_bar_area?;
+    let buttons = title_bar_center_layout(app, area, &menu_layout(app, area)).navigation?;
     buttons
         .into_iter()
         .enumerate()
@@ -671,15 +713,8 @@ pub(crate) fn draw_navigation_tooltip(f: &mut Frame, app: &App) {
 mod navigation_tests;
 
 pub(crate) fn menu_dropdown_anchor_x(app: &App) -> u16 {
-    let labels = App::menu_labels();
-    let bar_x = app.menu_bar_area.map_or(0, |bar| bar.x);
-    let desired = bar_x
-        + UnicodeWidthStr::width(TITLE_BAR_LOGO) as u16
-        + labels
-            .iter()
-            .take(app.menu_selected)
-            .map(|label| UnicodeWidthStr::width(*label) as u16 + 2)
-            .sum::<u16>();
+    let menu = menu_layout(app, app.menu_bar_area.unwrap_or_default());
+    let desired = menu.label_x(app.menu_selected);
     app.menu_bar_area.map_or(desired, |bar| {
         desired.min(bar.right().saturating_sub(16).max(bar.x))
     })
@@ -2146,6 +2181,9 @@ pub(crate) fn draw_zen_exit_button(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 pub(crate) fn draw_menu_bar(f: &mut Frame, app: &App, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
     let (bg, fg) = if app.terminal_has_focus {
         (app.colors.ui.bg_title, app.colors.ui.fg_title)
     } else {
@@ -2207,8 +2245,8 @@ pub(crate) fn draw_menu_bar(f: &mut Frame, app: &App, area: Rect) {
 
     let labels = App::menu_labels();
     let mut spans = Vec::with_capacity(labels.len() + 6);
-    let visible_menu_count = visible_menu_label_count(area.width);
-    let show_overflow = menu_overflow_visible(area.width);
+    let menu = menu_layout(app, area);
+    let visible_menu_count = menu.count;
     // App icon
     spans.push(Span::styled(
         TITLE_BAR_LOGO,
@@ -2221,6 +2259,12 @@ pub(crate) fn draw_menu_bar(f: &mut Frame, app: &App, area: Rect) {
             .add_modifier(Modifier::BOLD),
     ));
 
+    if menu.left_clock > 0 {
+        spans.push(Span::styled(
+            app.clock.label(menu.left_clock),
+            Style::default().fg(fg).bg(bg),
+        ));
+    }
     for (i, label) in labels.iter().take(visible_menu_count).enumerate() {
         let (fg_c, bg_c) = if app.menu_active && app.menu_selected == i {
             (fg_active, bg_active)
@@ -2241,7 +2285,7 @@ pub(crate) fn draw_menu_bar(f: &mut Frame, app: &App, area: Rect) {
         }
         spans.push(Span::styled(menu_buf, style));
     }
-    if show_overflow {
+    if menu.overflow {
         let overflow_active = (app.menu_active && app.menu_selected >= visible_menu_count)
             || app
                 .hovered_menu
@@ -2257,7 +2301,7 @@ pub(crate) fn draw_menu_bar(f: &mut Frame, app: &App, area: Rect) {
     }
 
     // Render from the same layout used by mouse hit testing and tooltips.
-    let center = title_bar_center_layout(app, area);
+    let center = title_bar_center_layout(app, area, &menu);
     let content_start = center
         .navigation
         .map(|buttons| buttons[0].x)
@@ -2306,6 +2350,12 @@ pub(crate) fn draw_menu_bar(f: &mut Frame, app: &App, area: Rect) {
         crate::helpers::spaces(center.area.right().saturating_sub(content_end) as usize),
         Style::default().bg(bg),
     ));
+    if menu.right_clock > 0 {
+        spans.push(Span::styled(
+            app.clock.label(menu.right_clock),
+            Style::default().fg(fg).bg(bg),
+        ));
+    }
     if let Some(button) = review_button_area(area) {
         let active = app.in_review_mode();
         let hovered = button.contains((app.mouse_col, app.mouse_row).into());
@@ -3294,8 +3344,11 @@ mod tests {
     #[test]
     fn narrow_menu_bar_preserves_only_the_close_button() {
         let app = App::test_new();
-        assert_eq!(visible_menu_label_count(120), App::menu_labels().len());
-        assert!(visible_menu_label_count(40) < App::menu_labels().len());
+        assert_eq!(
+            menu_layout(&app, Rect::new(0, 0, 120, 1)).count,
+            App::menu_labels().len()
+        );
+        assert!(menu_layout(&app, Rect::new(0, 0, 40, 1)).count < App::menu_labels().len());
 
         let width = 20;
         let mut terminal = Terminal::new(TestBackend::new(width, 1)).expect("test terminal");

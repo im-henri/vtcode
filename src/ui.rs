@@ -370,6 +370,10 @@ fn apply_area_gradient_reference(
 }
 
 pub(crate) fn draw(f: &mut Frame, app: &mut App) {
+    // Animation frames can replay the previous menu bar without repainting it.
+    if !app.rendering_animation_frame {
+        app.clock.hide();
+    }
     crate::vim::ui::prepare_frame(app);
     crate::vim::ui::begin_caret_frame();
     app.git_operation_ui.buttons.clear();

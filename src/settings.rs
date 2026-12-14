@@ -91,6 +91,38 @@ impl ActivityBarPosition {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ClockPosition {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+impl ClockPosition {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Off,
+        Self::TopRight,
+        Self::TopLeft,
+        Self::BottomRight,
+        Self::BottomLeft,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::TopLeft => "Top left",
+            Self::TopRight => "Top right",
+            Self::BottomLeft => "Bottom left",
+            Self::BottomRight => "Bottom right",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum DockTabAlignment {
     Left,
@@ -215,6 +247,10 @@ pub struct Settings {
     pub update_mode: Option<String>,
     pub show_breadcrumbs: Option<bool>,
     pub show_status_bar: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) clock_position: Option<ClockPosition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_show_date: Option<bool>,
     /// Per-item placement: true keeps an item on the bar, false puts it in
     /// the overflow menu. Unspecified items use the built-in defaults.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -622,6 +658,8 @@ impl Settings {
                 .or_else(|| self.update_mode.clone()),
             show_breadcrumbs: other.show_breadcrumbs.or(self.show_breadcrumbs),
             show_status_bar: other.show_status_bar.or(self.show_status_bar),
+            clock_position: other.clock_position.or(self.clock_position),
+            clock_show_date: other.clock_show_date.or(self.clock_show_date),
             status_bar_items: {
                 let mut items = self.status_bar_items.clone();
                 if let Some(pinned) = other.show_word_count {
