@@ -301,6 +301,28 @@ def measure(backend, args):
                 x.XDrawString(display, win, gc, 7, y + 14, label, len(label))
                 x.XFillRectangle(display, win, gc, 130, y + 2, 5 + value % 880, 14)
 
+        def overlay():
+            # A stationary floating toolbar interrupts otherwise matching rows.
+            x.XSetForeground(display, gc, 0x353747)
+            x.XFillRectangle(display, win, gc, 334, 309, 356, 22)
+            x.XSetForeground(display, gc, 0xFFFFFF)
+            label = b"Zoom    Reset view    Export"
+            x.XDrawString(display, win, gc, 348, 324, label, len(label))
+
+        def traces():
+            # Dense, static signal plots. Each sample annotates another part
+            # of the image so dictionary reuse alone cannot hide overdraw.
+            x.XSetForeground(display, gc, 0x151720)
+            x.XFillRectangle(display, win, gc, 0, 0, WIDTH, HEIGHT)
+            for i in range(72):
+                x.XSetForeground(display, gc, (i * 2654435761 & 0xBFBFBF) | 0x404040)
+                base = 64 + 128 * (i // 12)
+                prev = base
+                for col in range(8, WIDTH + 1, 8):
+                    y = base + int(55 * math.sin(col * (i + 1) / 1400 + i))
+                    x.XDrawLine(display, win, gc, col - 8, prev, col, y)
+                    prev = y
+
         time.sleep(0.25)
         peer.receive(initial=True)
         x.XSetInputFocus(display, win, 1, 0)
@@ -311,11 +333,16 @@ def measure(backend, args):
         peer.receive()
         modes = ["row", "scroll"]
         if args.extended:
-            modes += ["reverse", "pane", "chart"]
+            modes += ["reverse", "pane", "chart", "overlay", "markers", "traces"]
         for mode in modes:
-            if mode == "chart":
+            if mode in ("chart", "overlay", "markers", "traces"):
                 x.XGrabServer(display)
-                chart(0)
+                if mode == "traces":
+                    traces()
+                else:
+                    chart(0)
+                if mode == "overlay":
+                    overlay()
                 x.XUngrabServer(display)
                 x.XSync(display, 0)
                 peer.receive()
@@ -337,8 +364,16 @@ def measure(backend, args):
                 elif mode == "reverse":
                     for i in range(48):
                         row(i, i + args.samples - n + 1098)
-                elif mode == "chart":
+                elif mode in ("chart", "overlay"):
                     chart(5 * (n + 1))
+                    if mode == "overlay":
+                        overlay()
+                elif mode in ("markers", "traces"):
+                    cell = n % 24 if mode == "traces" else 0
+                    step = n // 24 if mode == "traces" else n
+                    x.XSetForeground(display, gc, 0xFFBB55 if step % 2 else 0x3377DD)
+                    for x0, y0 in ((12, 14), (231, 110)):
+                        x.XFillRectangle(display, win, gc, x0 + cell % 4 * 256, y0 + cell // 4 * 128, 7, 9)
                 else:
                     # Preserve a toolbar and footer. Move three lines at
                     # once, across tile boundaries in alternating directions.
@@ -376,7 +411,7 @@ def measure(backend, args):
 def check_scroll(vtcode, tiger):
     failures = []
     for mode, reference in tiger.items():
-        if mode == "row":
+        if mode in ("row", "markers", "traces"):
             continue
         for field in ("mean_bytes", "median_ms"):
             actual = vtcode[mode][field]
@@ -394,7 +429,7 @@ if __name__ == "__main__":
                         help="Lossless TigerVNC encoding (default: zrle)")
     parser.add_argument("--xvfb", default="Xvfb", help="X server for the optional comparison")
     parser.add_argument("--samples", type=int, default=30)
-    parser.add_argument("--extended", action="store_true", help="Add reverse, pane and chart scrolling")
+    parser.add_argument("--extended", action="store_true", help="Add reverse, pane, chart, overlay, marker and trace cases")
     parser.add_argument("--check-scroll", action="store_true",
                         help="Fail if any scroll exceeds TigerVNC mean bytes or median latency")
     parser.add_argument("--rtt-ms", type=float, default=0)

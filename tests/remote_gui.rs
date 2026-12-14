@@ -730,6 +730,7 @@ fn scroll_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32, gc: u32) {
         let mut copied = 0;
         let mut copied_edge = false;
         let mut copied_top = false;
+        let mut around_edit = [false; 2];
         viewer.until(|msg, mut batch| {
             if let Update::Pixels = msg {
                 while !batch.is_empty() {
@@ -740,6 +741,11 @@ fn scroll_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32, gc: u32) {
                         full_width_copy |= area.w == W;
                         copied_edge |= area.y + area.h > 512;
                         copied_top |= area.x == 0 && area.y == 10 && source == 22 && area.h >= 118;
+                        if area.x <= 341 && 341 < area.x + area.w {
+                            for (i, y) in [140, 210].into_iter().enumerate() {
+                                around_edit[i] |= area.y <= y && y < area.y + area.h;
+                            }
+                        }
                     }
                     patch.apply(area, W, H, &mut rendered).unwrap();
                 }
@@ -763,6 +769,10 @@ fn scroll_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32, gc: u32) {
         // Small edits cross both tile boundaries. The next scroll must
         // still be able to use untouched rows from the same cached tiles.
         if frame == 1 {
+            assert_eq!(
+                around_edit, [true; 2],
+                "missed reuse around the changed pixel"
+            );
             let rects = [
                 Rectangle {
                     x: 247,
@@ -775,6 +785,19 @@ fn scroll_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32, gc: u32) {
                     y: 143,
                     width: 7,
                     height: 2,
+                },
+                // Widely separated edits in the same tile, over detailed pixels.
+                Rectangle {
+                    x: 533,
+                    y: 151,
+                    width: 6,
+                    height: 7,
+                },
+                Rectangle {
+                    x: 737,
+                    y: 236,
+                    width: 6,
+                    height: 7,
                 },
             ];
             let color = 0xff23cd;
@@ -795,7 +818,11 @@ fn scroll_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32, gc: u32) {
                     while !batch.is_empty() {
                         let (window, area, patch) = wire::take(&mut batch).unwrap();
                         assert_eq!(window, id);
-                        assert!(area.y >= 121 && area.y + area.h <= 145);
+                        if area.x >= 512 {
+                            assert!(area.w <= 6 && area.h <= 7, "oversized marker {area:?}");
+                        } else {
+                            assert!(area.y >= 121 && area.y + area.h <= 145);
+                        }
                         patch.apply(area, W, H, &mut rendered).unwrap();
                     }
                 }

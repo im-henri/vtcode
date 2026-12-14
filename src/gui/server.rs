@@ -211,12 +211,13 @@ struct Surface {
     scroll: i16,
 }
 
-// Toolkits frequently repaint entire rows for a single keystroke. Narrow
-// the transfer to the changed pixels, including at the short edge tiles.
-fn changes(tile: Area, before: &[u8], after: &[u8]) -> Option<Area> {
+// Track the largest gap between edits while narrowing a repaint. Two small
+// changes can otherwise include a whole panel of unchanged text or graphics.
+fn changes(tile: Area, before: &[u8], after: &[u8]) -> Option<(Area, u16)> {
     let width = usize::from(tile.w);
     let stride = width * 4;
     let (mut left, mut top, mut right, mut bottom) = (width, usize::from(tile.h), 0, 0);
+    let (mut gap, mut split) = (0, 0);
     for (row, (old, new)) in before
         .chunks_exact(stride)
         .zip(after.chunks_exact(stride))
@@ -224,6 +225,10 @@ fn changes(tile: Area, before: &[u8], after: &[u8]) -> Option<Area> {
     {
         if old == new {
             continue;
+        }
+        if bottom > 0 && row - bottom > gap {
+            gap = row - bottom;
+            split = row;
         }
         top = top.min(row);
         bottom = row + 1;
@@ -245,12 +250,45 @@ fn changes(tile: Area, before: &[u8], after: &[u8]) -> Option<Area> {
     if right == 0 {
         return None;
     }
-    Some(Area {
+    let bounds = Area {
         x: tile.x + left as u16,
         y: tile.y + top as u16,
         w: (right - left) as u16,
         h: (bottom - top) as u16,
-    })
+    };
+    // Charge for an extra patch header and another codec decision. Keep
+    // ordinary inter-line whitespace together and split at most once.
+    let split = if gap >= 6 && gap * 4 >= bottom - top && gap * (right - left) >= 256 {
+        split as u16
+    } else {
+        0
+    };
+    Some((bounds, split))
+}
+
+fn changed_parts(tile: Area, before: &[u8], after: &[u8], parts: &mut Vec<Area>) -> Option<Area> {
+    let (bounds, split) = changes(tile, before, after)?;
+    if split == 0 {
+        parts.push(bounds);
+        return Some(bounds);
+    }
+    let offset = usize::from(split) * usize::from(tile.w) * 4;
+    let top = Area { h: split, ..tile };
+    let bottom = Area {
+        y: tile.y + split,
+        h: tile.h - split,
+        ..tile
+    };
+    // Each side can have completely different horizontal limits.
+    for (area, old, new) in [
+        (top, &before[..offset], &after[..offset]),
+        (bottom, &before[offset..], &after[offset..]),
+    ] {
+        if let Some((part, _)) = changes(area, old, new) {
+            parts.push(part);
+        }
+    }
+    Some(bounds)
 }
 
 fn crop(tile: Area, area: Area, pixels: &[u8]) -> Cow<'_, [u8]> {
@@ -295,10 +333,16 @@ impl Surface {
         Some(source)
     }
 
-    // Try to replace a prefix or suffix of the dirty rectangle with one
-    // in-window copy. The source may cross a tile boundary. previous holds
+    // Find contiguous runs moving by the same amount, even across a caret
+    // or floating toolbar. The source may cross a tile boundary. previous holds
     // exactly the pixels sent so far, in stream order, never a lossy preview.
-    fn moved_rows(&self, tile: Area, changed: Area, old: &[u8], new: &[u8]) -> Option<(Area, u16)> {
+    fn moved_rows(
+        &self,
+        tile: Area,
+        changed: Area,
+        old: &[u8],
+        new: &[u8],
+    ) -> Option<(i16, Vec<Area>)> {
         const PROBE: u16 = 8;
         if changed.h < 2 * PROBE || changed.bytes() < 512 {
             return None;
@@ -308,7 +352,7 @@ impl Surface {
         let end = top + changed.h;
         let col = tile.x / TILE_WIDTH;
         let verify = |shift: i16| {
-            let matches = |&row: &u16| {
+            let matches = |row: u16| {
                 let Some(src) = (tile.y + row).checked_add_signed(shift) else {
                     return false;
                 };
@@ -323,31 +367,46 @@ impl Surface {
                 let to = usize::from(row) * stride;
                 source.get(from..from + stride) == Some(&new[to..to + stride])
             };
-            // Verify every byte, including the anchor. A wrong prediction
-            // or missing neighbour simply leaves more rows to send.
-            let prefix = (top..end).take_while(matches).count() as u16;
-            let suffix = if prefix * 2 >= changed.h {
-                0
-            } else {
-                (top..end).rev().take_while(matches).count() as u16
-            };
-            let h = prefix.max(suffix);
-            // Require half of the source rows still inside the window.
-            // This keeps short edge matches without letting a few blank
-            // lines hide a better match when scroll speed changes.
-            let start = i32::from(changed.y) + i32::from(shift);
-            let end = (start + i32::from(changed.h)).min(i32::from(self.info.h));
-            if h < PROBE || 2 * i32::from(h) < end - start.max(0) {
-                return None;
+            // Count only rows still inside the window. Reject a bad
+            // prediction as soon as matching half of them is impossible.
+            let source = i32::from(changed.y) + i32::from(shift);
+            let limit = (source + i32::from(changed.h)).min(i32::from(self.info.h));
+            let eligible = (limit - source.max(0)).max(0) as u16;
+            let mut runs = Vec::new();
+            let mut matched = 0;
+            let mut start = top;
+            for row in top..=end {
+                if row < end && matches(row) {
+                    continue;
+                }
+                let h = row - start;
+                // A short second run often consists only of blank lines.
+                // Its copy and the extra patch can cost more than the text.
+                // Keep short matches at clipped window edges.
+                if h >= PROBE && (h >= 3 * PROBE || 2 * h >= eligible) {
+                    // Bound both copy instructions and intervening patches.
+                    if runs.len() == 4 {
+                        return None;
+                    }
+                    runs.push(Area {
+                        y: tile.y + start,
+                        h,
+                        ..tile
+                    });
+                    matched += h;
+                }
+                if 2 * (matched + end - row) < eligible {
+                    return None;
+                }
+                start = row + 1;
             }
-            let y = if prefix >= suffix {
-                changed.y
-            } else {
-                changed.y + changed.h - h
+            // Stale motion can align several background bands by chance.
+            // Require an anchor at either end of the actual damage.
+            let anchored = runs.first()?.y == changed.y || {
+                let last = runs.last()?;
+                last.y + last.h == changed.y + changed.h
             };
-            // Verification covered the full scanline, including unchanged
-            // margins. Keeping it whole lets neighbouring tiles join it.
-            Some((Area { y, h, ..tile }, y.checked_add_signed(shift)?))
+            anchored.then_some((shift, runs))
         };
         if self.scroll != 0
             && let Some(found) = verify(self.scroll)
@@ -520,15 +579,17 @@ impl Surface {
                 // read. Preserve all other rows for later copy operations.
                 let start = usize::from(area.y - top) * usize::from(area.w) * 4;
                 let old = &mut self.previous.get_mut(&tile).unwrap()[start..start + pixels.len()];
-                if let Some(part) = changes(area, old, &pixels) {
+                let mut parts = Vec::new();
+                changed_parts(area, old, &pixels, &mut parts);
+                for part in parts {
                     wire::append(
                         batch.bytes(),
                         self.info.id,
                         part,
                         &crop(area, part, &pixels),
                     );
-                    old.copy_from_slice(&pixels);
                 }
+                old.copy_from_slice(&pixels);
                 self.spare = pixels;
             } else {
                 self.encode(tile, area, pixels, encoder, batch, congested)?;
@@ -548,7 +609,8 @@ impl Surface {
         batch: &mut Batch,
         congested: bool,
     ) -> Result<()> {
-        let diff = if let Some(previous) = self.previous.get(&tile) {
+        let mut parts = Vec::new();
+        if let Some(previous) = self.previous.get(&tile) {
             if *previous == pixels {
                 self.spare = pixels;
                 return Ok(());
@@ -558,72 +620,87 @@ impl Surface {
                 self.spare = self.previous.insert(tile, pixels).unwrap();
                 return Ok(());
             }
-            let Some(changed) = changes(area, previous, &pixels) else {
-                return Ok(());
-            };
-            let bounds =
-                if let Some((dest, source)) = self.moved_rows(area, changed, previous, &pixels) {
-                    batch.copy_rows(self.info.id, dest, source);
-                    self.scroll = source as i16 - dest.y as i16;
-                    // The exposed rows often have much narrower damage than
-                    // the scrolled text. Only compare rows outside the copy.
-                    let rest = Area {
-                        y: if dest.y == changed.y {
-                            dest.y + dest.h
-                        } else {
-                            changed.y
-                        },
-                        h: changed.h - dest.h,
-                        ..area
-                    };
-                    changes(
-                        rest,
-                        &crop(area, rest, previous),
-                        &crop(area, rest, &pixels),
-                    )
-                } else {
-                    Some(changed)
-                };
-            let Some(part) = bounds else {
-                self.spare = self.previous.insert(tile, pixels).unwrap();
-                return Ok(());
-            };
-            Some((part, crop(area, part, &pixels)))
-        } else {
-            None
-        };
-        let (part, data) = diff
-            .as_ref()
-            .map(|(r, p)| (*r, p.as_ref()))
-            .unwrap_or((area, pixels.as_slice()));
-        // Text and simple graphics stay lossless. For busy, photographic
-        // regions reduce detail while the network is behind. A preview
-        // never counts as final, even if motion stops immediately.
-        if congested
-            && data.len() > 12 * 1024
-            && (diff.is_some() || self.refresh.contains_key(&tile))
-            && encoder.compress(data)?.len() > 12 * 1024
-        {
-            let mut preview = data.to_vec();
-            let stride = usize::from(part.w) * 4;
-            for rows in preview.chunks_mut(stride * 4) {
-                let (first, rest) = rows.split_at_mut(stride);
-                for block in first.chunks_mut(16) {
-                    let (p, others) = block.split_at_mut(4);
-                    for pixel in others.as_chunks_mut::<4>().0 {
-                        pixel.copy_from_slice(p);
+            // A scroll can span an unchanged band. Try the entire damage
+            // rectangle before deciding to send the separate pixel patches.
+            if let Some(changed) = changed_parts(area, previous, &pixels, &mut parts)
+                && let Some((shift, mut runs)) = self.moved_rows(area, changed, previous, &pixels)
+            {
+                let start = changed.y;
+                let end = start + changed.h;
+                parts.clear();
+                // Only compare the uncovered rows. Their horizontal bounds
+                // are often much narrower than the scrolling region.
+                let starts = std::iter::once(start).chain(runs.iter().map(|r| r.y + r.h));
+                let ends = runs.iter().map(|r| r.y).chain([end]);
+                for (y, bottom) in starts.zip(ends) {
+                    if bottom > y {
+                        let rest = Area {
+                            y,
+                            h: bottom - y,
+                            ..area
+                        };
+                        changed_parts(
+                            rest,
+                            &crop(area, rest, previous),
+                            &crop(area, rest, &pixels),
+                            &mut parts,
+                        );
                     }
                 }
-                for line in rest.chunks_exact_mut(stride) {
-                    line.copy_from_slice(first);
+                // The viewer copies in place. Read every source before any
+                // patch overwrites it, bottom first for downward motion.
+                self.scroll = shift;
+                if shift < 0 {
+                    runs.reverse();
+                }
+                for dest in runs {
+                    batch.copy_rows(
+                        self.info.id,
+                        dest,
+                        dest.y.checked_add_signed(shift).unwrap(),
+                    );
                 }
             }
-            wire::append(batch.bytes(), self.info.id, part, &preview);
+        } else {
+            parts.push(area);
+        }
+        let mut blurred = false;
+        for part in parts {
+            let data = crop(area, part, &pixels);
+            let data = data.as_ref();
+            // Text and simple graphics stay lossless. For busy, photographic
+            // regions reduce detail while the network is behind. A preview
+            // never counts as final, even if motion stops immediately.
+            if congested
+                && data.len() > 12 * 1024
+                && (self.previous.contains_key(&tile) || self.refresh.contains_key(&tile))
+                && encoder.compress(data)?.len() > 12 * 1024
+            {
+                let mut preview = data.to_vec();
+                let stride = usize::from(part.w) * 4;
+                for rows in preview.chunks_mut(stride * 4) {
+                    let (first, rest) = rows.split_at_mut(stride);
+                    for block in first.chunks_mut(16) {
+                        let (p, others) = block.split_at_mut(4);
+                        for pixel in others.as_chunks_mut::<4>().0 {
+                            pixel.copy_from_slice(p);
+                        }
+                    }
+                    for line in rest.chunks_exact_mut(stride) {
+                        line.copy_from_slice(first);
+                    }
+                }
+                wire::append(batch.bytes(), self.info.id, part, &preview);
+                blurred = true;
+            } else {
+                wire::append(batch.bytes(), self.info.id, part, data);
+            }
+        }
+        if blurred {
             self.previous.remove(&tile);
             self.refresh
                 .insert(tile, Instant::now() + Duration::from_millis(180));
         } else {
-            wire::append(batch.bytes(), self.info.id, part, data);
             self.refresh.remove(&tile);
             if let Some(old) = self.previous.insert(tile, pixels) {
                 self.spare = old;
@@ -774,6 +851,30 @@ impl Desktop {
                     };
                     self.event(event, out)?;
                 }
+                // Apply queued input before spending a frame budget on capture.
+                // Keep the drain bounded so motion cannot starve the display.
+                let mut interactive = false;
+                let handled = match rx.try_recv() {
+                    Ok(e) => {
+                        for e in std::iter::once(e).chain(rx.try_iter().take(128)) {
+                            if matches!(
+                                e,
+                                Input::Key(..)
+                                    | Input::Copy(..)
+                                    | Input::Paste(..)
+                                    | Input::Button(..)
+                                    | Input::Wheel(..)
+                            ) {
+                                interactive = true;
+                            }
+                            self.input(e)?;
+                        }
+                        self.c.flush()?;
+                        true
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                    Err(mpsc::TryRecvError::Empty) => false,
+                };
                 self.flush_icons(out, &mut probe)?;
                 if Instant::now() >= next && self.pending.len() < 3 {
                     let mut size = 0;
@@ -818,50 +919,37 @@ impl Desktop {
                 }
                 out.flush()?;
                 self.c.flush()?;
-                match rx.try_recv() {
-                    Ok(e) => {
-                        for e in std::iter::once(e).chain(rx.try_iter().take(128)) {
-                            if matches!(
-                                e,
-                                Input::Key(..)
-                                    | Input::Copy(..)
-                                    | Input::Paste(..)
-                                    | Input::Button(..)
-                                    | Input::Wheel(..)
-                            ) {
-                                next = Instant::now();
-                            }
-                            self.input(e)?;
-                        }
-                        self.c.flush()?;
+                if handled {
+                    // A frame already in progress may predate the keystroke.
+                    // Give its response the next turn without a timer delay.
+                    if interactive {
+                        next = Instant::now();
                     }
-                    Err(mpsc::TryRecvError::Disconnected) => break,
-                    Err(mpsc::TryRecvError::Empty) => {
-                        // Replies during capture may have pulled more events
-                        // into x11rb's queue, leaving the socket unreadable.
-                        if let Some(event) = self.c.poll_for_event()? {
-                            self.event(event, out)?;
-                            continue;
+                    continue;
+                }
+                // Replies during capture may have pulled more events
+                // into x11rb's queue, leaving the socket unreadable.
+                if let Some(event) = self.c.poll_for_event()? {
+                    self.event(event, out)?;
+                    continue;
+                }
+                let deadline = self
+                    .windows
+                    .values()
+                    .filter_map(|s| {
+                        if !s.dirty.is_empty() {
+                            Some(next)
+                        } else {
+                            s.refresh.values().min().map(|t| (*t).max(next))
                         }
-                        let deadline = self
-                            .windows
-                            .values()
-                            .filter_map(|s| {
-                                if !s.dirty.is_empty() {
-                                    Some(next)
-                                } else {
-                                    s.refresh.values().min().map(|t| (*t).max(next))
-                                }
-                            })
-                            .min()
-                            .filter(|_| self.pending.len() < 3);
-                        let timeout = deadline.map_or(Duration::from_millis(100), |t| {
-                            t.saturating_duration_since(Instant::now())
-                        });
-                        if !timeout.is_zero() {
-                            wait(&self.c, &mut wake, timeout)?;
-                        }
-                    }
+                    })
+                    .min()
+                    .filter(|_| self.pending.len() < 3);
+                let timeout = deadline.map_or(Duration::from_millis(100), |t| {
+                    t.saturating_duration_since(Instant::now())
+                });
+                if !timeout.is_zero() {
+                    wait(&self.c, &mut wake, timeout)?;
                 }
             }
             Ok(())

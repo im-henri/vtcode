@@ -18,7 +18,9 @@ after a text request or focus loss.
 The scroll test reconstructs every frame, including reversals, a stationary
 header and footer, a moving region with an independent edit, and short edge
 tiles. It checks that adjacent copies combine across the window and that
-small edits across tile boundaries survive the next scroll.
+small edits across tile boundaries survive the next scroll. It also checks
+that scrolling rows on both sides of an edit are reused and that distant
+markers in one tile do not resend the chart between them.
 It does not use a desktop session or an installed X server.
 
 ## Reduced motion
@@ -95,7 +97,10 @@ Both servers receive the same 1024 × 768 X11 repaints on a private 4K
 display. The original cases change one row and scroll text forward.
 `--extended` adds reverse scrolling, a pane moving three lines at a time
 with stationary content above and below, and a multicolor chart moving
-five pixels at a time. `--check-scroll` fails if VTCode exceeds TigerVNC
+five pixels at a time. The `overlay` case repeats the chart with a fixed
+toolbar. The `markers` case changes two small indicators over a stationary
+chart. The `traces` case moves those edits through a dense signal plot.
+`--check-scroll` fails if VTCode exceeds TigerVNC
 in mean response bytes or median latency on any scrolling workload.
 
 Timing starts at key injection and ends at receipt of the final encoded
@@ -107,6 +112,40 @@ the X server and capture processes. Results describe these workloads only.
 `--rtt-ms 60 --mbps 5` adds a simple transfer-time estimate. Test actual
 network conditions separately through the SSH test, including under
 simultaneous load. Record the machine and build profile with results.
+
+## Sparse updates and interrupted scrolls
+
+The server checks whether it is worth splitting a repaint and whether a
+scroll can reuse several runs of rows. These ideas come from Xpra's
+[damage region handling](https://github.com/Xpra-org/xpra/blob/master/xpra/server/window/compress.py)
+and [scroll detection](https://github.com/Xpra-org/xpra/blob/master/xpra/server/window/video_compress.py).
+VTCode compares the actual pixels and emits existing row-copy instructions
+in the order the viewer can apply them in place. Input waiting on the
+server goes to X11 before capture. The viewer can present up to eight
+separate dirty rectangles when it has the previous frame at native size.
+
+Compared with `123e2c2d` using 30 inputs per case on an x86-64 Linux laptop.
+Both builds used the release profile with 16 codegen units for VTCode.
+The benchmark ran the X11 workload on the laptop and carried the display
+stream over SSH to a WSL client. A separate control connection synchronized
+the workload between samples. Times run from sending a key to receiving the
+last encoded update. Byte counts cover the display response only, excluding
+SSH framing, input and acknowledgements. These timings exclude native drawing.
+
+| Workload | Mean bytes before → after | Median ms before → after |
+|---|---:|---:|
+| Single row | 46 → 46 | 5.08 → 5.29 |
+| Forward scroll | 94 → 94 | 7.05 → 7.12 |
+| Reverse scroll | 53 → 53 | 6.24 → 7.05 |
+| Scrolling pane | 133 → 133 | 5.40 → 5.41 |
+| Scrolling chart | 99 → 99 | 6.88 → 6.81 |
+| Chart with fixed toolbar | 559 → 177 | 7.00 → 6.79 |
+| Chart markers | 174 → 38 | 5.24 → 5.11 |
+| Signal plot markers | 4,399 → 38 | 5.42 → 5.23 |
+
+The local benchmark reproduced the byte counts. Latency varied across
+runs on this fast connection. The clearest gain was sending fewer pixels
+when changes were separated by a detailed background.
 
 ## Checking actual SSH traffic
 

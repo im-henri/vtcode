@@ -48,7 +48,7 @@ struct Local {
     info: Window,
     icon: Option<Icon>,
     pixels: Vec<u32>,
-    dirty: Option<wire::Area>,
+    dirty: Vec<softbuffer::Rect>,
     shown: bool,
     pointer: (u16, u16),
     resize: Resize,
@@ -82,22 +82,33 @@ impl Resize {
         }
     }
 }
-impl Local {
-    fn damage(&mut self, a: wire::Area) {
-        self.dirty = Some(if let Some(prev) = self.dirty {
-            let x = prev.x.min(a.x);
-            let y = prev.y.min(a.y);
-            wire::Area {
-                x,
-                y,
-                w: (prev.x + prev.w).max(a.x + a.w) - x,
-                h: (prev.y + prev.h).max(a.y + a.h) - y,
-            }
-        } else {
-            a
-        });
-    }
+// Keep distant patches separate when a single bounding box would repaint
+// thousands of unchanged pixels. Bound the number of native blits per frame.
+fn record_damage(dirty: &mut Vec<softbuffer::Rect>, a: wire::Area) {
+    const MAX_RECTS: usize = 8;
+    let (mut x, mut y) = (u32::from(a.x), u32::from(a.y));
+    let (mut w, mut h) = (u32::from(a.w), u32::from(a.h));
+    let full = dirty.len() == MAX_RECTS;
+    dirty.retain(|prev| {
+        let (pw, ph) = (prev.width.get(), prev.height.get());
+        let (left, top) = (prev.x.min(x), prev.y.min(y));
+        let width = (prev.x + pw).max(x + w) - left;
+        let height = (prev.y + ph).max(y + h) - top;
+        if !full && width * height > pw * ph + w * h + 1024 {
+            return true;
+        }
+        (x, y, w, h) = (left, top, width, height);
+        false
+    });
+    dirty.push(softbuffer::Rect {
+        x,
+        y,
+        width: NonZeroU32::new(w).unwrap(),
+        height: NonZeroU32::new(h).unwrap(),
+    });
+}
 
+impl Local {
     fn draw(&mut self) -> io::Result<()> {
         let size = self.window.inner_size();
         let (Some(width), Some(height)) =
@@ -113,24 +124,18 @@ impl Local {
         let dh = size.height as usize;
         // Only a buffer containing the last presentation can accept a
         // partial repaint. Exposure, scaling and new buffers use a full copy.
-        if (sw, sh) == (dw, dh)
-            && frame.age() == 1
-            && let Some(a) = self.dirty.take()
-        {
-            for y in a.y..a.y + a.h {
-                let i = usize::from(y) * sw + usize::from(a.x);
-                let range = i..i + usize::from(a.w);
-                frame[range.clone()].copy_from_slice(&self.pixels[range]);
+        if (sw, sh) == (dw, dh) && frame.age() == 1 && !self.dirty.is_empty() {
+            for a in &self.dirty {
+                for y in a.y..a.y + a.height.get() {
+                    let i = y as usize * sw + a.x as usize;
+                    let range = i..i + a.width.get() as usize;
+                    frame[range.clone()].copy_from_slice(&self.pixels[range]);
+                }
             }
             self.window.pre_present_notify();
-            return frame
-                .present_with_damage(&[softbuffer::Rect {
-                    x: a.x.into(),
-                    y: a.y.into(),
-                    width: NonZeroU32::new(a.w.into()).unwrap(),
-                    height: NonZeroU32::new(a.h.into()).unwrap(),
-                }])
-                .map_err(describe);
+            frame.present_with_damage(&self.dirty).map_err(describe)?;
+            self.dirty.clear();
+            return Ok(());
         }
         if (sw, sh) == (dw, dh) {
             frame.copy_from_slice(&self.pixels);
@@ -144,7 +149,7 @@ impl Local {
         }
         self.window.pre_present_notify();
         frame.present().map_err(describe)?;
-        self.dirty = None;
+        self.dirty.clear();
         Ok(())
     }
     fn remote_point(&self, x: f64, y: f64) -> (u16, u16) {
@@ -444,7 +449,7 @@ impl Viewer {
                     let _ = w.window.request_inner_size(size);
                 }
                 w.pixels = vec![0; count];
-                w.dirty = None;
+                w.dirty.clear();
             }
             if info.popup
                 && let Some(p) = position
@@ -513,7 +518,7 @@ impl Viewer {
                 info,
                 icon: None,
                 pixels: vec![0; count],
-                dirty: None,
+                dirty: Vec::new(),
                 shown: false,
                 pointer: (0, 0),
                 resize: Resize::default(),
@@ -551,12 +556,12 @@ impl Viewer {
                         .ok_or_else(|| io::Error::other("Excessive display work"))?;
                     if let Some(w) = self.windows.get_mut(&id) {
                         patch.apply(a, w.info.w, w.info.h, &mut w.pixels)?;
-                        w.damage(a);
+                        record_damage(&mut w.dirty, a);
                     }
                 }
             }
             Update::Present(seq) => {
-                for w in self.windows.values_mut().filter(|w| w.dirty.is_some()) {
+                for w in self.windows.values_mut().filter(|w| !w.dirty.is_empty()) {
                     if !w.shown {
                         w.window.set_visible(true);
                         w.shown = true;
@@ -833,6 +838,30 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         ready: false,
     };
     el.run_app(&mut viewer).map_err(describe)
+}
+
+#[test]
+fn remote_gui_damage_keeps_distant_edits_separate_and_bounds_blits() {
+    let mut dirty = Vec::new();
+    let mark = |x, y| wire::Area { x, y, w: 8, h: 12 };
+    record_damage(&mut dirty, mark(2, 4));
+    record_damage(&mut dirty, mark(10, 4));
+    record_damage(&mut dirty, mark(1500, 900));
+    assert_eq!(dirty.len(), 2);
+    assert_eq!(dirty[0].width.get(), 16);
+    for i in 1..=16 {
+        record_damage(&mut dirty, mark(50 * i, 50 * i));
+        assert!(dirty.len() <= 8);
+    }
+    for a in [mark(2, 4), mark(10, 4), mark(1500, 900)]
+        .into_iter()
+        .chain((1..=16).map(|i| mark(50 * i, 50 * i)))
+    {
+        assert!(dirty.iter().any(|r| r.x <= u32::from(a.x)
+            && r.y <= u32::from(a.y)
+            && r.x + r.width.get() >= u32::from(a.x + a.w)
+            && r.y + r.height.get() >= u32::from(a.y + a.h)));
+    }
 }
 
 #[test]
