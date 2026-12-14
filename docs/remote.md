@@ -173,14 +173,15 @@ vtcode --remote user@host --remote-gui
 
 ### Window menu
 
-Rest the pointer on the middle of a remote window's top edge to open its
-menu. A small grip appears as you get close. Move away, click elsewhere or
+Remote windows open without a local title bar. Rest the pointer on the
+middle of a window's top edge to open its menu. A small grip marks the spot
+when the window opens and as you get close. Move away, click elsewhere or
 press Escape to close it.
 
 | Item | Effect |
 | --- | --- |
 | Top row | Drag it to move the window, or minimize, maximize or close. |
-| **Show title bar** | Turn off to hide the local title bar. VTCode remembers this for each app in `.vtcode/remote-gui.json`. |
+| **Show title bar** | Turn on the local title bar. It is off by default. VTCode remembers this for each app in `.vtcode/remote-gui.json`. |
 | **Always on top** | Keep this window in front of all other windows, even when you click another one. Lasts until you turn it off or close the window. |
 | **Full screen** | Cover the whole screen, including the taskbar. |
 | **Clipboard shortcuts** | Pause or resume copy and paste between devices for this connection. Shown only if you enabled it when connecting. |

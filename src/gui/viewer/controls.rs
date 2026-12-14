@@ -7,7 +7,7 @@ use wire::WindowAction;
 
 const OPEN_DELAY: Duration = Duration::from_millis(200);
 const CLOSE_DELAY: Duration = Duration::from_millis(350);
-// Show where the menu is after the native title bar disappears.
+// How long to show where the menu is while there is no title bar.
 const REMINDER: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy)]
@@ -27,7 +27,8 @@ struct Menu {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Preferences {
-    hidden_title_bars: BTreeSet<String>,
+    // Title bars are hidden unless the user turned them on for an app.
+    shown_title_bars: BTreeSet<String>,
 }
 
 impl Preferences {
@@ -38,14 +39,24 @@ impl Preferences {
             .unwrap_or_default()
     }
 
+    // Dialogs always keep their frame.
+    fn hides_title_bar(&self, info: &Window) -> bool {
+        !info.popup
+            && info.parent.is_none()
+            && !info
+                .app
+                .as_ref()
+                .is_some_and(|app| self.shown_title_bars.contains(app))
+    }
+
     // Other connections have their own viewer. Change one app in the
     // current file instead of writing back an old copy.
     fn save_title_bar(&mut self, path: &Path, app: &str, show: bool) -> io::Result<()> {
         *self = Self::load(path);
         if show {
-            self.hidden_title_bars.remove(app);
+            self.shown_title_bars.insert(app.into());
         } else {
-            self.hidden_title_bars.insert(app.into());
+            self.shown_title_bars.remove(app);
         }
         let dir = path
             .parent()
@@ -518,14 +529,7 @@ impl Viewer {
                     let _ = preferences.save_title_bar(path, &app, !hide);
                 }
                 self.close_menu();
-                if hide {
-                    self.set_menu(Some(Menu {
-                        window: id,
-                        stage: Stage::Reminder(Instant::now() + REMINDER),
-                        hover: None,
-                        pressed: None,
-                    }));
-                }
+                self.remind_menu(id);
                 return;
             }
         }
@@ -533,12 +537,20 @@ impl Viewer {
     }
 
     pub(super) fn hides_title_bar(&self, info: &Window) -> bool {
-        !info.popup
-            && info.parent.is_none()
-            && info
-                .app
-                .as_ref()
-                .is_some_and(|app| self.controls.preferences.hidden_title_bars.contains(app))
+        self.controls.preferences.hides_title_bar(info)
+    }
+
+    // Show where the menu is when there is no title bar to look for.
+    pub(super) fn remind_menu(&mut self, id: u32) {
+        let hidden = self.windows.get(&id).is_some_and(|w| w.chrome.undecorated);
+        if hidden && self.controls.menu.is_none() {
+            self.set_menu(Some(Menu {
+                window: id,
+                stage: Stage::Reminder(Instant::now() + REMINDER),
+                hover: None,
+                pressed: None,
+            }));
+        }
     }
 
     pub(super) fn forget_controls(&mut self, id: u32) {
@@ -630,21 +642,50 @@ fn remote_gui_resize_edges_cover_the_border_but_not_the_content() {
 }
 
 #[test]
-fn remote_gui_title_bar_choice_is_saved_per_app() {
+fn remote_gui_title_bar_is_hidden_unless_chosen_for_the_app() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("new").join("remote-gui.json");
+    let window = |app: &str| Window {
+        id: 1,
+        title: String::new(),
+        x: 0,
+        y: 0,
+        w: 800,
+        h: 600,
+        popup: false,
+        parent: None,
+        app: Some(app.into()),
+    };
     let mut first = Preferences::load(&path);
     let mut second = Preferences::load(&path);
-    first.save_title_bar(&path, "code-oss", false).unwrap();
-    second.save_title_bar(&path, "firefox", false).unwrap();
-    let saved = Preferences::load(&path).hidden_title_bars;
-    assert_eq!(
-        saved.into_iter().collect::<Vec<_>>(),
-        ["code-oss", "firefox"]
-    );
+    assert!(first.hides_title_bar(&window("code-oss")));
+    // Servers that don't report an app name get the same default.
+    let unnamed = Window {
+        app: None,
+        ..window("")
+    };
+    assert!(first.hides_title_bar(&unnamed));
+    for other in [
+        Window {
+            parent: Some(2),
+            ..window("code-oss")
+        },
+        Window {
+            popup: true,
+            ..window("code-oss")
+        },
+    ] {
+        assert!(!first.hides_title_bar(&other));
+    }
     first.save_title_bar(&path, "code-oss", true).unwrap();
-    let saved = Preferences::load(&path).hidden_title_bars;
-    assert_eq!(saved.into_iter().collect::<Vec<_>>(), ["firefox"]);
+    second.save_title_bar(&path, "firefox", true).unwrap();
+    let saved = Preferences::load(&path);
+    assert!(!saved.hides_title_bar(&window("code-oss")));
+    assert!(!saved.hides_title_bar(&window("firefox")));
+    first.save_title_bar(&path, "code-oss", false).unwrap();
+    let saved = Preferences::load(&path);
+    assert!(saved.hides_title_bar(&window("code-oss")));
+    assert!(!saved.hides_title_bar(&window("firefox")));
     std::fs::write(&path, "not json").unwrap();
-    assert!(Preferences::load(&path).hidden_title_bars.is_empty());
+    assert!(Preferences::load(&path).hides_title_bar(&window("firefox")));
 }

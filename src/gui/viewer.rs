@@ -595,12 +595,17 @@ impl Viewer {
                 }
             }
             Update::Present(seq) => {
+                let mut opened = None;
                 for w in self.windows.values_mut().filter(|w| !w.dirty.is_empty()) {
                     if !w.shown {
                         w.window.set_visible(true);
                         w.shown = true;
+                        opened = Some(w.info.id);
                     }
                     w.window.request_redraw();
+                }
+                if let Some(id) = opened {
+                    self.remind_menu(id);
                 }
                 // Attach a small frame's receipt to the next input. With
                 // continuous output, acknowledge at least every second
