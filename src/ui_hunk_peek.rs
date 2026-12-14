@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::{app::App, app_git_display::GitFilePatch};
+use crate::{
+    app::App,
+    app_git_display::{GitFilePatch, range_start},
+};
 
 #[path = "ui_hunk_peek_context.rs"]
 mod context;
@@ -169,14 +172,6 @@ pub(crate) struct HunkPeek {
     context_menu: Option<context::Menu>,
     copy_feedback: Option<CopyFeedback>,
     syntax: syntax::Syntax,
-}
-
-fn range_start(start: usize, count: usize) -> usize {
-    if count == 0 {
-        start
-    } else {
-        start.saturating_sub(1)
-    }
 }
 
 fn text_width(text: &str, tab_size: usize) -> usize {
@@ -427,7 +422,7 @@ impl HunkPeek {
             hunks.push(PeekHunk {
                 start_row,
                 end_row: rows.len(),
-                action_line: Some(hunk.new_start.saturating_sub(1)),
+                action_line: Some(start.min(target.len().saturating_sub(1))),
             });
         }
         while new < target.len() {

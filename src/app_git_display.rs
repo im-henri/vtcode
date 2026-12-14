@@ -6,6 +6,26 @@
 
 use crate::app::App;
 
+/// Preview and apply must agree on the exact hunk boundaries. Keep the staged
+/// options in sync with the in-memory Git diff used for the gutter below.
+pub(crate) fn hunk_diff_args(staged: bool) -> Vec<&'static str> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--inter-hunk-context=0",
+        "--unified=0",
+    ];
+    if staged {
+        args.extend(["--cached", "--diff-algorithm=myers", "--indent-heuristic"]);
+    }
+    args
+}
+
 impl App {
     pub(crate) fn format_time_ago(now: i64, then: i64) -> String {
         let diff = (now - then).max(0) as u64;
@@ -31,6 +51,59 @@ impl App {
         let years = days / 365;
         format!("{years}y ago")
     }
+}
+
+/// Git can slide a deletion across repeated lines differently from similar.
+/// Use Git's zero-context boundaries for the staged markers, without another
+/// process or repository read on each refresh.
+pub(crate) fn staged_line_diff(head: &str, index: &str) -> Vec<char> {
+    let len = index.lines().count();
+    if head == index {
+        return vec![' '; len];
+    }
+    if head.is_empty() {
+        return vec!['A'; len];
+    }
+    if index.is_empty() {
+        return vec!['D'];
+    }
+    let mut options = git2::DiffOptions::new();
+    options
+        .context_lines(0)
+        .interhunk_lines(0)
+        .indent_heuristic(true);
+    let patch = git2::Patch::from_buffers(
+        head.as_bytes(),
+        None,
+        index.as_bytes(),
+        None,
+        Some(&mut options),
+    );
+    let Ok(patch) = patch else {
+        return compute_line_diff(
+            &head.lines().collect::<Vec<_>>(),
+            &index.lines().collect::<Vec<_>>(),
+        );
+    };
+    let mut markers = vec![' '; len];
+    for i in 0..patch.num_hunks() {
+        let Ok((hunk, _)) = patch.hunk(i) else {
+            continue;
+        };
+        let start = hunk.new_start() as usize;
+        let count = hunk.new_lines() as usize;
+        if count == 0 {
+            // A deletion sits after 'start', clamped to the last row at EOF.
+            markers[start.min(len - 1)] = 'D';
+        } else {
+            markers[start - 1..start - 1 + count].fill(if hunk.old_lines() == 0 {
+                'A'
+            } else {
+                'M'
+            });
+        }
+    }
+    markers
 }
 
 /// Compute per-line diff status using the `similar` crate.
@@ -75,6 +148,15 @@ fn merge_kind(left: char, right: char) -> char {
     }
 }
 
+fn aligned_worktree_ops<'a>(
+    ops: &'a [similar::DiffOp],
+    worktree: &[&str],
+    anchors: &[usize],
+) -> std::borrow::Cow<'a, [similar::DiffOp]> {
+    crate::line_changes::anchor_insertions(ops, anchors, |a, b| Some(worktree[a] == worktree[b]))
+        .expect("uncancelled gutter alignment")
+}
+
 /// Both marker sets must use worktree coordinates. Reuse the unstaged diff's
 /// equal ranges and project overlapping staged changes onto the worktree edit.
 pub(crate) fn compute_worktree_line_diffs(
@@ -84,10 +166,7 @@ pub(crate) fn compute_worktree_line_diffs(
     anchors: &[usize],
 ) -> (Vec<char>, Vec<char>) {
     let diff = similar::TextDiff::from_slices(index, worktree);
-    let ops = crate::line_changes::anchor_insertions(diff.ops(), anchors, |a, b| {
-        Some(worktree[a] == worktree[b])
-    })
-    .expect("uncancelled gutter alignment");
+    let ops = aligned_worktree_ops(diff.ops(), worktree, anchors);
     let unstaged = line_diff_from_ops(index.len(), worktree.len(), &ops);
     let mut mapped = vec![' '; worktree.len().max(1)];
     for op in ops.iter() {
@@ -159,6 +238,31 @@ pub(crate) struct GitDiffHunk {
 pub(crate) struct GitFilePatch {
     pub(crate) header: String,
     pub(crate) hunks: Vec<GitDiffHunk>,
+}
+
+pub(crate) fn range_start(start: usize, count: usize) -> usize {
+    start.saturating_sub(usize::from(count != 0))
+}
+
+impl GitFilePatch {
+    /// Git applies a zero-context insertion at the destination line in the
+    /// header. When applying just this hunk, earlier hunks haven't shifted
+    /// that line. Anchor both ranges to the side we're applying against.
+    pub(crate) fn single_hunk(&self, hunk: &GitDiffHunk, reverse: bool) -> String {
+        let old = range_start(hunk.old_start, hunk.old_count);
+        let new = range_start(hunk.new_start, hunk.new_count);
+        if old == new {
+            return format!("{}{}", self.header, hunk.text);
+        }
+        let offset = if reverse { new } else { old };
+        let old_start = offset + usize::from(hunk.old_count != 0);
+        let new_start = offset + usize::from(hunk.new_count != 0);
+        let (_, body) = hunk.text.split_once('\n').expect("parsed hunk header");
+        format!(
+            "{}@@ -{old_start},{} +{new_start},{} @@\n{body}",
+            self.header, hunk.old_count, hunk.new_count
+        )
+    }
 }
 
 pub(crate) fn parse_git_file_patch(diff_text: &str) -> Option<GitFilePatch> {
@@ -233,15 +337,42 @@ pub(crate) fn select_patch_hunk(
     patch: &GitFilePatch,
     line_number: usize,
     use_new_range: bool,
-) -> Option<String> {
-    let hunk = patch.hunks.iter().find(|hunk| {
+) -> Option<&GitDiffHunk> {
+    patch.hunks.iter().find(|hunk| {
         if use_new_range {
             line_number_in_hunk(line_number, hunk.new_start, hunk.new_count)
         } else {
             line_number_in_hunk(line_number, hunk.old_start, hunk.old_count)
         }
-    })?;
-    Some(format!("{}{}", patch.header, hunk.text))
+    })
+}
+
+/// Invert the gutter's projection using the same line splitting and insertion
+/// hints. A different final newline must not hide a staged change on that row.
+pub(crate) fn equal_worktree_ranges(
+    index_text: &str,
+    worktree_text: &str,
+    anchors: &[usize],
+) -> Vec<(usize, usize, usize)> {
+    let index_text = index_text.strip_prefix('\u{feff}').unwrap_or(index_text);
+    if index_text == worktree_text {
+        // An empty file still has one clickable row for a staged deletion.
+        return vec![(0, 0, index_text.lines().count().max(1))];
+    }
+    let index: Vec<_> = index_text.lines().collect();
+    let worktree: Vec<_> = worktree_text.lines().collect();
+    let diff = similar::TextDiff::from_slices(&index, &worktree);
+    aligned_worktree_ops(diff.ops(), &worktree, anchors)
+        .iter()
+        .filter_map(|op| match *op {
+            similar::DiffOp::Equal {
+                old_index,
+                new_index,
+                len,
+            } => Some((old_index, new_index, len)),
+            _ => None,
+        })
+        .collect()
 }
 
 pub(crate) fn map_worktree_line_to_index_line(
@@ -249,20 +380,11 @@ pub(crate) fn map_worktree_line_to_index_line(
     worktree_text: &str,
     worktree_line: usize,
 ) -> Option<usize> {
-    let diff = similar::TextDiff::from_lines(index_text, worktree_text);
-    for op in diff.ops() {
-        if let similar::DiffOp::Equal {
-            old_index,
-            new_index,
-            len,
-        } = *op
-        {
-            if worktree_line >= new_index && worktree_line < new_index + len {
-                return Some(old_index + (worktree_line - new_index));
-            }
-        }
-    }
-    None
+    equal_worktree_ranges(index_text, worktree_text, &[])
+        .into_iter()
+        .find_map(|(old, new, len)| {
+            (worktree_line >= new && worktree_line < new + len).then(|| old + worktree_line - new)
+        })
 }
 
 #[cfg(test)]
@@ -509,8 +631,7 @@ mod tests {
             ],
         };
         let result = select_patch_hunk(&patch, 11, true).expect("should find");
-        assert!(result.contains("header"));
-        assert!(result.contains("hunk2"));
+        assert_eq!(result.text, "hunk2\n");
     }
 
     #[test]

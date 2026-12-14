@@ -1,7 +1,7 @@
 use crate::app::{App, AutoSaveMode, GitFileChange};
 use crate::app_git_display::{
-    compute_line_diff, compute_worktree_line_diffs, map_worktree_line_to_index_line,
-    parse_git_file_patch, select_patch_hunk,
+    compute_worktree_line_diffs, hunk_diff_args, map_worktree_line_to_index_line,
+    parse_git_file_patch, select_patch_hunk, staged_line_diff,
 };
 use crate::app_ui_state::BINARY_DIFF_MESSAGE;
 use std::io::Write;
@@ -1333,8 +1333,8 @@ impl App {
                         file.display()
                     )
                 })?;
-                let selected = if let Some((header, expected)) = preview {
-                    Self::validated_preview_patch(&patch, &header, &expected)?
+                let selected = if let Some((header, expected)) = &preview {
+                    Self::validated_preview_hunk(&patch, header, expected)?
                 } else if unstage {
                     let (index_text, worktree_text) =
                         read_index_and_worktree_text_at(&repo, &rel_path, &file)?;
@@ -1361,7 +1361,7 @@ impl App {
                     "--whitespace=nowarn".to_string(),
                     "--unidiff-zero".to_string(),
                 ]);
-                Self::run_git_apply(repo_root, &args, &selected)?;
+                Self::run_git_apply(repo_root, &args, &patch.single_hunk(selected, unstage))?;
                 Ok(crate::background::GitActionOutcome {
                     message: format!(
                         "{} hunk in {label}",
@@ -2121,20 +2121,10 @@ impl App {
         cached: bool,
     ) -> Result<String, String> {
         let rel_arg = rel_path.to_string_lossy().replace('\\', "/");
-        let mut args = vec![
-            "--literal-pathspecs".to_string(),
-            "diff".to_string(),
-            "--no-ext-diff".to_string(),
-            "--no-textconv".to_string(),
-            "--no-color".to_string(),
-            "--src-prefix=a/".to_string(),
-            "--dst-prefix=b/".to_string(),
-            "--inter-hunk-context=0".to_string(),
-            "--unified=0".to_string(),
-        ];
-        if cached {
-            args.push("--cached".to_string());
-        }
+        let mut args: Vec<_> = hunk_diff_args(cached)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         args.push("--".to_string());
         args.push(rel_arg);
         Self::run_git_capture(repo_root, &args)
@@ -2243,40 +2233,29 @@ impl App {
         let (repo_root, patch_text) = self.git_diff_patch_text(file, false)?;
         let patch = parse_git_file_patch(&patch_text)
             .ok_or_else(|| format!("No unstaged hunks found in {}", file.display()))?;
-        if let Some(selected) = self.previewed_hunk_patch(file, &patch)? {
-            return Ok((repo_root, selected));
-        }
-        let line_number = line.saturating_add(1);
-        let selected = select_patch_hunk(&patch, line_number, true)
-            .ok_or_else(|| format!("No unstaged hunk found at line {line_number}"))?;
-        Ok((repo_root, selected))
-    }
-
-    fn previewed_hunk_patch(
-        &self,
-        file: &Path,
-        patch: &crate::app_git_display::GitFilePatch,
-    ) -> Result<Option<String>, String> {
-        let Some(peek) = self
+        let selected = if let Some(peek) = self
             .hunk_peek
             .as_ref()
             .filter(|_| self.hunk_popup_active && self.hunk_popup_file.as_deref() == Some(file))
-        else {
-            return Ok(None);
+        {
+            Self::validated_preview_hunk(
+                &patch,
+                &peek.source.header,
+                &peek.source.hunks[peek.selected],
+            )?
+        } else {
+            let line_number = line.saturating_add(1);
+            select_patch_hunk(&patch, line_number, true)
+                .ok_or_else(|| format!("No unstaged hunk found at line {line_number}"))?
         };
-        Self::validated_preview_patch(
-            patch,
-            &peek.source.header,
-            &peek.source.hunks[peek.selected],
-        )
-        .map(Some)
+        Ok((repo_root, patch.single_hunk(selected, true)))
     }
 
-    fn validated_preview_patch(
+    fn validated_preview_hunk<'a>(
         patch: &crate::app_git_display::GitFilePatch,
         header: &str,
-        expected: &crate::app_git_display::GitDiffHunk,
-    ) -> Result<String, String> {
+        expected: &'a crate::app_git_display::GitDiffHunk,
+    ) -> Result<&'a crate::app_git_display::GitDiffHunk, String> {
         if patch.header != header || !patch.hunks.contains(expected) {
             return Err(
                 "The file or Git index changed since this preview. Reopen the hunk and try again."
@@ -2285,7 +2264,7 @@ impl App {
         }
         // Use the selected preview hunk, not an ambiguous deletion boundary
         // or a staged line that may no longer map into the worktree.
-        Ok(format!("{}{}", patch.header, expected.text))
+        Ok(expected)
     }
 
     pub(crate) fn save_open_file_by_path(&mut self, path: &Path) -> Result<(), String> {
@@ -2802,24 +2781,20 @@ impl App {
         let sender = self.source_control_sender();
         let log = self.git_output();
         let prepare = move |path: &Path, head: Option<&str>, index: Option<&str>, conflicted| {
-            // The editor decodes away a UTF-8 BOM. Compare Git blobs in the
-            // same representation as the saved buffer in both workspaces.
-            let head = head.unwrap_or_default();
-            let head = head.strip_prefix('\u{feff}').unwrap_or(head);
             let index_text = index.unwrap_or_default();
+            let staged = if conflicted {
+                Vec::new()
+            } else {
+                staged_line_diff(head.unwrap_or_default(), index_text)
+            };
+            // Only strip the BOM for comparison with the decoded editor buffer.
             let index_text = index_text.strip_prefix('\u{feff}').unwrap_or(index_text);
-            let head_lines: Vec<_> = head.lines().collect();
             let index_lines: Vec<_> = index_text.lines().collect();
             let saved = saved_snapshot.to_string();
             let worktree_lines: Vec<_> = saved.lines().collect();
             let anchors = insertion_anchors
                 .as_ref()
                 .map_or(&[][..], |anchors| anchors.rows(&saved_snapshot));
-            let staged = if conflicted {
-                Vec::new()
-            } else {
-                compute_line_diff(&head_lines, &index_lines)
-            };
             let (projected, unstaged) =
                 compute_worktree_line_diffs(&staged, &index_lines, &worktree_lines, anchors);
             let mut status = crate::editor::PreparedGitLineStatus::from_diffs(

@@ -67,6 +67,7 @@ struct Request {
     tab_size: usize,
     live: Option<ropey::Rope>,
     saved: Option<ropey::Rope>,
+    saved_anchors: Option<crate::editor::InsertionAnchors>,
 }
 
 impl Request {
@@ -134,6 +135,18 @@ impl Request {
         cancel: &CancellationToken,
     ) -> Result<Option<HunkPeek>, String> {
         let file = self.file.as_ref().ok_or("No file selected")?;
+        // A staged gutter marker is projected onto the saved buffer. Live
+        // edits can shift rows again, but don't move those painted markers.
+        let snapshot = if staged {
+            self.saved.as_ref().or(self.live.as_ref())
+        } else {
+            self.live.as_ref()
+        };
+        let anchors = self
+            .saved_anchors
+            .as_ref()
+            .zip(snapshot)
+            .map_or(&[][..], |(anchors, rope)| anchors.rows(rope));
         let sources = if let Some(remote) = &self.remote {
             let file = remote
                 .remote_path(file)
@@ -170,13 +183,7 @@ impl Request {
                     .as_ref()
                     .map(|path| crate::remote::git::from_native(&std::path::absolute(path)?, &root))
                     .transpose()?;
-                crate::remote::hunk::native_sources(
-                    &root,
-                    file,
-                    repository,
-                    staged,
-                    self.live.as_ref(),
-                )
+                crate::remote::hunk::native_sources(&root, file, repository, staged, snapshot)
             })();
             native.map_err(|error| error.to_string())?
         };
@@ -186,7 +193,8 @@ impl Request {
         crate::remote::hunk::prepare_target(
             sources,
             staged,
-            self.live.as_ref(),
+            snapshot,
+            anchors,
             self.target,
             self.tab_size,
         )
@@ -243,7 +251,16 @@ impl App {
             .as_ref()
             .filter(|editor| editor.modified || status == 'N')
             .map(|editor| editor.rope.clone());
-        let saved = editor.and_then(|editor| editor.saved_rope.clone());
+        let saved = editor
+            .as_ref()
+            .filter(|editor| {
+                status == 'N'
+                    || (status == 'S'
+                        && !editor.uses_git_index_markers()
+                        && editor.line_hunk_status(line) == 'S')
+            })
+            .and_then(|editor| editor.saved_rope.clone());
+        let saved_anchors = editor.and_then(|editor| editor.saved_insertion_anchors.clone());
         Request {
             remote: self.remote_workspace.clone(),
             root: self.explorer.root.clone(),
@@ -266,6 +283,7 @@ impl App {
             tab_size,
             live,
             saved,
+            saved_anchors,
         }
     }
 
@@ -338,6 +356,12 @@ impl App {
                 if self.hunk_popup_status != 'N' || self.hunk_preview_continuation.is_some() =>
             {
                 let git = self.hunk_popup_status != 'N';
+                if git && self.hunk_preview_continuation.is_none() {
+                    self.notify(format!(
+                        "No Git change found at line {}. Refreshing gutter markers.",
+                        self.hunk_popup_line + 1
+                    ));
+                }
                 self.close_hunk_popup();
                 if git {
                     self.refresh_git_line_status_async();

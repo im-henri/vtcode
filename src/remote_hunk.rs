@@ -1,7 +1,10 @@
 //! Exact, asynchronous Git hunk operations. No repository I/O runs in the local
 //! input loop, and an old preview cannot authorize applying a replacement hunk.
 use super::*;
-use crate::{app::App, app_git_display::parse_git_file_patch};
+use crate::{
+    app::App,
+    app_git_display::{equal_worktree_ranges, hunk_diff_args, parse_git_file_patch},
+};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Sources {
@@ -115,20 +118,7 @@ fn read_sources(
     } else {
         let mut command =
             crate::git_repositories::git_command(&workdir).map_err(io::Error::other)?;
-        command.args([
-            "--literal-pathspecs",
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "--inter-hunk-context=0",
-            "--unified=0",
-        ]);
-        if staged {
-            command.arg("--cached");
-        }
+        command.args(hunk_diff_args(staged));
         let output = command.arg("--").arg(&relative).output()?;
         if !output.status.success() {
             return Err(io::Error::other(
@@ -151,6 +141,7 @@ pub(crate) fn prepare_target(
     sources: Sources,
     staged: bool,
     live: Option<&ropey::Rope>,
+    anchors: &[usize],
     target: crate::ui_hunk_peek::PeekTarget,
     tab_size: usize,
 ) -> Result<Option<crate::ui_hunk_peek::HunkPeek>, String> {
@@ -175,38 +166,20 @@ pub(crate) fn prepare_target(
         let Some(patch) = parse_git_file_patch(&sources.patch) else {
             return Ok(None);
         };
-        let equal: Vec<_> = if staged {
-            similar::TextDiff::from_lines(&index, &worktree)
-                .ops()
-                .iter()
-                .filter_map(|op| match *op {
-                    similar::DiffOp::Equal {
-                        old_index,
-                        new_index,
-                        len,
-                    } => Some((old_index, new_index, len)),
-                    _ => None,
-                })
-                .collect()
+        let equal = if staged {
+            equal_worktree_ranges(&index, &worktree, anchors)
         } else {
             Vec::new()
         };
         let text = if staged { &index } else { &worktree };
         let mut peek = match target {
             PeekTarget::Line(line) | PeekTarget::InsertedLine(line) => {
-                let mapped = equal.iter().find_map(|&(old, new, len)| {
-                    (line >= new && line < new + len).then(|| old + line - new)
-                });
-                let mapped = if staged {
-                    let Some(mapped) = mapped.or_else(|| (index == worktree).then_some(line))
-                    else {
+                let selection = if staged {
+                    let Some(mapped) = equal.iter().find_map(|&(old, new, len)| {
+                        (line >= new && line < new + len).then(|| old + line - new)
+                    }) else {
                         return Ok(None);
                     };
-                    mapped
-                } else {
-                    line
-                };
-                let selection = if staged {
                     PeekTarget::Line(mapped)
                 } else {
                     target
@@ -273,7 +246,7 @@ pub(crate) fn execute(
     App::run_git_apply(
         &current.repository.resolve(root)?,
         &args,
-        &format!("{}{}", patch.header, action.hunk.text),
+        &patch.single_hunk(&action.hunk, action.kind != Kind::Stage),
     )
     .map_err(io::Error::other)?;
     Ok(crate::background::GitActionOutcome {
