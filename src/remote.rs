@@ -34,6 +34,8 @@ pub(crate) mod git;
 pub(crate) mod history;
 #[path = "remote_hunk.rs"]
 pub(crate) mod hunk;
+#[path = "remote_language.rs"]
+pub(crate) mod language;
 #[path = "remote_launch.rs"]
 pub(crate) mod launch;
 #[path = "remote_lsp.rs"]
@@ -65,7 +67,7 @@ pub(crate) mod workspace;
 /// Client and server must speak the same protocol, but can be different
 /// VTCode versions. Raise this for every change to the wire format or to what
 /// a message means; the wire-type test catches only format changes made here.
-pub(crate) const VERSION: u32 = 38;
+pub(crate) const VERSION: u32 = 39;
 /// Per-message/queue memory budget, not a file size limit. Larger documents use
 /// remote_text's bounded pipeline instead of a document-sized JSON allocation.
 pub(crate) const MAX_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
@@ -367,6 +369,7 @@ impl WatchState {
 pub(crate) enum Command {
     PerformanceSnapshot,
     Context(context::Command),
+    Language(language::Query),
     Agent(agent::Command),
     Rollback(rollback::Command),
     Text(text::Command),
@@ -726,6 +729,7 @@ pub(crate) enum Reply {
         nonce: u64,
     },
     Context(context::Reply),
+    Language(language::Reply),
     Agent(agent::Reply),
     AgentEvent(agent::Delivery),
     AgentEnd {

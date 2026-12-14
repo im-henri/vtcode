@@ -192,7 +192,7 @@ pub(crate) enum LspProcess {
     Remote(process::Killer),
     Wasm {
         id: u32,
-        stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        stopped: crate::background::CancellationToken,
     },
 }
 impl LspProcess {
@@ -205,9 +205,7 @@ impl LspProcess {
     }
     pub(crate) fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
         match self {
-            Self::Wasm { stopped, .. } => Ok(stopped
-                .load(std::sync::atomic::Ordering::Acquire)
-                .then(exit_status)),
+            Self::Wasm { stopped, .. } => Ok(stopped.is_cancelled().then(exit_status)),
             Self::Local(child) => child.try_wait(),
             Self::Remote(child) => Ok(child.ended().then(exit_status)),
         }
@@ -215,7 +213,7 @@ impl LspProcess {
     pub(crate) fn kill(&mut self) -> io::Result<()> {
         match self {
             Self::Wasm { stopped, .. } => {
-                stopped.store(true, std::sync::atomic::Ordering::Release);
+                stopped.cancel();
                 Ok(())
             }
             Self::Local(child) => child.kill(),

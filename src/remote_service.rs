@@ -375,6 +375,12 @@ impl Service {
     }
     pub(crate) fn execute(&mut self, command: Command) -> io::Result<Reply> {
         match command {
+            Command::Language(query) => language::execute(
+                &self.root,
+                query,
+                &crate::background::CancellationToken::new(),
+            )
+            .map(Reply::Language),
             Command::Context(context::Command::Suggest {
                 generation,
                 query,
@@ -1558,6 +1564,7 @@ fn serve_service(
         let cancel = if matches!(
             request.command,
             Command::Context(_)
+                | Command::Language(_)
                 | Command::Search(_)
                 | Command::SearchScope(_)
                 | Command::Replace(_)
@@ -1621,7 +1628,9 @@ fn serve_service(
             Command::Open { .. } | Command::OpenLocation { .. } | Command::Reload { .. } => {
                 reads.get()?
             }
-            Command::Context(context::Command::Suggest { .. }) => index.get()?,
+            Command::Context(context::Command::Suggest { .. }) | Command::Language(_) => {
+                index.get()?
+            }
             Command::Context(_) => {
                 if context_actor.is_none() {
                     context_actor = Some(actor(
@@ -2149,6 +2158,10 @@ fn actor_with_inbox(
                             explicit,
                             cancel.as_ref().unwrap(),
                         ),
+                        Command::Language(query) => {
+                            language::execute(&service.root, query, cancel.as_ref().unwrap())
+                                .map(Reply::Language)
+                        }
                         Command::Context(command) => context::execute(
                             &service.root,
                             command,

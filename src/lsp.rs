@@ -900,7 +900,7 @@ impl LspClient {
     /// Shut down the server gracefully
     pub(crate) fn shutdown(&mut self) -> Result<(), String> {
         if let crate::remote::lsp::LspProcess::Wasm { stopped, .. } = &self.child {
-            stopped.store(true, std::sync::atomic::Ordering::Release);
+            stopped.cancel();
             return Ok(());
         }
         if matches!(self.child, crate::remote::lsp::LspProcess::Remote(_)) {
@@ -1529,14 +1529,14 @@ impl LspManager {
             &self.remote_workspace,
             self.wasm_servers.get(&config.language),
         ) {
-            (None, Some(provider)) => LspClient::start_wasm(
+            (remote, Some(provider)) => LspClient::start_wasm(
                 &config,
                 provider,
                 &self.workspace_root,
+                remote.clone(),
                 file,
                 self.wake.clone(),
             ),
-            (Some(_), Some(_)) => return None,
             (Some(remote), None) => LspClient::start_remote(&config, remote, self.wake.clone()),
             (None, None) => {
                 LspClient::start_with_wake(&config, &self.workspace_root, self.wake.clone())

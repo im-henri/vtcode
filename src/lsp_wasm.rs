@@ -2,13 +2,17 @@
 //! shared Rope snapshots and pending LSP request IDs. Only the worker touches
 //! guest memory or walks the workspace.
 use super::*;
+use crate::{
+    background::CancellationToken,
+    remote::{language::Source, workspace::Workspace},
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use wasmtime::{Instance, Linker, Memory, Module, Store, StoreLimits, TypedFunc};
 
 #[path = "lsp_wasm_projects.rs"]
-mod projects;
+pub(crate) mod projects;
 use projects::Project;
 pub(crate) use projects::allowed_path;
 pub(crate) use projects::{Choice, ScopeInfo};
@@ -21,8 +25,8 @@ pub(crate) struct Selection {
     independent: bool,
 }
 
-const MAX_SOURCE: usize = 8 << 20;
-const MAX_INDEX: usize = 32 << 20;
+pub(crate) const MAX_SOURCE: usize = 8 << 20;
+pub(crate) const MAX_INDEX: usize = 32 << 20;
 const MAX_FILES: usize = 8192;
 const MAX_RESPONSE: usize = 2 << 20;
 
@@ -62,13 +66,14 @@ impl Exports {
 }
 
 struct Guest {
+    remote: Option<Workspace>,
     store: Store<StoreLimits>,
     exports: Exports,
     pending_parse_bytes: usize,
 }
 
 impl Guest {
-    fn new(module: &Module) -> Result<Self> {
+    fn new(module: &Module, remote: Option<Workspace>) -> Result<Self> {
         let limits = wasmtime::StoreLimitsBuilder::new()
             .memory_size(256 << 20)
             .instances(1)
@@ -85,6 +90,7 @@ impl Guest {
         let instance = linker.instantiate(&mut store, module)?;
         let exports = Exports::bind(&mut store, &instance)?;
         Ok(Self {
+            remote,
             store,
             exports,
             pending_parse_bytes: 0,
@@ -131,6 +137,8 @@ impl Guest {
         range: Option<[usize; 2]>,
         text: &str,
     ) -> Result<()> {
+        let native = self.remote.as_ref().and_then(|r| r.lsp_uri(uri, true));
+        let uri = native.as_deref().unwrap_or(uri);
         let header =
             json!({"method":"vtcode/update","params":{"uri":uri,"version":version,"range":range}});
         self.call(&serde_json::to_vec(&header)?, text.as_bytes())?;
@@ -203,8 +211,9 @@ impl LspManager {
         choice: Choice,
         independent: bool,
     ) -> bool {
-        if self.remote_workspace.is_some()
-            || !self.workspace_root.is_absolute()
+        if !self.workspace_root.is_absolute()
+            || (self.remote_workspace.is_some()
+                && !allowed_path(&self.workspace_root, choice.path()))
             || !self
                 .wasm_servers
                 .get(language)
@@ -301,52 +310,106 @@ impl LspManager {
 
 struct Worker {
     root: PathBuf,
+    remote: Option<Workspace>,
     initial_file: Option<PathBuf>,
     provider: Provider,
     patterns: Vec<String>,
     pending: Arc<Mutex<HashMap<i64, PendingRequest>>>,
     wake: crate::background::UiWake,
     tx: mpsc::Sender<LspEvent>,
-    stopped: Arc<AtomicBool>,
+    stopped: CancellationToken,
 }
 
 impl Worker {
     fn close(&self, guest: &mut Guest, uri: &str) -> Result<()> {
+        let native = self.remote.as_ref().and_then(|r| r.lsp_uri(uri, true));
+        let uri = native.as_deref().unwrap_or(uri);
         let close = json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri}}});
         guest.call(&serde_json::to_vec(&close)?, &[])?;
         Ok(())
     }
 
-    fn refresh(&self, guest: &mut Guest, sources: &mut Sources, path: &Path) -> Result<()> {
-        let Ok(uri) = Url::from_file_path(path) else {
-            return Ok(());
-        };
-        let uri = uri.as_str();
-        if !sources.includes(uri) || sources.open.contains_key(uri) {
+    fn refresh(&self, guest: &mut Guest, sources: &mut Sources, paths: &[PathBuf]) -> Result<()> {
+        if !self.provider.workspace_files {
             return Ok(());
         }
-        let previous = sources.disk.remove(uri);
-        sources.bytes -= previous.unwrap_or_default();
-        if sources.disk.len() < MAX_FILES
-            && (sources.project.is_none() || projects::allowed_path(&self.root, path))
-            && let Some(text) = self.source(path, MAX_INDEX - sources.bytes)
-        {
-            guest.update(uri, None, None, &text)?;
-            sources.skipped.remove(uri);
-            sources.bytes += text.len();
-            sources.disk.insert(uri.to_string(), text.len());
-        } else {
-            if matches!(
+        // Open buffers win. Release the old sizes before calculating the read
+        // budget so an edit or deletion is still processed at the index limit.
+        let mut pending = Vec::new();
+        let mut seen = HashSet::new();
+        for path in paths {
+            if self.stopped.is_cancelled() {
+                return Ok(());
+            }
+            if !path.starts_with(&self.root)
+                || (self.remote.is_some()
+                    && !crate::remote::workspace::is_workspace_key(&self.root, path))
+                || !seen.insert(path)
+            {
+                continue;
+            }
+            let Ok(uri) = Url::from_file_path(path) else {
+                continue;
+            };
+            if !sources.includes(uri.as_str()) || sources.open.contains_key(uri.as_str()) {
+                continue;
+            }
+            let previous = sources.disk.remove(uri.as_str());
+            sources.bytes -= previous.unwrap_or_default();
+            pending.push((path.as_path(), String::from(uri), previous.is_some()));
+        }
+        let mut batch = Vec::new().into_iter();
+        for (i, &(path, ref uri, previous)) in pending.iter().enumerate() {
+            if self.stopped.is_cancelled() {
+                return Ok(());
+            }
+            let budget = MAX_INDEX - sources.bytes;
+            let source = if sources.disk.len() == MAX_FILES || budget == 0 {
+                sources.truncated = true;
+                Source::Skipped
+            } else if let Some(remote) = &self.remote {
+                if batch.len() == 0 {
+                    batch = remote
+                        .language_sources(
+                            pending[i..].iter().map(|item| item.0),
+                            &self.patterns,
+                            budget,
+                            &self.stopped,
+                        )?
+                        .into_iter();
+                }
+                batch.next().context("missing remote language source")?
+            } else {
+                match projects::read_source(&self.root, path, &self.patterns, budget) {
+                    Some(text) => Source::Text(text),
+                    None if path.exists() => Source::Skipped,
+                    None => Source::Missing,
+                }
+            };
+            if let Source::Text(text) = source {
+                ensure!(
+                    text.len() <= MAX_SOURCE && text.len() <= budget,
+                    "language source exceeds size limit"
+                );
+                guest.update(uri, None, None, &text)?;
+                sources.skipped.remove(uri);
+                sources.bytes += text.len();
+                sources.disk.insert(uri.clone(), text.len());
+                continue;
+            }
+            if previous {
+                self.close(guest, uri)?;
+            }
+            let listed = matches!(
                 sources.project.as_ref().map(|p| &p.choice),
                 Some(Choice::List(_))
-            ) || path.exists()
-            {
+            );
+            if matches!(source, Source::Skipped) || listed {
                 if sources.skipped.len() < MAX_FILES {
-                    sources.skipped.insert(uri.to_owned());
+                    sources.skipped.insert(uri.clone());
                 }
-            }
-            if previous.is_some() {
-                self.close(guest, uri)?;
+            } else {
+                sources.skipped.remove(uri);
             }
         }
         Ok(())
@@ -365,7 +428,12 @@ impl Worker {
             file: file.map(Path::to_owned),
             active: project.choice.clone(),
             options: file
-                .map(|p| projects::choices(&self.root, p, &config.file_list_patterns))
+                .map(|p| match &self.remote {
+                    Some(remote) => remote
+                        .language_choices(p, &config.file_list_patterns, &self.stopped)
+                        .unwrap_or_default(),
+                    None => projects::choices(&self.root, p, &config.file_list_patterns),
+                })
                 .unwrap_or_default(),
             count: sources.disk.len() + open,
             skipped: sources.skipped.len() + project.skipped,
@@ -392,7 +460,7 @@ impl Worker {
         sources.focus = uri.map(String::from).unwrap_or_default();
         let focus = sources.focus.as_str();
         let mut warning = None;
-        let project = if let Some(config) = &self.provider.source_scope {
+        let mut project = if let Some(config) = &self.provider.source_scope {
             let current = sources
                 .project
                 .as_ref()
@@ -415,9 +483,17 @@ impl Worker {
                 Some(Choice::List(list))
                     if matches_file_patterns(&config.file_list_patterns, &list) =>
                 {
-                    if let Some(project) =
-                        Project::read(&self.root, file, &list, &self.patterns, independent)
-                    {
+                    let loaded = match &self.remote {
+                        Some(remote) => remote.language_project(
+                            Choice::List(list.clone()),
+                            file,
+                            &self.patterns,
+                            independent,
+                            &self.stopped,
+                        )?,
+                        None => Project::read(&self.root, file, &list, &self.patterns, independent),
+                    };
+                    if let Some(project) = loaded {
                         project
                     } else if independent
                         && (requested || file.is_none())
@@ -447,7 +523,7 @@ impl Worker {
                 Some(Choice::Folder(dir))
                     if (independent || file.is_some_and(|p| p.starts_with(&dir)))
                         && projects::allowed_path(&self.root, &dir)
-                        && dir.is_dir() =>
+                        && (self.remote.is_some() || dir.is_dir()) =>
                 {
                     Project::folder(&dir)
                 }
@@ -482,8 +558,40 @@ impl Worker {
             }
             None
         };
+        let (paths, truncated) = if let Some(list) = project
+            .as_mut()
+            .filter(|p| matches!(p.choice, Choice::List(_)))
+        {
+            (std::mem::take(&mut list.paths), list.limited)
+        } else {
+            let folder = project
+                .as_ref()
+                .map_or(self.root.as_path(), |p| p.choice.path());
+            let scan = match &self.remote {
+                Some(remote) => remote.language_project(
+                    Choice::Folder(folder.to_owned()),
+                    None,
+                    &self.patterns,
+                    true,
+                    &self.stopped,
+                )?,
+                None => projects::scan_folder(&self.root, folder, &self.patterns, &self.stopped),
+            };
+            if let Some(scan) = scan {
+                (scan.paths, scan.limited)
+            } else {
+                warning =
+                    Some("Source folder unavailable. Choose a visible folder in the workspace.");
+                if sources.project.is_some() {
+                    sources.selections.remove(focus);
+                    self.report_scope(sources, file, warning);
+                    return Ok(());
+                }
+                (Vec::new(), false)
+            }
+        };
         let previous = std::mem::replace(&mut sources.project, project);
-        sources.truncated = false;
+        sources.truncated = truncated;
         sources.skipped.clear();
         // Drop out-of-project files before parsing the next design so the
         // guest never needs memory for both designs at once.
@@ -505,96 +613,13 @@ impl Worker {
         }
         let mut stale = std::mem::take(&mut sources.disk);
         sources.bytes = 0;
-        let mut paths = Vec::new();
-        let folder = match &mut sources.project {
-            None => Some(self.root.as_path()),
-            Some(project) => match &project.choice {
-                Choice::Folder(dir) => Some(dir.as_path()),
-                Choice::List(_) => {
-                    paths = std::mem::take(&mut project.paths);
-                    None
-                }
-            },
-        };
-        if let Some(folder) = folder
-            && projects::allowed_path(&self.root, folder)
-        {
-            let depth = folder
-                .strip_prefix(&self.root)
-                .unwrap()
-                .components()
-                .count();
-            for (i, entry) in walkdir::WalkDir::new(folder)
-                .follow_links(false)
-                .max_depth(32 - depth)
-                .into_iter()
-                .filter_entry(|e| {
-                    e.depth() == 0 || !crate::extension_wasm::should_skip_workspace_entry(e)
-                })
-                .flatten()
-                .enumerate()
-            {
-                if self.stopped.load(Ordering::Acquire) {
-                    return Ok(());
-                }
-                if i == 100_000 || paths.len() == MAX_FILES {
-                    sources.truncated = true;
-                    break;
-                }
-                if entry.file_type().is_file()
-                    && matches_file_patterns(&self.patterns, entry.path())
-                {
-                    paths.push(entry.into_path());
-                }
-            }
-        }
-        for path in paths {
-            if self.stopped.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            if sources.disk.len() == MAX_FILES || sources.bytes == MAX_INDEX {
-                sources.truncated = true;
-                break;
-            }
-            self.refresh(guest, sources, &path)?;
-        }
+        self.refresh(guest, sources, &paths)?;
         stale.retain(|uri, _| !sources.allowed(uri));
         for uri in stale.keys() {
             self.close(guest, uri)?;
         }
         self.report_scope(sources, file, warning);
         Ok(())
-    }
-
-    fn source(&self, path: &Path, budget: usize) -> Option<String> {
-        use std::io::Read;
-        if !self.provider.workspace_files
-            || !self.root.is_absolute()
-            || path.strip_prefix(&self.root).ok().is_none_or(|p| {
-                p.components().any(|part| {
-                    let name = part.as_os_str().to_string_lossy();
-                    name.starts_with('.')
-                        || matches!(name.as_ref(), "node_modules" | "target" | "dist" | "build")
-                })
-            })
-            || !matches_file_patterns(&self.patterns, path)
-            || !path.symlink_metadata().ok()?.is_file()
-            || !path
-                .canonicalize()
-                .ok()?
-                .starts_with(self.root.canonicalize().ok()?)
-        {
-            return None;
-        }
-        let max = MAX_SOURCE.min(budget);
-        let file = std::fs::File::open(path).ok()?;
-        let len = file.metadata().ok()?.len();
-        if len > max as u64 {
-            return None;
-        }
-        let mut source = String::with_capacity(len as usize);
-        file.take(max as u64 + 1).read_to_string(&mut source).ok()?;
-        (source.len() <= max && !source.contains('\0')).then_some(source)
     }
 
     fn emit(&self, event: LspEvent) {
@@ -604,10 +629,10 @@ impl Worker {
     }
 
     fn run(&self, rx: outbound::Receiver) -> Result<()> {
-        let mut guest = Guest::new(&self.provider.module)?;
+        let mut guest = Guest::new(&self.provider.module, self.remote.clone())?;
         let mut sources = Sources::default();
         while let Ok(message) = rx.recv() {
-            if self.stopped.load(Ordering::Acquire) {
+            if self.stopped.is_cancelled() {
                 break;
             }
             match message {
@@ -649,7 +674,7 @@ impl Worker {
                     sources.bytes -= sources.disk.remove(uri.as_str()).unwrap_or_default();
                     self.close(&mut guest, uri.as_str())?;
                     if let Ok(path) = uri.to_file_path() {
-                        self.refresh(&mut guest, &mut sources, &path)?;
+                        self.refresh(&mut guest, &mut sources, &[path])?;
                     }
                 }
                 LspOutbound::WorkspaceScope(file, selection) => {
@@ -669,12 +694,7 @@ impl Worker {
                 }
                 LspOutbound::WorkspaceFiles(Some(paths)) => {
                     let before = (sources.disk.len(), sources.skipped.len());
-                    for path in paths {
-                        if self.stopped.load(Ordering::Acquire) {
-                            break;
-                        }
-                        self.refresh(&mut guest, &mut sources, &path)?;
-                    }
+                    self.refresh(&mut guest, &mut sources, &paths)?;
                     if before != (sources.disk.len(), sources.skipped.len()) {
                         let file = Url::parse(&sources.focus)
                             .ok()
@@ -709,7 +729,17 @@ impl Worker {
                     {
                         self.index(&mut guest, &mut sources, Some(&path), false, None)?;
                     }
-                    let mut result = guest.call(raw.as_bytes(), &[])?;
+                    // The guest sees native file URIs for includes and copied
+                    // paths. Navigation and membership use client view keys.
+                    let mut result = if let Some(remote) = &self.remote {
+                        let mut request = msg.clone();
+                        remote.rewrite_lsp(&mut request, true);
+                        let mut result = guest.call(&serde_json::to_vec(&request)?, &[])?;
+                        remote.rewrite_lsp(&mut result, false);
+                        result
+                    } else {
+                        guest.call(raw.as_bytes(), &[])?
+                    };
                     if id.is_some() {
                         guest.pending_parse_bytes = 0;
                     }
@@ -773,16 +803,18 @@ impl LspClient {
         config: &LspServerConfig,
         provider: &Provider,
         root: &Path,
+        remote: Option<Workspace>,
         initial_file: Option<&Path>,
         wake: crate::background::UiWake,
     ) -> Result<Self, String> {
         static NEXT: AtomicU32 = AtomicU32::new(0x4000_0000);
         let (tx, event_rx) = mpsc::channel();
         let (outbound_tx, rx) = outbound::channel();
-        let stopped = Arc::new(AtomicBool::new(false));
+        let stopped = CancellationToken::new();
         let pending_requests = Arc::new(Mutex::new(HashMap::new()));
         let worker = Worker {
             root: root.into(),
+            remote,
             initial_file: initial_file.map(Path::to_owned),
             provider: provider.clone(),
             patterns: config.file_patterns.clone(),

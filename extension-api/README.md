@@ -103,6 +103,10 @@ impl LanguageServer for Notes {
   100,000 entries, depth 32, 8,192 files, 32 MiB total and 8 MiB per file.
   A worker has a 256 MiB memory limit and metered calls. Responses are limited
   to 2 MiB. Keep large results bounded.
+- In remote workspaces the Wasm worker runs on the client. The headless
+  service discovers and reads sources within the remote workspace. It resolves
+  list entries with the host's path rules. The guest receives remote file URIs
+  and should return those same URIs for navigation.
 - A provider with `workspaceFiles` and sidebar views can opt into a native
   source selector by adding `"sourceScope": { "fileListPatterns": ["*.f"] }`
   to `languageServer`. The current source folder and its descendants form

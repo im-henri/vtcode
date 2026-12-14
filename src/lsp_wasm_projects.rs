@@ -42,7 +42,7 @@ impl ScopeInfo {
     }
 }
 
-pub(super) struct Project {
+pub(crate) struct Project {
     pub choice: Choice,
     pub paths: Vec<PathBuf>,
     pub members: Arc<HashSet<String>>,
@@ -75,7 +75,7 @@ impl Project {
 }
 
 // Discover names only. A list is read only after the user selects it.
-pub(super) fn choices(root: &Path, file: &Path, patterns: &[String]) -> Vec<Choice> {
+pub(crate) fn choices(root: &Path, file: &Path, patterns: &[String]) -> Vec<Choice> {
     let mut options = Vec::new();
     if !allowed_path(root, file) {
         return options;
@@ -109,6 +109,10 @@ pub(crate) fn allowed_path(root: &Path, path: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
     };
+    let remote = crate::remote::workspace::is_view_key(root);
+    if remote && !crate::remote::workspace::is_workspace_key(root, path) {
+        return false;
+    }
     let mut current = root.to_path_buf();
     for (depth, part) in relative.components().enumerate() {
         let Component::Normal(name) = part else {
@@ -125,18 +129,83 @@ pub(crate) fn allowed_path(root: &Path, path: &Path) -> bool {
             return false;
         }
         current.push(part);
-        if current.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+        // A remote view key is opaque to the UI. The host checks the same
+        // exclusions and every symlink on its native path before any read.
+        if !remote && current.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
             return false;
         }
     }
     true
 }
 
+pub(crate) fn scan_folder(
+    root: &Path,
+    folder: &Path,
+    patterns: &[String],
+    cancel: &crate::background::CancellationToken,
+) -> Option<Project> {
+    if !allowed_path(root, folder) || !folder.is_dir() {
+        return None;
+    }
+    let mut project = Project::folder(folder);
+    let depth = folder.strip_prefix(root).ok()?.components().count();
+    for (i, entry) in walkdir::WalkDir::new(folder)
+        .follow_links(false)
+        .max_depth(32 - depth)
+        .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !crate::extension_wasm::should_skip_workspace_entry(e))
+        .flatten()
+        .enumerate()
+    {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        if i == 100_000 || project.paths.len() == MAX_FILES {
+            project.limited = true;
+            break;
+        }
+        if entry.file_type().is_file() && matches_file_patterns(patterns, entry.path()) {
+            project.paths.push(entry.into_path());
+        }
+    }
+    Some(project)
+}
+
+pub(crate) fn read_source(
+    root: &Path,
+    path: &Path,
+    patterns: &[String],
+    budget: usize,
+) -> Option<String> {
+    if !root.is_absolute()
+        || !allowed_path(root, path)
+        || !matches_file_patterns(patterns, path)
+        || !path.symlink_metadata().ok()?.is_file()
+        || !path
+            .canonicalize()
+            .ok()?
+            .starts_with(root.canonicalize().ok()?)
+    {
+        return None;
+    }
+    let max = MAX_SOURCE.min(budget);
+    let file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len > max as u64 {
+        return None;
+    }
+    let mut source = String::with_capacity(len as usize);
+    file.take(max as u64 + 1).read_to_string(&mut source).ok()?;
+    (source.len() <= max && !source.contains('\0')).then_some(source)
+}
+
 fn resolve(root: &Path, dir: &Path, path: &Path) -> Option<PathBuf> {
     let mut out = dir.to_path_buf();
     let relative = if path.is_absolute() {
         out = root.to_path_buf();
-        path.strip_prefix(root).ok()?
+        // A Windows headless root is canonical (verbatim), while generated
+        // lists usually use ordinary drive paths.
+        crate::native_paths::strip_spelling_prefix(path, root)?
     } else {
         path
     };
@@ -196,7 +265,9 @@ impl Project {
                 let name = dir.file_name()?;
                 let mut origin = None;
                 for path in &entries {
-                    if !path.is_absolute() || path.starts_with(root) {
+                    if !path.is_absolute()
+                        || crate::native_paths::strip_spelling_prefix(path, root).is_some()
+                    {
                         return None;
                     }
                     let candidate = path

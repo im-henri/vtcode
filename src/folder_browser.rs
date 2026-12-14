@@ -1167,7 +1167,7 @@ impl App {
     fn choose_browser_file(&mut self, path: PathBuf) {
         if self.folder_browser.source.is_none() {
             self.open_path_dialog_location(path);
-        } else if path.is_dir() {
+        } else if self.folder_browser_remote().is_none() && path.is_dir() {
             self.navigate_folder_browser(path);
         } else {
             crate::extension_sidebar::menu::confirm_sources(self, normalized_path(&path));

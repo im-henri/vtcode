@@ -43,7 +43,11 @@ In `settings.json`, set `clockPosition` to `"off"`, `"topLeft"`, `"topRight"`,
 ## Language servers
 
 A [Wasm extension](../extension-api/README.md#language-servers-in-wasm) can
-provide a language server directly. Open a matching local file to start it.
+provide a language server directly. Open a matching local or remote file to
+start it. In a remote workspace the extension runs on your computer and
+VTCode reads the selected sources on the remote host. For RTL Navigator,
+you can also open **Browse → Files** and choose a remote folder or file list
+before opening a file.
 Use Ctrl+click or F12 to follow a definition, Shift+F12 for references, and
 Alt+Left to return. Available features depend on the provider. Extensions
 can also contribute sidebar views. Open **View: Show Extension Views** or

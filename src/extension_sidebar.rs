@@ -403,6 +403,9 @@ impl App {
             .get(self.active_tab)
             .filter(|tab| tab.kind == TabKind::File)
             .and_then(|tab| tab.editor.file_path.as_deref())
+            .filter(|path| {
+                self.remote_workspace.is_none() || crate::remote::workspace::is_view_key(path)
+            })
             .is_some_and(|path| {
                 self.lsp_manager
                     .configs
@@ -749,7 +752,8 @@ fn jump(app: &mut App, loc: &lsp_types::Location) -> bool {
         .editor()
         .is_some_and(|ed| ed.file_path.as_ref() == Some(&path));
     if !current
-        && (app.remote_workspace.is_some()
+        && ((app.remote_workspace.is_some()
+            && !crate::remote::workspace::is_workspace_key(&app.explorer.root, &path))
             || !app.explorer.root.is_absolute()
             || !path.starts_with(&app.explorer.root))
     {
@@ -1123,6 +1127,21 @@ fn clip(text: &str, width: usize) -> String {
         return String::new();
     }
     format!("{}…", crate::ui_pickers::truncate_to_width(text, width - 1))
+}
+
+fn source_name(path: &std::path::Path) -> std::borrow::Cow<'_, str> {
+    crate::remote::workspace::display_name(path)
+        .map(std::borrow::Cow::Owned)
+        .unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy())
+}
+
+fn source_label<'a>(
+    path: &'a std::path::Path,
+    root: &std::path::Path,
+) -> std::borrow::Cow<'a, str> {
+    crate::remote::workspace::display_key(path)
+        .map(std::borrow::Cow::Owned)
+        .unwrap_or_else(|| path.strip_prefix(root).unwrap_or(path).to_string_lossy())
 }
 
 // Generated instances often differ only in a trailing number or hash.
@@ -2749,6 +2768,154 @@ mod tests {
             crate::lsp::wasm::Choice::Folder(root.to_owned())
         );
         assert_eq!(hint_count(&mut app), 1);
+    }
+
+    #[test]
+    #[ignore = "requires VTCODE_RTL_DIR with a built RTL Navigator"]
+    fn rtl_remote_sources_wasm() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let design = root.join("design space %");
+        std::fs::create_dir(&design).unwrap();
+        let top = "module top;\n  child u_child();\nendmodule\n";
+        std::fs::write(design.join("top.sv"), top).unwrap();
+        std::fs::write(design.join("child.sv"), "module child; endmodule\n").unwrap();
+        std::fs::write(root.join("only.f"), "design space %/child.sv\n").unwrap();
+        std::fs::write(root.join("unrelated.sv"), "module ignored; endmodule").unwrap();
+        let remote = crate::remote::workspace::Workspace::new(crate::remote::tests::connection(
+            root,
+            Default::default(),
+            Default::default(),
+        ));
+        let dir = PathBuf::from(std::env::var_os("VTCODE_RTL_DIR").unwrap());
+        let (found, notices) = crate::extension_manifest::discover_extensions(&[dir]);
+        let mut app = App::test_new();
+        app.tabs.clear();
+        app.explorer.root = remote.view_root.clone();
+        app.remote_workspace = Some(remote.clone());
+        app.extension_manager.sync_discovered(found, notices);
+        app.refresh_palette_commands();
+        app.refresh_language_servers(false);
+        app.explorer_area = Some(Rect::new(0, 0, 45, 24));
+        app.open_custom_views();
+        assert!(app.lsp_manager.wasm_servers.contains_key("rtl"));
+        let child = remote.target_key("design space %/child.sv").unwrap();
+        let top_key = remote.target_key("design space %/top.sv").unwrap();
+        let list = remote.target_key("only.f").unwrap();
+        assert_eq!(source_name(child.parent().unwrap()), "design space %");
+        assert_eq!(
+            source_label(&child, &remote.view_root),
+            "design space %/child.sv"
+        );
+        assert!(!app.lsp_manager.select_wasm_scope(
+            "rtl",
+            None,
+            crate::lsp::wasm::Choice::Folder(remote.target_key("/outside").unwrap()),
+            true,
+        ));
+        assert!(
+            app.lsp_manager
+                .ensure_client_for_file(&design.join("top.sv"))
+                .is_none()
+        );
+        for (is_list, path, count) in [
+            (true, list.as_path(), 1),
+            (false, child.parent().unwrap(), 2),
+        ] {
+            menu::pick_sources(&mut app, is_list);
+            assert!(app.folder_browser_remote().is_some());
+            app.folder_browser.folder = remote.display_path(path).unwrap();
+            app.confirm_folder_browser();
+            assert!(!app.change_dir_active, "{:?}", app.folder_browser.error);
+            wait(&mut app, |app| {
+                let s = &app.custom_sidebar;
+                s.requests == [None; 2]
+                    && s.scope
+                        .as_ref()
+                        .is_some_and(|scope| scope.count == count && scope.active.path() == path)
+                    && s.outline.iter().filter(|r| r.location.is_some()).count() == count
+            });
+            assert!(app.tabs.is_empty());
+            assert!(
+                app.custom_sidebar
+                    .outline
+                    .iter()
+                    .any(|row| row.label == "child.sv"
+                        && row.location.as_ref().unwrap().uri.to_file_path().unwrap() == child)
+            );
+            if is_list {
+                std::fs::write(
+                    root.join("only.f"),
+                    "design space %/child.sv\ndesign space %/top.sv\n",
+                )
+                .unwrap();
+                key(&mut app, KeyCode::F(5), KeyModifiers::NONE);
+                wait(&mut app, |a| {
+                    a.custom_sidebar
+                        .scope
+                        .as_ref()
+                        .is_some_and(|s| s.active.path() == list && s.count == 2)
+                });
+            }
+        }
+        // The live editor and a newly changed closed file must both take
+        // precedence over the original remote snapshot.
+        let changed = "module top;\n  renamed u_child();\nendmodule\n";
+        std::fs::write(
+            design.join("child.sv"),
+            "// updated\nmodule renamed; endmodule\n",
+        )
+        .unwrap();
+        assert!(app.lsp_manager.refresh_wasm_sources(
+            &[crate::background::WorkspacePathChange {
+                path: child.clone(),
+                is_dir: false,
+                exists: true,
+                modified: None,
+                len: None,
+                observed_at: Instant::now()
+            }],
+            false
+        ));
+        let mut ed = Editor::test_with_text(changed);
+        ed.file_path = Some(top_key.clone());
+        app.lsp_manager
+            .sync_document(&top_key, ed.content_version, ed.rope.clone());
+        app.tabs.push(Tab::new_file(ed));
+        app.active_tab = 0;
+        app.poll_custom_sidebar();
+        wait(&mut app, |a| {
+            a.custom_sidebar.scope.as_ref().is_some_and(|info| {
+                info.file.as_ref() == Some(&top_key)
+                    && info.options.iter().any(|c| c.path() == list)
+            })
+        });
+        assert!(app.lsp_manager.request_definition(&top_key, 1, 3));
+        wait(&mut app, |a| !a.lsp_manager.definition_locations.is_empty());
+        let location = app.lsp_manager.definition_locations[0].clone();
+        assert_eq!(location.uri.to_file_path().unwrap(), child);
+        assert_eq!(location.range.start.line, 1);
+        assert!(jump(&mut app, &location));
+        app.wait_for_background(Duration::from_secs(10), |a| {
+            a.editor().is_some_and(|ed| !ed.bg_loading)
+        });
+        assert!(
+            app.editor()
+                .unwrap()
+                .rope
+                .to_string()
+                .contains("module renamed")
+        );
+        assert_eq!(app.editor().unwrap().cursor_line, 1);
+        // Restart with open files, as after a reconnect. The default source
+        // folder should start indexing without a trip through the picker.
+        app.refresh_language_servers(true);
+        app.flush_lsp_document_syncs();
+        wait(&mut app, |a| {
+            a.lsp_manager.wasm_scopes.get("rtl").is_some_and(|scope| {
+                scope.count == 2 && scope.active.path() == child.parent().unwrap()
+            })
+        });
     }
 
     #[test]

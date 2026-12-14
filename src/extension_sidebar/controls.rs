@@ -371,15 +371,10 @@ impl Header {
                     };
                     let list = matches!(info.active, crate::lsp::wasm::Choice::List(_));
                     let kind = if list { "List" } else { "Folder" };
-                    let name = info
-                        .active
-                        .path()
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy();
+                    let name = source_name(info.active.path());
                     let alert = info.warning.is_some() || info.limited || info.skipped != 0;
                     let status = if info.warning.is_some() {
-                        "List rejected".to_owned()
+                        "Check sources".to_owned()
                     } else if info.limited {
                         "Partial".to_owned()
                     } else if info.skipped != 0 {
@@ -514,14 +509,11 @@ impl Header {
             let path;
             let message = if source_hover && let Some(info) = &s.scope {
                 let location = info.active.path();
-                let relative = location
-                    .strip_prefix(&app.lsp_manager.workspace_root)
-                    .unwrap_or(location);
-                path = if relative.as_os_str().is_empty() {
+                path = if location == app.lsp_manager.workspace_root {
                     "Workspace folder".to_string()
                 } else {
                     symbol_label(
-                        &relative.to_string_lossy(),
+                        &source_label(location, &app.lsp_manager.workspace_root),
                         w.saturating_sub(1 + button.width()),
                     )
                 };
@@ -714,17 +706,16 @@ pub(super) fn footer(f: &mut Frame, app: &App, area: Rect, over: Option<(usize, 
                     let path = loc.uri.to_file_path().ok();
                     let file = path
                         .as_deref()
-                        .and_then(|p| {
+                        .map(|p| {
                             if s.file_browser() {
-                                p.strip_prefix(&app.lsp_manager.workspace_root)
-                                    .ok()
-                                    .map(|p| p.as_os_str())
+                                source_label(p, &app.lsp_manager.workspace_root)
                             } else {
-                                p.file_name()
+                                source_name(p)
                             }
                         })
-                        .and_then(|n| n.to_str())
-                        .unwrap_or_else(|| loc.uri.path().rsplit('/').next().unwrap_or_default());
+                        .unwrap_or_else(|| {
+                            loc.uri.path().rsplit('/').next().unwrap_or_default().into()
+                        });
                     let line = format!(" · L{}", u64::from(loc.range.start.line) + 1);
                     let here = app.editor().is_some_and(|e| {
                         path.is_some()
@@ -736,7 +727,7 @@ pub(super) fn footer(f: &mut Frame, app: &App, area: Rect, over: Option<(usize, 
                     let verb = if here { "Here" } else { "Open" };
                     desc = format!(
                         "{verb} {}{line}",
-                        symbol_label(file, room.saturating_sub(5 + line.width()))
+                        symbol_label(&file, room.saturating_sub(5 + line.width()))
                     );
                 }
                 help = if matches!(row.navigation, Some(Navigation::Back(_))) && s.can_navigate(idx)

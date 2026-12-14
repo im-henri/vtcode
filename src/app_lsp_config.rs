@@ -33,41 +33,41 @@ impl App {
                     configs.push(config);
                 }
             }
-            if self.remote_workspace.is_none() {
-                for record in &self.extension_manager.records {
-                    let Some(server) = &record.manifest.language_server else {
-                        continue;
-                    };
-                    let Some(module) = &record.language_module else {
-                        continue;
-                    };
-                    if !record.manifest.enabled
-                        || record.user_unloaded
-                        || record.state != crate::extensions::ExtensionState::Loaded
-                        || configs
-                            .iter()
-                            .any(|config| config.language == server.language)
-                    {
-                        continue;
-                    }
-                    providers.insert(
-                        server.language.clone(),
-                        crate::lsp::wasm::Provider {
-                            module: module.clone(),
-                            extension_id: record.manifest.id.clone(),
-                            workspace_files: server.workspace_files,
-                            source_scope: server.source_scope.clone(),
-                        },
-                    );
-                    configs.push(crate::lsp::LspServerConfig {
-                        language: server.language.clone(),
-                        file_patterns: server.file_patterns.clone(),
-                        command: format!("Wasm · {}", record.manifest.name),
-                        args: vec![],
-                        init_options: None,
-                        settings: None,
-                    });
+            // Wasm runs on the client in both modes. Its workspace reads
+            // are routed through the active workspace by the language worker.
+            for record in &self.extension_manager.records {
+                let Some(server) = &record.manifest.language_server else {
+                    continue;
+                };
+                let Some(module) = &record.language_module else {
+                    continue;
+                };
+                if !record.manifest.enabled
+                    || record.user_unloaded
+                    || record.state != crate::extensions::ExtensionState::Loaded
+                    || configs
+                        .iter()
+                        .any(|config| config.language == server.language)
+                {
+                    continue;
                 }
+                providers.insert(
+                    server.language.clone(),
+                    crate::lsp::wasm::Provider {
+                        module: module.clone(),
+                        extension_id: record.manifest.id.clone(),
+                        workspace_files: server.workspace_files,
+                        source_scope: server.source_scope.clone(),
+                    },
+                );
+                configs.push(crate::lsp::LspServerConfig {
+                    language: server.language.clone(),
+                    file_patterns: server.file_patterns.clone(),
+                    command: format!("Wasm · {}", record.manifest.name),
+                    args: vec![],
+                    init_options: None,
+                    settings: None,
+                });
             }
         }
         let associations: crate::file_associations::Associations = self
@@ -81,6 +81,8 @@ impl App {
             })
             .collect();
         if !restart
+            && self.lsp_manager.workspace_root == self.explorer.root
+            && self.lsp_manager.remote_workspace.is_some() == self.remote_workspace.is_some()
             && self.lsp_manager.configs == configs
             && self.lsp_manager.wasm_servers == providers
             && *self.lsp_manager.file_associations == associations

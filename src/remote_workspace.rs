@@ -194,6 +194,12 @@ fn saved_view_id(
 pub(crate) fn is_view_key(path: &Path) -> bool {
     path.as_os_str().as_encoded_bytes().contains(&0)
 }
+
+/// A view can also hold absolute host paths outside the workspace. A prefix
+/// check alone would admit those into a workspace-scoped source selection.
+pub(crate) fn is_workspace_key(root: &Path, path: &Path) -> bool {
+    key_path(root, path).is_ok_and(|p| !p.is_absolute())
+}
 pub(crate) fn display_name(path: &Path) -> Option<String> {
     let bytes = display_component(path, path.file_name()?)?;
     let mut display = String::with_capacity(bytes.len());

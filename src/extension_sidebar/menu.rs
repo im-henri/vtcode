@@ -307,6 +307,7 @@ pub(crate) fn confirm_sources(app: &mut App, path: std::path::PathBuf) {
     let root = &app.lsp_manager.workspace_root;
     let list = app.folder_browser.mode == Mode::OpenFile;
     let empty = !app.has_open_folder();
+    let remote = app.folder_browser_remote();
     let error = if !empty && !path.starts_with(root) {
         Some("Choose a path inside the current workspace.".to_owned())
     } else if !empty && !crate::lsp::wasm::allowed_path(root, &path) {
@@ -316,9 +317,9 @@ pub(crate) fn confirm_sources(app: &mut App, path: std::path::PathBuf) {
             "Choose a file list matching {}",
             picker.patterns.join(", ")
         ))
-    } else if list && !path.is_file() {
+    } else if remote.is_none() && list && !path.is_file() {
         Some("Choose an existing file list.".to_owned())
-    } else if !list && !path.is_dir() {
+    } else if remote.is_none() && !list && !path.is_dir() {
         Some("Choose an existing source folder.".to_owned())
     } else {
         None
@@ -454,12 +455,7 @@ pub(super) fn sources(app: &mut App, x: u16, y: u16) {
     }
     if let Some(info) = &s.scope {
         items.last_mut().unwrap().separator_after = true;
-        let name = info
-            .active
-            .path()
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy();
+        let name = source_name(info.active.path());
         menu.push(
             &mut items,
             &view.owner,
@@ -493,11 +489,7 @@ pub(super) fn sources(app: &mut App, x: u16, y: u16) {
                 .filter(|c| names.insert(c.path().file_name()))
                 .take(3)
             {
-                let name = choice
-                    .path()
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy();
+                let name = source_name(choice.path());
                 menu.push(
                     &mut items,
                     &view.owner,
@@ -688,7 +680,10 @@ pub(crate) fn sidebar(app: &mut App, x: u16, y: u16) {
                     "",
                     Action::Copy(format!(
                         "{}:{}",
-                        path.display(),
+                        app.remote_workspace
+                            .as_ref()
+                            .and_then(|remote| remote.context_path(&path).ok())
+                            .unwrap_or_else(|| path.display().to_string()),
                         u64::from(loc.range.start.line) + 1
                     )),
                 );
