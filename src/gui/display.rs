@@ -210,6 +210,25 @@ fn bus_address(dir: &Path) -> String {
     format!("unix:path={}/bus", dir.display())
 }
 
+// Toolkit defaults for this private display. Applications can skip drawing
+// intermediate frames altogether, and personal settings still take precedence.
+const GTK_CONFIGS: [&str; 2] = ["gtk-3.0", "gtk-4.0"];
+
+fn write_motion_defaults(config: &Path) -> io::Result<()> {
+    for version in GTK_CONFIGS {
+        let gtk = config.join(version);
+        fs::create_dir_all(&gtk)?;
+        fs::write(
+            gtk.join("settings.ini"),
+            "[Settings]\ngtk-enable-animations=false\n",
+        )?;
+    }
+    fs::write(
+        config.join("kdeglobals"),
+        "[KDE]\nAnimationDurationFactor=0\n",
+    )
+}
+
 // A desktop session bus can send file choosers to a different display.
 // Let apps on this display talk to each other without importing the login
 // desktop's service activation directories. An auto-started portal can also
@@ -279,6 +298,10 @@ pub(super) fn host(key: &str) -> io::Result<()> {
     let listener = UnixListener::bind(&socket)?;
     listener.set_nonblocking(true)?;
     let (mut child, number, probe) = start(&dir)?;
+    let config = dir.join("config");
+    if let Err(e) = write_motion_defaults(&config) {
+        eprintln!("Could not set reduced motion defaults: {e}");
+    }
     let bus = start_bus(&dir)
         .map_err(|e| eprintln!("Private session bus unavailable: {e}"))
         .ok();
@@ -323,6 +346,13 @@ pub(super) fn host(key: &str) -> io::Result<()> {
     }
     drop(bus);
     drop(child);
+    for version in GTK_CONFIGS {
+        let gtk = config.join(version);
+        let _ = fs::remove_file(gtk.join("settings.ini"));
+        let _ = fs::remove_dir(gtk);
+    }
+    let _ = fs::remove_file(config.join("kdeglobals"));
+    let _ = fs::remove_dir(config);
     let _ = fs::remove_file(dir.join("bus"));
     let _ = fs::remove_file(dir.join("bus.conf"));
     let _ = fs::remove_file(socket);
@@ -415,7 +445,19 @@ pub(super) fn shell(key: &str) -> io::Result<()> {
     let program = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let integration =
         crate::terminal_shell::Integration::prepare(&program, &[]).unwrap_or_default();
-    Err(Command::new(&program)
+    let mut command = Command::new(&program);
+    let config = dir.join("config");
+    if config.is_dir() {
+        let mut dirs = std::env::var_os("XDG_CONFIG_DIRS")
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/etc/xdg".into());
+        if !std::env::split_paths(&dirs).any(|p| p == config) {
+            dirs.push(":");
+            dirs.push(config);
+        }
+        command.env("XDG_CONFIG_DIRS", dirs);
+    }
+    Err(command
         .args(integration.args)
         .envs(integration.env)
         .env("DISPLAY", format!(":{number}"))

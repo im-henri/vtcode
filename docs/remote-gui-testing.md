@@ -20,6 +20,13 @@ tiles. It checks that adjacent copies combine across the window and that
 small edits across tile boundaries survive the next scroll.
 It does not use a desktop session or an installed X server.
 
+## Reduced motion
+
+On a host with GTK 3 tools, run `gtk-query-settings gtk-enable-animations`
+in a new remote GUI terminal. Expect `FALSE` unless a higher-priority setting
+overrides the session default. Check that opening and closing a GTK popover
+skips the fade and that a separate desktop session keeps its own preference.
+
 ## File dialogs on a host with a desktop session
 
 Use an SSH host with a logged-in desktop. In a new remote GUI terminal,

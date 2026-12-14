@@ -182,6 +182,12 @@ services on this bus. Apps that require a desktop portal and have no built-in
 dialog may not work. Without `dbus-daemon`, X11 apps can still use their
 own dialogs.
 
+To reduce network traffic, remote GUI terminals request instant transitions
+by default for GTK 3, GTK 4 and apps using KDE's Breeze style. VTCode adds
+these defaults to the private session's `XDG_CONFIG_DIRS` and removes them
+when the display ends. Personal settings still take precedence. Apps with
+their own animation controls may need a separate preference.
+
 When an application publishes an X11 window icon (`_NET_WM_ICON`), VTCode
 uses it for the local window and the Windows taskbar. The icon is sent
 when the window opens or reconnects and whenever the icon changes. Windows

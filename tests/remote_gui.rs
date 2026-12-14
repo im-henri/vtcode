@@ -137,10 +137,13 @@ fn connect(display: &str, cookie: Vec<u8>) -> io::Result<RustConnection> {
     .map_err(io::Error::other)
 }
 
-fn shell_environment(key: &str) -> (String, PathBuf, String) {
+fn shell_environment(key: &str, config_dirs: Option<&str>) -> (String, PathBuf, String) {
     let mut shell = Command::new(EXE)
         .args(["--gui-shell", key])
         .env("SHELL", "/bin/sh")
+        .env_remove("XDG_CONFIG_DIRS")
+        .envs(config_dirs.map(|dirs| ("XDG_CONFIG_DIRS", dirs)))
+        .env("XDG_CONFIG_HOME", "/custom/user/config")
         .env("WAYLAND_DISPLAY", "should-be-unset")
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/login/desktop")
         .env("DBUS_STARTER_ADDRESS", "unix:path=/login/desktop")
@@ -155,7 +158,8 @@ fn shell_environment(key: &str) -> (String, PathBuf, String) {
         .unwrap()
         .write_all(
             br#"test -z "$WAYLAND_DISPLAY$DBUS_STARTER_ADDRESS$GTK_USE_PORTAL" &&
-printf '%s\n' "$DISPLAY" "$XAUTHORITY" "$DBUS_SESSION_BUS_ADDRESS"
+test "$XDG_CONFIG_HOME" = /custom/user/config &&
+printf '%s\n' "$DISPLAY" "$XAUTHORITY" "$DBUS_SESSION_BUS_ADDRESS" "$XDG_CONFIG_DIRS"
 "#,
         )
         .unwrap();
@@ -170,6 +174,22 @@ printf '%s\n' "$DISPLAY" "$XAUTHORITY" "$DBUS_SESSION_BUS_ADDRESS"
         bus,
         format!("unix:path={}/bus", path.parent().unwrap().display())
     );
+    let config = path.with_file_name("config");
+    let inherited = config_dirs.filter(|d| !d.is_empty()).unwrap_or("/etc/xdg");
+    assert_eq!(
+        lines.next().unwrap(),
+        format!("{inherited}:{}", config.display())
+    );
+    for version in ["gtk-3.0", "gtk-4.0"] {
+        assert_eq!(
+            fs::read_to_string(config.join(version).join("settings.ini")).unwrap(),
+            "[Settings]\ngtk-enable-animations=false\n"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(config.join("kdeglobals")).unwrap(),
+        "[KDE]\nAnimationDurationFactor=0\n"
+    );
     (display, path, bus)
 }
 
@@ -180,7 +200,7 @@ fn private_display_input_damage_and_reconnect() {
         .expose();
     let key = format!("{:032x}", u128::from_be_bytes(nonce));
     let mut viewer = Viewer::open(&key);
-    let env = shell_environment(&key);
+    let env = shell_environment(&key, None);
     let (display, path, bus) = &env;
     let socket = path.with_file_name("bus");
     // The daemon is optional. When available, verify a working bus, with
@@ -425,7 +445,7 @@ fn private_display_input_damage_and_reconnect() {
     assert_eq!(resources.value, b"Xft.antialias: 1\nXft.dpi: 144\n");
     drop(viewer);
     let mut viewer = Viewer::open(&key);
-    assert_eq!(env, shell_environment(&key));
+    assert_eq!(env, shell_environment(&key, Some("/custom/site:/etc/xdg")));
     viewer.until(|msg, _| matches!(msg,Update::Show(w) if w.id==id && w.w==300));
     // The viewer may reconnect after the windows have already been sent.
     viewer.send(Input::WindowIcons);
@@ -519,6 +539,7 @@ fn private_display_input_damage_and_reconnect() {
     }
     assert!(!socket.exists());
     assert!(!path.with_file_name("bus.conf").exists());
+    assert!(!path.with_file_name("config").exists());
 }
 
 fn clipboard_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32) {
