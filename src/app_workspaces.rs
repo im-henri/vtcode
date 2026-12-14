@@ -753,8 +753,8 @@ impl App {
         if active.gui_mode() != request.gui_mode() {
             let state = match active.gui_mode() {
                 crate::gui::Mode::Off => "remote GUI off",
-                crate::gui::Mode::Windows => "remote GUI on and clipboard sharing off",
-                crate::gui::Mode::Clipboard => "clipboard sharing on",
+                crate::gui::Mode::Windows => "remote GUI on and clipboard shortcuts off",
+                crate::gui::Mode::Clipboard => "manual clipboard shortcuts enabled",
             };
             self.notify_warn(format!("This workspace is already open with {state}. Close it in Remote, then connect again to apply the new settings."));
         }

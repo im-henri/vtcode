@@ -406,6 +406,7 @@ fn private_display_input_damage_and_reconnect() {
             _ => {}
         }
     }
+    clipboard_roundtrip(&mut viewer, &c, id);
     scroll_roundtrip(&mut viewer, &c, id, gc);
     viewer.send(Input::Resize(id, 300, 150));
     viewer.until(|msg, _| matches!(msg,Update::Show(w) if w.id==id && (w.w,w.h)==(300,150)));
@@ -518,6 +519,122 @@ fn private_display_input_damage_and_reconnect() {
     }
     assert!(!socket.exists());
     assert!(!path.with_file_name("bus.conf").exists());
+}
+
+fn clipboard_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32) {
+    use x11rb::{CURRENT_TIME, NONE, protocol::Event};
+    let atom = |name| c.intern_atom(false, name).unwrap().reply().unwrap().atom;
+    let clip = atom(b"CLIPBOARD");
+    let utf8 = atom(b"UTF8_STRING");
+    let targets = atom(b"TARGETS");
+    let property = atom(b"TEST_PASTE");
+    let next = || {
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < WAIT, "missing clipboard event");
+            if let Some(e) = c.poll_for_event().unwrap() {
+                match e {
+                    Event::KeyPress(_) | Event::SelectionRequest(_) | Event::SelectionNotify(_) => {
+                        return e;
+                    }
+                    _ => {}
+                }
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let press = |viewer: &mut Viewer, input, code| {
+        viewer.send(input);
+        viewer.send(Input::Key(id, code, false, None));
+        let event = next();
+        assert!(
+            matches!(event, Event::KeyPress(k) if k.detail == code),
+            "{event:?}"
+        );
+    };
+    let claim = || {
+        c.set_selection_owner(id, clip, CURRENT_TIME)
+            .unwrap()
+            .check()
+            .unwrap()
+    };
+    viewer.send(Input::Focus(id, true));
+    claim();
+    // Neither an existing clipboard nor a normal key triggers a read.
+    press(viewer, Input::Key(id, 38, true, None), 38);
+    press(viewer, Input::Copy(id, 54, 42), 54);
+    claim();
+    let Event::SelectionRequest(e) = next() else {
+        panic!("expected copy request")
+    };
+    assert_eq!((e.selection, e.target), (clip, utf8));
+    let text = "explicit copy λ";
+    c.change_property8(
+        PropMode::REPLACE,
+        e.requestor,
+        e.property,
+        utf8,
+        text.as_bytes(),
+    )
+    .unwrap();
+    c.send_event(
+        false,
+        e.requestor,
+        EventMask::NO_EVENT,
+        SelectionNotifyEvent {
+            response_type: SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time: e.time,
+            requestor: e.requestor,
+            selection: clip,
+            target: utf8,
+            property: e.property,
+        },
+    )
+    .unwrap();
+    c.flush().unwrap();
+    viewer.until(|msg, _| matches!(msg, Update::Copied(42, s) if s == text));
+
+    // A later ownership change is unrelated. The next event must be the
+    // paste key, with the temporary selection already available.
+    claim();
+    press(viewer, Input::Paste(id, 55, "local text".into()), 55);
+    let convert = |target| {
+        c.convert_selection(id, clip, target, property, CURRENT_TIME)
+            .unwrap();
+        c.flush().unwrap();
+        let Event::SelectionNotify(e) = next() else {
+            panic!("expected paste response")
+        };
+        assert_eq!((e.selection, e.target), (clip, target));
+        e.property
+    };
+    assert_eq!(convert(targets), property);
+    assert_eq!(convert(utf8), property);
+    let data = c
+        .get_property(true, id, property, utf8, 0, 100)
+        .unwrap()
+        .reply()
+        .unwrap();
+    assert_eq!(data.value, b"local text");
+    assert_eq!(convert(utf8), NONE, "paste text must not remain available");
+
+    // If the app ignores Paste, focus loss still discards the offer.
+    press(viewer, Input::Paste(id, 55, "unused".into()), 55);
+    viewer.send(Input::Focus(id, false));
+    viewer.send(Input::Focus(id, true));
+    press(viewer, Input::Key(id, 38, true, None), 38);
+    assert_eq!(convert(utf8), NONE);
+
+    // An app that consumes the key without asking for text cannot hold
+    // the offer open indefinitely, even if the viewer stays focused.
+    press(viewer, Input::Paste(id, 55, "expires".into()), 55);
+    let start = Instant::now();
+    while c.get_selection_owner(clip).unwrap().reply().unwrap().owner != NONE {
+        assert!(start.elapsed() < WAIT, "paste offer did not expire");
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(convert(utf8), NONE);
 }
 
 // Reconstruct from actual messages. The viewport includes short edge tiles,

@@ -645,17 +645,28 @@ fn flush_batch(
     batch.clear();
     Ok(len)
 }
+enum ClipboardAction {
+    Copy(u64),
+    Receiving(u64),
+    Paste(String),
+}
+
+struct Transfer {
+    window: u32,
+    expires: Instant,
+    action: ClipboardAction,
+}
+
 struct Desktop {
     c: X,
     root: u32,
     atoms: Atoms,
     region: u32,
-    hidden: u32,
     windows: BTreeMap<u32, Surface>,
     icons: icons::Icons,
     cursors: Option<Vec<wire::Cursor>>,
     focus: u32,
-    clipboard: Option<String>,
+    clipboard: Option<Transfer>,
     keymap: Vec<u32>,
     stride: usize,
     min_key: u8,
@@ -690,21 +701,6 @@ impl Desktop {
         .check()?;
         let region = c.generate_id()?;
         c.xfixes_create_region(region, &[])?.check()?;
-        let hidden = c.generate_id()?;
-        c.create_window(
-            0,
-            hidden,
-            root,
-            0,
-            0,
-            1,
-            1,
-            0,
-            x::WindowClass::INPUT_ONLY,
-            0,
-            &Default::default(),
-        )?
-        .check()?;
         c.change_property32(
             x::PropMode::REPLACE,
             root,
@@ -730,7 +726,6 @@ impl Desktop {
             c,
             root,
             atoms,
-            hidden,
             region,
             screen,
             windows: BTreeMap::new(),
@@ -766,6 +761,13 @@ impl Desktop {
         }
         let result = (|| -> Result<()> {
             loop {
+                if self
+                    .clipboard
+                    .as_ref()
+                    .is_some_and(|t| Instant::now() >= t.expires)
+                {
+                    self.finish_clipboard()?;
+                }
                 for _ in 0..512 {
                     let Some(event) = self.c.poll_for_event()? else {
                         break;
@@ -819,7 +821,14 @@ impl Desktop {
                 match rx.try_recv() {
                     Ok(e) => {
                         for e in std::iter::once(e).chain(rx.try_iter().take(128)) {
-                            if matches!(e, Input::Key(..) | Input::Button(..) | Input::Wheel(..)) {
+                            if matches!(
+                                e,
+                                Input::Key(..)
+                                    | Input::Copy(..)
+                                    | Input::Paste(..)
+                                    | Input::Button(..)
+                                    | Input::Wheel(..)
+                            ) {
                                 next = Instant::now();
                             }
                             self.input(e)?;
@@ -879,7 +888,7 @@ impl Desktop {
         Ok("Remote application".into())
     }
     fn track(&mut self, id: u32, out: &mut impl Write, mapped: bool) -> Result<()> {
-        if id == self.hidden || self.windows.contains_key(&id) || self.windows.len() >= 128 {
+        if self.windows.contains_key(&id) || self.windows.len() >= 128 {
             return Ok(());
         }
         let Ok(a) = self.c.get_window_attributes(id)?.reply() else {
@@ -1096,51 +1105,131 @@ impl Desktop {
                 }
             }
             Event::XfixesSelectionNotify(e)
-                if self.clipboard.is_some() && e.owner != NONE && e.owner != self.hidden =>
+                if e.selection == self.atoms.CLIPBOARD
+                    && e.owner != NONE
+                    && let Some(t) = &mut self.clipboard
+                    && e.window == t.window
+                    && Instant::now() < t.expires
+                    && let ClipboardAction::Copy(request) = t.action =>
             {
+                // Only the first new owner after the copy key can answer.
+                t.action = ClipboardAction::Receiving(request);
                 self.c.convert_selection(
-                    self.hidden,
+                    t.window,
                     self.atoms.CLIPBOARD,
                     self.atoms.UTF8_STRING,
                     self.atoms.VTCODE_CLIPBOARD,
-                    CURRENT_TIME,
+                    e.timestamp,
                 )?;
             }
             Event::SelectionNotify(e)
-                if e.requestor == self.hidden
-                    && e.property == self.atoms.VTCODE_CLIPBOARD
-                    && self.clipboard.is_some() =>
+                if e.selection == self.atoms.CLIPBOARD
+                    && e.target == self.atoms.UTF8_STRING
+                    && let Some(t) = &self.clipboard
+                    && e.requestor == t.window
+                    && Instant::now() < t.expires
+                    && let ClipboardAction::Receiving(request) = t.action =>
             {
-                let p = self
-                    .c
-                    .get_property(
-                        true,
-                        self.hidden,
-                        e.property,
-                        self.atoms.UTF8_STRING,
-                        0,
-                        (wire::MAX_CLIP / 4) as u32,
-                    )?
-                    .reply()?;
-                if p.bytes_after == 0
-                    && p.format == 8
-                    && let Ok(text) = String::from_utf8(p.value)
-                {
-                    self.clipboard = Some(text.clone());
-                    wire::send(out, &Update::Clipboard(text))?;
+                if e.property == self.atoms.VTCODE_CLIPBOARD {
+                    let p = self
+                        .c
+                        .get_property(
+                            true,
+                            t.window,
+                            e.property,
+                            self.atoms.UTF8_STRING,
+                            0,
+                            (wire::MAX_CLIP / 4) as u32,
+                        )?
+                        .reply()?;
+                    if p.bytes_after == 0
+                        && p.format == 8
+                        && p.type_ == self.atoms.UTF8_STRING
+                        && !p.value.is_empty()
+                        && let Ok(text) = String::from_utf8(p.value)
+                    {
+                        wire::send(out, &Update::Copied(request, text))?;
+                    }
                 }
+                self.finish_clipboard()?;
             }
             Event::SelectionRequest(e)
-                if e.owner == self.hidden && e.selection == self.atoms.CLIPBOARD =>
+                if e.selection == self.atoms.CLIPBOARD
+                    && let Some(t) = &self.clipboard
+                    && e.owner == t.window
+                    && Instant::now() < t.expires
+                    && let ClipboardAction::Paste(text) = &t.action =>
             {
-                self.provide_text(e)?;
+                if self.provide_text(e, text)? {
+                    self.finish_clipboard()?;
+                }
+            }
+            Event::SelectionClear(e)
+                if self.clipboard.as_ref().is_some_and(|t| e.owner == t.window) =>
+            {
+                self.finish_clipboard()?;
             }
             _ => {}
         }
         Ok(())
     }
 
-    fn provide_text(&self, e: x::SelectionRequestEvent) -> Result<()> {
+    fn finish_clipboard(&mut self) -> Result<()> {
+        if let Some(t) = self.clipboard.take() {
+            self.c.destroy_window(t.window)?;
+        }
+        Ok(())
+    }
+
+    fn clipboard_key(&mut self, code: u8, action: ClipboardAction) -> Result<()> {
+        self.finish_clipboard()?;
+        // A fresh XID scopes selection events to this gesture. Destroying
+        // the window removes the subscription or relinquishes ownership
+        // without clearing a newer selection owned by another app.
+        let window = self.c.generate_id()?;
+        self.c.create_window(
+            0,
+            window,
+            self.root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            x::WindowClass::INPUT_ONLY,
+            0,
+            &Default::default(),
+        )?;
+        let copying = matches!(action, ClipboardAction::Copy(_));
+        if copying {
+            self.c.xfixes_select_selection_input(
+                window,
+                self.atoms.CLIPBOARD,
+                SelectionEventMask::SET_SELECTION_OWNER,
+            )?;
+        } else {
+            self.c
+                .set_selection_owner(window, self.atoms.CLIPBOARD, CURRENT_TIME)?;
+        }
+        self.clipboard = Some(Transfer {
+            window,
+            expires: Instant::now() + Duration::from_secs(2),
+            action,
+        });
+        // Keep the physical release paired even on a different local layout.
+        let text = (code != 118).then(|| {
+            let letter = if copying { 'c' } else { 'v' };
+            if self.held.contains_key(&50) || self.held.contains_key(&62) {
+                letter.to_ascii_uppercase()
+            } else {
+                letter
+            }
+        });
+        self.key(code, true, text)
+    }
+
+    // Toolkits may ask for TARGETS before requesting the actual text.
+    fn provide_text(&self, e: x::SelectionRequestEvent, text: &str) -> Result<bool> {
         let mut property = if e.property == NONE {
             e.target
         } else {
@@ -1158,9 +1247,7 @@ impl Desktop {
                     x::AtomEnum::STRING.into(),
                 ],
             )?;
-        } else if let Some(text) = &self.clipboard
-            && (e.target == self.atoms.UTF8_STRING || e.target == u32::from(x::AtomEnum::STRING))
-        {
+        } else if e.target == self.atoms.UTF8_STRING || e.target == u32::from(x::AtomEnum::STRING) {
             self.c.change_property8(
                 x::PropMode::REPLACE,
                 e.requestor,
@@ -1185,7 +1272,7 @@ impl Desktop {
                 property,
             },
         )?;
-        Ok(())
+        Ok(property != NONE && e.target != self.atoms.TARGETS)
     }
     fn activate(&mut self, id: u32) -> Result<()> {
         if let Some(s) = self.windows.get(&id)
@@ -1218,6 +1305,7 @@ impl Desktop {
         Ok(())
     }
     fn release_keys(&mut self) -> Result<()> {
+        self.finish_clipboard()?;
         for (_, code) in std::mem::take(&mut self.held) {
             self.fake(x::KEY_RELEASE_EVENT, code)?;
         }
@@ -1416,18 +1504,18 @@ impl Desktop {
                     self.c.kill_client(id)?;
                 }
             }
-            Input::ShareClipboard => {
-                self.clipboard = Some(String::new());
-                self.c.xfixes_select_selection_input(
-                    self.hidden,
-                    self.atoms.CLIPBOARD,
-                    SelectionEventMask::SET_SELECTION_OWNER,
-                )?;
+            Input::Copy(id, code, request)
+                if self.focus == id && self.windows.contains_key(&id) =>
+            {
+                self.clipboard_key(code, ClipboardAction::Copy(request))?;
             }
-            Input::Clipboard(s) if self.clipboard.is_some() && s.len() <= wire::MAX_CLIP => {
-                self.clipboard = Some(s);
-                self.c
-                    .set_selection_owner(self.hidden, self.atoms.CLIPBOARD, CURRENT_TIME)?;
+            Input::Paste(id, code, text)
+                if self.focus == id
+                    && self.windows.contains_key(&id)
+                    && !text.is_empty()
+                    && text.len() <= wire::MAX_CLIP =>
+            {
+                self.clipboard_key(code, ClipboardAction::Paste(text))?;
             }
             _ => {}
         }

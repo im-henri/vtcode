@@ -35,6 +35,16 @@ fn remote_gui_is_opt_in_and_clipboard_requires_a_separate_choice() {
 }
 
 #[test]
+fn remote_gui_clipboard_never_falls_back_to_automatic_sharing() {
+    let legacy = || serde_json::from_str::<wire::Hello>(r#"{"version":5,"error":null}"#).unwrap();
+    legacy().check_for_viewer(false).unwrap();
+    assert!(legacy().check_for_viewer(true).is_err());
+    wire::Hello::new(None).check_for_viewer(true).unwrap();
+    assert!(serde_json::from_str::<wire::Input>(r#""ShareClipboard""#).is_err());
+    assert!(serde_json::from_str::<wire::Update>(r#"{"Clipboard":"unsolicited"}"#).is_err());
+}
+
+#[test]
 fn remote_gui_compact_inputs_keep_unicode_releases_and_receipts_in_order() {
     let mut buffer = Vec::new();
     for event in [

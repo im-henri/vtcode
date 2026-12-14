@@ -20,7 +20,7 @@ fn gui_label(gui: crate::gui::Mode) -> &'static str {
     match gui {
         crate::gui::Mode::Off => "Remote GUI off",
         crate::gui::Mode::Windows => "Remote GUI on · Clipboard off",
-        crate::gui::Mode::Clipboard => "Remote GUI on · Clipboard shared",
+        crate::gui::Mode::Clipboard => "Remote GUI on · Manual clipboard",
     }
 }
 

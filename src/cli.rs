@@ -33,7 +33,7 @@ pub(crate) const HELP: &str = concat!(
     "                               HOST is [user@]hostname or an SSH config alias.\n",
     "                               Defaults: ssh -e none -tt HOST 'vtcode --headless'.\n\n",
     "  --remote-gui[=clipboard]    Show remote X11 windows locally. Add =clipboard\n",
-    "                               to share text with applications on this host.\n\n",
+    "                               for manual text copy/paste with Ctrl+C/V.\n\n",
     "  --end-remote-gui            End the display and its apps from a GUI terminal.\n\n",
     "  --remote-folder PATH        Open this folder on the remote host.\n",
     "                               Omit to use the remote working directory.\n\n",

@@ -43,7 +43,7 @@ fn remote_gui_settings_follow_the_target_and_reset_clipboard_on_disable() {
     key(&mut app, KeyCode::F(2));
     let screen = draw(&mut app, 120, 35);
     assert!(screen.contains("[ ] Enable remote GUI"));
-    assert!(!screen.contains("Share text clipboard"));
+    assert!(!screen.contains("Clipboard shortcuts"));
     assert!(!screen.contains("Local SSH command"));
     for _ in 0..4 {
         key(&mut app, KeyCode::Tab);
@@ -65,12 +65,13 @@ fn remote_gui_settings_follow_the_target_and_reset_clipboard_on_disable() {
     key(&mut app, KeyCode::F(2));
     let screen = draw(&mut app, 132, 52);
     assert!(screen.contains("[x] Enable remote GUI"));
-    assert!(screen.contains("[x] Share text clipboard"));
-    assert!(screen.contains("Remote apps can read and replace"));
+    assert!(screen.contains("[x] Clipboard shortcuts"));
+    assert!(screen.contains("Ctrl+C copies text to this device."));
+    assert!(screen.contains("No automatic sync."));
     assert!(screen.contains("Terminal → New Terminal"));
     assert!(!app.remote_targets.form.as_ref().unwrap().advanced);
     crate::ui_remote_targets::activate(&mut app, Action::ToggleGui);
-    assert!(!draw(&mut app, 132, 52).contains("Share text clipboard"));
+    assert!(!draw(&mut app, 132, 52).contains("Clipboard shortcuts"));
     key(&mut app, KeyCode::Char(' '));
     assert_eq!(
         app.remote_targets.form.as_ref().unwrap().target().gui,
@@ -79,7 +80,7 @@ fn remote_gui_settings_follow_the_target_and_reset_clipboard_on_disable() {
 }
 
 #[test]
-fn remote_gui_compact_shortcut_reveals_settings_without_enabling_sharing() {
+fn remote_gui_compact_shortcut_reveals_settings_without_enabling_clipboard() {
     use crate::gui::Mode;
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     let (_temp, mut app) = fixture();
@@ -113,14 +114,14 @@ fn remote_gui_compact_shortcut_reveals_settings_without_enabling_sharing() {
     assert_eq!(app.remote_targets.form.as_ref().unwrap().gui, Mode::Off);
     click(&mut app, Action::ToggleGui);
     let screen = draw(&mut app, 80, 24);
-    assert!(screen.contains("[ ] Share text clipboard"));
+    assert!(screen.contains("[ ] Clipboard shortcuts"));
     assert!(screen.contains("Space Toggle"));
     assert_eq!(app.remote_targets.form.as_ref().unwrap().gui, Mode::Windows);
     click(&mut app, Action::ToggleClipboard);
-    assert!(draw(&mut app, 80, 24).contains("[x] Share text clipboard"));
+    assert!(draw(&mut app, 80, 24).contains("[x] Clipboard shortcuts"));
     key(&mut app, KeyCode::BackTab);
     key(&mut app, KeyCode::Char(' '));
-    assert!(!draw(&mut app, 80, 24).contains("Share text clipboard"));
+    assert!(!draw(&mut app, 80, 24).contains("Clipboard shortcuts"));
     key(&mut app, KeyCode::Tab);
     assert_eq!(
         app.remote_targets.form.as_ref().unwrap().focus,
@@ -137,7 +138,7 @@ fn remote_gui_compact_shortcut_reveals_settings_without_enabling_sharing() {
     );
     crate::ui_remote_targets::activate(&mut app, Action::Advanced);
     crate::ui_remote_targets::activate(&mut app, Action::Advanced);
-    assert!(draw(&mut app, 140, 38).contains("[x] Share text clipboard"));
+    assert!(draw(&mut app, 140, 38).contains("[x] Clipboard shortcuts"));
 }
 
 #[test]
@@ -151,7 +152,7 @@ fn remote_gui_target_and_sign_in_distinguish_clipboard_access_and_failed_setup()
     preview_login(&mut app);
     app.remote_targets.attempt.as_mut().unwrap().target.gui = crate::gui::Mode::Clipboard;
     let screen = draw(&mut app, 140, 35);
-    assert!(screen.contains("Remote GUI on · Clipboard shared"));
+    assert!(screen.contains("Remote GUI on · Manual clipboard"));
     assert!(screen.contains("Passwords and passphrases are hidden"));
     app.remote_targets.attempt.as_mut().unwrap().error = Some("Remote GUI: No display".into());
     let screen = draw(&mut app, 140, 35);

@@ -43,7 +43,7 @@ fn remote_gui_sidebar_tracks_the_live_display_and_warns_when_reusing_a_workspace
     };
     assert!(sidebar(&mut app).contains("GUI stopped"));
     remote.client.set_gui_session(Some("test".into()));
-    assert!(sidebar(&mut app).contains("GUI ready · Clipboard shared"));
+    assert!(sidebar(&mut app).contains("GUI ready · Manual clipboard"));
     assert!(
         app.remote_targets
             .hits
@@ -57,7 +57,7 @@ fn remote_gui_sidebar_tracks_the_live_display_and_warns_when_reusing_a_workspace
     assert!(
         app.notification_history
             .iter()
-            .any(|n| n.0.contains("clipboard sharing on"))
+            .any(|n| n.0.contains("manual clipboard shortcuts enabled"))
     );
     let target = remote.recipe.as_ref().unwrap().target().unwrap();
     app.begin_remote_target_form(target.clone(), Some(target));

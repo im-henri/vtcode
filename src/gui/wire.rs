@@ -18,6 +18,8 @@ pub struct Hello {
     pub window_icons: bool,
     #[serde(default)]
     pub compact_pointer: bool,
+    #[serde(default)]
+    pub manual_clipboard: bool,
 }
 impl Hello {
     pub fn new(error: Option<String>) -> Self {
@@ -26,9 +28,14 @@ impl Hello {
             error,
             window_icons: true,
             compact_pointer: true,
+            manual_clipboard: true,
         }
     }
     pub fn check(self) -> io::Result<()> {
+        self.check_for_viewer(false)
+    }
+
+    pub fn check_for_viewer(self, clipboard: bool) -> io::Result<()> {
         if self.version != VERSION {
             return Err(io::Error::other(
                 "Mismatched GUI versions. Update both VTCode installations.",
@@ -40,6 +47,11 @@ impl Hello {
                     .filter(|c| !c.is_control())
                     .take(500)
                     .collect::<String>(),
+            ));
+        }
+        if clipboard && !self.manual_clipboard {
+            return Err(io::Error::other(
+                "Update VTCode on the remote host to use manual copy and paste, or turn off the GUI clipboard.",
             ));
         }
         Ok(())
@@ -93,7 +105,7 @@ pub enum Update {
     #[serde(skip)]
     Pixels,
     Present(u64),
-    Clipboard(String),
+    Copied(u64, String),
     Cursor(Cursor),
     CursorRef(u8),
 }
@@ -139,8 +151,10 @@ pub enum Input {
     Button(u32, u16, u16, u8, bool),
     Wheel(u32, u16, u16, u8, u8),
     Key(u32, u8, bool, Option<char>),
-    Clipboard(String),
-    ShareClipboard,
+    // Each transfer carries the initiating key press. Key releases still
+    // travel as normal Key events. Only Copy authorizes a matching reply.
+    Copy(u32, u8, u64),
+    Paste(u32, u8, String),
 }
 fn prefix(r: &mut impl Read) -> io::Result<u32> {
     let mut prefix = [0; 4];

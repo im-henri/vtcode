@@ -10,8 +10,10 @@ use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     event::{MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    keyboard::{KeyCode, PhysicalKey},
-    platform::scancode::PhysicalKeyExtScancode,
+    keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey},
+    platform::{
+        modifier_supplement::KeyEventExtModifierSupplement, scancode::PhysicalKeyExtScancode,
+    },
     window::{CustomCursor, Icon, Window as Native, WindowId},
 };
 
@@ -249,6 +251,80 @@ fn place_dialog(parent: &Native, dialog: &Native) {
 }
 
 struct Packet(Update, Vec<u8>);
+
+const COPY_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct ClipboardActions {
+    modifiers: Option<(u32, ModifiersState)>,
+    sequence: u64,
+    pending: Option<(u64, u32, Instant)>,
+}
+
+impl ClipboardActions {
+    // Only called for real key presses in a focused native window. A remote
+    // packet can never trigger a read of the desktop clipboard.
+    fn press(
+        &mut self,
+        id: u32,
+        code: u8,
+        key: Key<&str>,
+        ch: Option<char>,
+        repeat: bool,
+        read: impl FnOnce() -> Option<String>,
+    ) -> Option<Input> {
+        let ctrl = ModifiersState::CONTROL;
+        let shift = ModifiersState::SHIFT;
+        let mods = self
+            .modifiers
+            .filter(|(window, _)| *window == id)
+            .map_or(ModifiersState::empty(), |(_, mods)| mods);
+        // Respect the local keyboard layout. AltGr and system shortcuts
+        // must never be treated as a paste gesture.
+        let letter_shortcut = mods == ctrl || mods == (ctrl | shift);
+        let copy = match key {
+            Key::Character("c" | "C") if letter_shortcut => true,
+            Key::Character("v" | "V") if letter_shortcut => false,
+            Key::Named(NamedKey::Insert) if mods == ctrl => true,
+            Key::Named(NamedKey::Insert) if mods == shift => false,
+            _ => return Some(Input::Key(id, code, true, ch)),
+        };
+        if repeat {
+            return None;
+        }
+        if copy {
+            self.sequence = self.sequence.wrapping_add(1);
+            self.pending = Some((self.sequence, id, Instant::now()));
+            Some(Input::Copy(id, code, self.sequence))
+        } else if self
+            .pending
+            .is_some_and(|(_, window, sent)| window == id && sent.elapsed() < COPY_TIMEOUT)
+        {
+            // A fast remote copy/paste can beat the reply. Let the app
+            // paste its own selection without uploading older local text.
+            Some(Input::Key(id, code, true, ch))
+        } else {
+            self.pending = None;
+            // Never fall back to pasting stale remote text on a failed read.
+            let text = read().filter(|s| !s.is_empty() && s.len() <= wire::MAX_CLIP)?;
+            Some(Input::Paste(id, code, text))
+        }
+    }
+
+    fn blur(&mut self, window: u32) {
+        self.modifiers.take_if(|(id, _)| *id == window);
+        self.pending.take_if(|(_, id, _)| *id == window);
+    }
+
+    fn accept(&mut self, request: u64, text: &str) -> bool {
+        self.pending
+            .take_if(|(id, _, _)| *id == request)
+            .is_some_and(|(_, _, sent)| sent.elapsed() < COPY_TIMEOUT)
+            && !text.is_empty()
+            && text.len() <= wire::MAX_CLIP
+    }
+}
+
 struct Viewer {
     windows: BTreeMap<u32, Local>,
     fallback_icon: Option<Icon>,
@@ -261,8 +337,7 @@ struct Viewer {
     frame_bytes: usize,
     deferred_ack: Option<u64>,
     clipboard: Option<arboard::Clipboard>,
-    last_text: Option<String>,
-    last_poll: Instant,
+    actions: ClipboardActions,
     ready: bool,
 }
 impl Viewer {
@@ -450,6 +525,7 @@ impl Viewer {
         match msg {
             Update::Show(info) => self.show(el, info)?,
             Update::Hide(id) => {
+                self.actions.blur(id);
                 self.windows.remove(&id);
             }
             Update::Icon {
@@ -498,12 +574,11 @@ impl Viewer {
                 }
                 self.frame_bytes = 0;
             }
-            Update::Clipboard(s) => {
+            Update::Copied(request, text) => {
                 if let Some(cb) = &mut self.clipboard
-                    && s.len() <= wire::MAX_CLIP
-                    && cb.set_text(&s).is_ok()
+                    && self.actions.accept(request, &text)
                 {
-                    self.last_text = Some(s);
+                    let _ = cb.set_text(text);
                 }
             }
             Update::CursorRef(index) => {
@@ -565,9 +640,6 @@ impl ApplicationHandler<()> for Viewer {
             {
                 self.send(Input::Dpi((96.0 * monitor.scale_factor()).round() as u16));
             }
-            if self.clipboard.is_some() {
-                self.send(Input::ShareClipboard);
-            }
             el.set_control_flow(ControlFlow::Wait);
         }
     }
@@ -588,21 +660,7 @@ impl ApplicationHandler<()> for Viewer {
             }
         }
     }
-    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        if let Some(clip) = &mut self.clipboard {
-            let period = Duration::from_millis(350);
-            if self.last_poll.elapsed() >= period {
-                self.last_poll = Instant::now();
-                if let Ok(s) = clip.get_text()
-                    && s.len() <= wire::MAX_CLIP
-                    && self.last_text.as_ref() != Some(&s)
-                {
-                    self.last_text = Some(s.clone());
-                    self.send(Input::Clipboard(s));
-                }
-            }
-            el.set_control_flow(ControlFlow::WaitUntil(self.last_poll + period));
-        }
+    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
         self.flush_input();
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -619,7 +677,16 @@ impl ApplicationHandler<()> for Viewer {
                 return;
             }
             WindowEvent::CloseRequested => Input::Close(id),
-            WindowEvent::Focused(active) => Input::Focus(id, active),
+            WindowEvent::Focused(active) => {
+                if !active {
+                    self.actions.blur(id);
+                }
+                Input::Focus(id, active)
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.actions.modifiers = Some((id, modifiers.state()));
+                return;
+            }
             WindowEvent::Resized(size) if !w.info.popup => {
                 let (width, height) = (size.width.min(3840) as u16, size.height.min(2160) as u16);
                 if !w.resize.request((w.info.w, w.info.h), (width, height)) {
@@ -664,7 +731,24 @@ impl ApplicationHandler<()> for Viewer {
                     return;
                 };
                 let ch = event.text.as_ref().and_then(|s| s.chars().next());
-                Input::Key(id, code, event.state.is_pressed(), ch)
+                if event.state.is_pressed()
+                    && w.window.has_focus()
+                    && let Some(cb) = &mut self.clipboard
+                {
+                    let Some(input) = self.actions.press(
+                        id,
+                        code,
+                        event.key_without_modifiers().as_ref(),
+                        ch,
+                        event.repeat,
+                        || cb.get_text().ok(),
+                    ) else {
+                        return;
+                    };
+                    input
+                } else {
+                    Input::Key(id, code, event.state.is_pressed(), ch)
+                }
             }
             _ => return,
         };
@@ -689,7 +773,7 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         let hello = wire::read::<wire::Hello>(&mut io::stdin().lock())?;
         let window_icons = hello.window_icons;
         let compact_pointer = hello.compact_pointer;
-        hello.check()?;
+        hello.check_for_viewer(clipboard)?;
         let el = EventLoop::new().map_err(describe)?;
         let clipboard = if clipboard {
             Some(arboard::Clipboard::new().map_err(describe)?)
@@ -740,16 +824,112 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         compact_pointer,
         cursors: Vec::new(),
         clipboard,
-        last_text: None,
+        actions: Default::default(),
         packets,
         input,
         pending: Vec::new(),
         frame_bytes: 0,
         deferred_ack: None,
-        last_poll: Instant::now(),
         ready: false,
     };
     el.run_app(&mut viewer).map_err(describe)
+}
+
+#[test]
+fn remote_gui_only_explicit_paste_shortcuts_read_local_text() {
+    let mut actions = ClipboardActions::default();
+    let ctrl = ModifiersState::CONTROL;
+    let shift = ModifiersState::SHIFT;
+    let v = Key::Character("v");
+    let insert = Key::Named(NamedKey::Insert);
+    for (mods, key) in [
+        (ModifiersState::empty(), v.clone()),
+        (shift, v.clone()),
+        (ctrl | ModifiersState::ALT, v.clone()),
+        (ctrl | ModifiersState::SUPER, v.clone()),
+        (ctrl | shift, insert.clone()),
+        (ctrl, Key::Character("x")),
+        (ctrl, Key::Character("k")),
+    ] {
+        actions.modifiers = Some((7, mods));
+        assert!(matches!(
+            actions.press(7, 55, key, None, false, || panic!(
+                "unexpected clipboard read"
+            )),
+            Some(Input::Key(7, 55, true, None))
+        ));
+    }
+    for (mods, key) in [
+        (ctrl, v.clone()),
+        (ctrl | shift, v.clone()),
+        (shift, insert),
+    ] {
+        actions.modifiers = Some((7, mods));
+        assert!(matches!(
+            actions.press(7, 55, key.clone(), None, false, || Some("pasted 🦀".into())),
+            Some(Input::Paste(7, 55, text)) if text == "pasted 🦀"
+        ));
+        assert!(
+            actions
+                .press(7, 55, key, None, true, || panic!("repeat"))
+                .is_none()
+        );
+    }
+    actions.modifiers = Some((7, ctrl));
+    assert!(matches!(
+        actions.press(8, 55, v.clone(), None, false, || panic!("wrong window")),
+        Some(Input::Key(..))
+    ));
+    for text in [
+        None,
+        Some(String::new()),
+        Some("x".repeat(wire::MAX_CLIP + 1)),
+    ] {
+        assert!(
+            actions
+                .press(7, 55, v.clone(), None, false, || text)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn remote_gui_copy_requires_a_single_recent_reply_to_the_latest_gesture() {
+    let mut actions = ClipboardActions::default();
+    let ctrl = ModifiersState::CONTROL;
+    let copy = |actions: &mut ClipboardActions, mods, key| {
+        actions.modifiers = Some((7, mods));
+        let Some(Input::Copy(7, _, request)) = actions.press(7, 54, key, None, false, || {
+            panic!("copy read the local clipboard")
+        }) else {
+            panic!("missing copy request")
+        };
+        request
+    };
+    assert!(!actions.accept(1, "unsolicited"));
+    let c = Key::Character("c");
+    let old = copy(&mut actions, ctrl, c.clone());
+    let new = copy(&mut actions, ctrl | ModifiersState::SHIFT, c.clone());
+    assert!(!actions.accept(old, "old"));
+    assert!(actions.accept(new, "new"));
+    assert!(!actions.accept(new, "again"));
+    let id = copy(&mut actions, ctrl, Key::Named(NamedKey::Insert));
+    actions.blur(7);
+    assert!(!actions.accept(id, "lost focus"));
+    let id = copy(&mut actions, ctrl, c.clone());
+    actions.pending.as_mut().unwrap().2 -= Duration::from_secs(6);
+    assert!(!actions.accept(id, "late"));
+    let id = copy(&mut actions, ctrl, c.clone());
+    assert!(!actions.accept(id, &"x".repeat(wire::MAX_CLIP + 1)));
+    assert!(!actions.accept(id, "second attempt"));
+    let id = copy(&mut actions, ctrl, c);
+    assert!(matches!(
+        actions.press(7, 55, Key::Character("v"), None, false, || {
+            panic!("paste raced the copy reply and exposed old text")
+        }),
+        Some(Input::Key(7, 55, true, None))
+    ));
+    assert!(actions.accept(id, "just copied"));
 }
 
 #[test]

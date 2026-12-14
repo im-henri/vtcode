@@ -103,7 +103,7 @@ fn mode_width(mode: LaunchMode) -> u16 {
 
 fn remote_apps(rows: &mut Rows, form: &Form, [left, right]: [u16; 2]) {
     let enabled = form.gui.enabled();
-    let sharing = form.gui == crate::gui::Mode::Clipboard;
+    let shortcuts = form.gui == crate::gui::Mode::Clipboard;
     let width = if right == 0 {
         left
     } else {
@@ -112,16 +112,13 @@ fn remote_apps(rows: &mut Rows, form: &Form, [left, right]: [u16; 2]) {
     let gui = Row::Toggle(Form::GUI, enabled, "Enable remote GUI", Action::ToggleGui);
     let clipboard = Row::Toggle(
         Form::CLIPBOARD,
-        sharing,
-        "Share text clipboard",
+        shortcuts,
+        "Clipboard shortcuts",
         Action::ToggleClipboard,
     );
     let description = "X11 apps run on the Linux host. Their windows open on this desktop.";
-    let privacy = if sharing {
-        "Remote apps can read and replace text you copy in any local app."
-    } else {
-        "If enabled, remote apps can read and replace local clipboard text."
-    };
+    let privacy =
+        "Ctrl+C copies text to this device. Ctrl+V sends text to the host. No automatic sync.";
     rows.push([Row::Section("Remote apps"), Row::Gap]);
     if enabled && right > 0 {
         rows.push([gui, clipboard]);

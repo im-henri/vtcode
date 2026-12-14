@@ -11,6 +11,9 @@ backpressure, recovery of image detail, resize, reconnect and shutdown.
 It also checks that changing font DPI preserves other X resources, resizing
 a background window leaves focus alone, and a disappearing window releases
 held keys and mouse buttons even when no key-up can reach the viewer.
+The clipboard test uses synthetic text on the private display. It checks
+that a copy request reads one new selection and that a paste offer expires
+after a text request or focus loss.
 The scroll test reconstructs every frame, including reversals, a stationary
 header and footer, a moving region with an independent edit, and short edge
 tiles. It checks that adjacent copies combine across the window and that

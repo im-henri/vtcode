@@ -94,7 +94,7 @@ fn current_connection(f: &mut Frame, app: &mut App, area: Rect, y: u16) -> u16 {
             let status = if !gui_ready {
                 "GUI stopped · Close and reopen"
             } else if gui == crate::gui::Mode::Clipboard {
-                "GUI ready · Clipboard shared"
+                "GUI ready · Manual clipboard"
             } else {
                 "GUI ready · Clipboard off"
             };

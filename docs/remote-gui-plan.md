@@ -23,7 +23,7 @@ guide capture and encoding choices.
   machines without a GPU and scheduler jobs on compute nodes.
 - [ ] Use multiple windows across monitors and display scales. Handle focus,
   resizing, menus, dialogs, keyboard layouts, mouse input and optional
-  clipboard sharing.
+  manual copy and paste.
 - [x] Keep a session private, disconnect, reconnect to running applications
   and explicitly end the session.
 - [ ] Keep typing and editing responsive during heavy screen updates.

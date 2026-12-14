@@ -151,8 +151,8 @@ predates [X.Org’s October and November 2026 security fixes](https://www.x.org/
 1. In **Remote**, choose **+** to add an SSH target or **Edit** to change one.
    Enter the target name, SSH host and any project or install paths.
 2. Under **Remote apps**, select **Enable remote GUI**. On a small screen,
-   the **GUI** arrow beside the title jumps to these settings. Leave **Share
-   text clipboard** off unless you trust the host with your clipboard.
+   the **GUI** arrow beside the title jumps to these settings. Enable
+   **Clipboard shortcuts** if you want to copy and paste text between devices.
 3. Choose **Save & Connect** and sign in. The **GUI** label in the target list
    indicates a saved preference. **GUI ready** on the current connection
    means the display is available.
@@ -214,10 +214,26 @@ On Windows, direct GUI connections use a private console for SSH sign-in
 and a separate pipe for the protocol. You can still answer SSH prompts in
 VTCode without allocating a remote SSH terminal.
 
-**Share text clipboard** or `--remote-gui=clipboard` enables
-automatic two-way sharing of text up to 1 MiB. This includes text already on
-your clipboard and text copied in unrelated apps. Only use it with a trusted
-host. Sharing is off by default.
+### Copy and paste in remote windows
+
+**Clipboard shortcuts** are off by default. Enable them on the target or use
+`--remote-gui=clipboard` to transfer up to 1 MiB of text at a time. Both ends
+need a version of VTCode that supports manual transfers.
+
+With the remote window focused, use a shortcut supported by the remote app.
+
+| Action | Shortcuts |
+| --- | --- |
+| Copy selected text to this device | Ctrl+C, Ctrl+Shift+C or Ctrl+Insert |
+| Paste text from this device into the remote app | Ctrl+V, Ctrl+Shift+V or Shift+Insert |
+
+Connecting, switching windows and copying in a local app never send clipboard
+text to the host. Menu actions and middle-click stay within the remote display.
+If you paste while a remote copy is still pending, the remote app uses its own
+clipboard so an older local value stays on this device.
+
+Check the text before pasting. A paste shortcut can send the current text to
+the host even if the app uses that shortcut for something else.
 
 ### Disconnect and reconnect
 
