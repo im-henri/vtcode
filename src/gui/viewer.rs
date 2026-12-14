@@ -17,6 +17,9 @@ use winit::{
     window::{CustomCursor, Icon, Window as Native, WindowId},
 };
 
+mod controls;
+mod menu;
+
 // A small VT monogram for applications without an X11 icon. Draw it once
 // per viewer so no desktop icon theme or image decoder is required.
 fn vtcode_icon() -> Option<Icon> {
@@ -52,6 +55,9 @@ struct Local {
     shown: bool,
     pointer: (u16, u16),
     resize: Resize,
+    chrome: controls::Chrome,
+    // The last presented frame included the menu.
+    covered: bool,
 }
 
 #[derive(Default)]
@@ -109,7 +115,7 @@ fn record_damage(dirty: &mut Vec<softbuffer::Rect>, a: wire::Area) {
 }
 
 impl Local {
-    fn draw(&mut self) -> io::Result<()> {
+    fn draw(&mut self, menu: Option<&menu::View>) -> io::Result<()> {
         let size = self.window.inner_size();
         let (Some(width), Some(height)) =
             (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
@@ -124,7 +130,14 @@ impl Local {
         let dh = size.height as usize;
         // Only a buffer containing the last presentation can accept a
         // partial repaint. Exposure, scaling and new buffers use a full copy.
-        if (sw, sh) == (dw, dh) && frame.age() == 1 && !self.dirty.is_empty() {
+        // So does the menu, which blends with the pixels below it.
+        let covered = std::mem::replace(&mut self.covered, menu.is_some());
+        if (sw, sh) == (dw, dh)
+            && frame.age() == 1
+            && !self.dirty.is_empty()
+            && !covered
+            && menu.is_none()
+        {
             for a in &self.dirty {
                 for y in a.y..a.y + a.height.get() {
                     let i = y as usize * sw + a.x as usize;
@@ -146,6 +159,10 @@ impl Local {
                     *pixel = src[col * sw / dw];
                 }
             }
+        }
+        if let Some(view) = menu {
+            let scale = self.window.scale_factor() as f32;
+            menu::paint(&mut frame, size.into(), scale, view);
         }
         self.window.pre_present_notify();
         frame.present().map_err(describe)?;
@@ -341,15 +358,23 @@ struct Viewer {
     pending: Vec<Input>,
     frame_bytes: usize,
     deferred_ack: Option<u64>,
+    window_actions: bool,
     clipboard: Option<arboard::Clipboard>,
+    // None if this connection did not enable clipboard shortcuts.
+    share_clipboard: Option<bool>,
     actions: ClipboardActions,
+    controls: controls::Controls,
     ready: bool,
 }
 impl Viewer {
-    fn set_cursor(&self, cursor: &CustomCursor) {
-        for w in self.windows.values() {
-            w.window.set_cursor(cursor.clone());
+    fn set_cursor(&mut self, cursor: CustomCursor) {
+        let local = self.controls.local_cursor.map(|(id, _)| id);
+        for (id, w) in &self.windows {
+            if local != Some(*id) {
+                w.window.set_cursor(cursor.clone());
+            }
         }
+        self.controls.cursor = Some(cursor);
     }
 
     fn update_icon(&mut self, id: u32, icon: Option<Icon>) {
@@ -510,20 +535,27 @@ impl Viewer {
         }
         let ctx = softbuffer::Context::new(window.clone()).map_err(describe)?;
         let surface = softbuffer::Surface::new(&ctx, window.clone()).map_err(describe)?;
-        self.windows.insert(
-            info.id,
-            Local {
-                window,
-                surface,
-                info,
-                icon: None,
-                pixels: vec![0; count],
-                dirty: Vec::new(),
-                shown: false,
-                pointer: (0, 0),
-                resize: Resize::default(),
-            },
-        );
+        let hide_title_bar = self.hides_title_bar(&info);
+        let id = info.id;
+        let mut local = Local {
+            window,
+            surface,
+            info,
+            icon: None,
+            pixels: vec![0; count],
+            dirty: Vec::new(),
+            shown: false,
+            pointer: (0, 0),
+            resize: Resize::default(),
+            chrome: controls::Chrome::new(hide_title_bar),
+            covered: false,
+        };
+        if hide_title_bar {
+            local.update_title_bar(self.share_clipboard.is_some());
+            // Keep the size the app asked for without the frame.
+            let _ = local.window.request_inner_size(size);
+        }
+        self.windows.insert(id, local);
         Ok(())
     }
     fn packet(&mut self, el: &ActiveEventLoop, Packet(msg, bytes): Packet) -> io::Result<()> {
@@ -532,7 +564,9 @@ impl Viewer {
             Update::Hide(id) => {
                 self.actions.blur(id);
                 self.windows.remove(&id);
+                self.forget_controls(id);
             }
+            Update::Action(id, action) => self.window_action(id, action),
             Update::Icon {
                 id, width, height, ..
             } => {
@@ -580,7 +614,8 @@ impl Viewer {
                 self.frame_bytes = 0;
             }
             Update::Copied(request, text) => {
-                if let Some(cb) = &mut self.clipboard
+                if self.share_clipboard == Some(true)
+                    && let Some(cb) = &mut self.clipboard
                     && self.actions.accept(request, &text)
                 {
                     let _ = cb.set_text(text);
@@ -590,6 +625,7 @@ impl Viewer {
                 let cursor = self
                     .cursors
                     .get(usize::from(index))
+                    .cloned()
                     .ok_or_else(|| io::Error::other("Unknown cursor reference"))?;
                 self.set_cursor(cursor);
             }
@@ -618,7 +654,7 @@ impl Viewer {
                 let source =
                     CustomCursor::from_rgba(pixels, width, height, x, y).map_err(describe)?;
                 let cursor = el.create_custom_cursor(source);
-                self.set_cursor(&cursor);
+                self.set_cursor(cursor.clone());
                 if self.compact_pointer {
                     wire::remember_cursor(&mut self.cursors, cursor);
                 }
@@ -637,6 +673,9 @@ impl ApplicationHandler<()> for Viewer {
             if self.compact_pointer {
                 self.send(Input::CacheCursors);
             }
+            if self.window_actions {
+                self.send(Input::WindowActions);
+            }
             // The private X screen has one font DPI. Let applications render
             // at that density before their first windows are created.
             if let Some(monitor) = el
@@ -645,7 +684,6 @@ impl ApplicationHandler<()> for Viewer {
             {
                 self.send(Input::Dpi((96.0 * monitor.scale_factor()).round() as u16));
             }
-            el.set_control_flow(ControlFlow::Wait);
         }
     }
     fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {
@@ -665,18 +703,30 @@ impl ApplicationHandler<()> for Viewer {
             }
         }
     }
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let wake = self.tick_menu();
+        el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
         self.flush_input();
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        let Some(w) = self.windows.values_mut().find(|w| w.window.id() == id) else {
+        let Some(id) = self
+            .windows
+            .values()
+            .find(|w| w.window.id() == id)
+            .map(|w| w.info.id)
+        else {
             return;
         };
-        let id = w.info.id;
+        if self.control(id, &event) {
+            return;
+        }
+        let Some(w) = self.windows.get_mut(&id) else {
+            return;
+        };
         let (x, y) = w.pointer;
         let event = match event {
             WindowEvent::RedrawRequested => {
-                if w.draw().is_err() {
+                if self.redraw(id).is_err() {
                     el.exit();
                 }
                 return;
@@ -738,6 +788,7 @@ impl ApplicationHandler<()> for Viewer {
                 let ch = event.text.as_ref().and_then(|s| s.chars().next());
                 if event.state.is_pressed()
                     && w.window.has_focus()
+                    && self.share_clipboard == Some(true)
                     && let Some(cb) = &mut self.clipboard
                 {
                     let Some(input) = self.actions.press(
@@ -778,6 +829,7 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         let hello = wire::read::<wire::Hello>(&mut io::stdin().lock())?;
         let window_icons = hello.window_icons;
         let compact_pointer = hello.compact_pointer;
+        let window_actions = hello.window_actions;
         hello.check_for_viewer(clipboard)?;
         let el = EventLoop::new().map_err(describe)?;
         let clipboard = if clipboard {
@@ -785,7 +837,7 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         } else {
             None
         };
-        Ok((el, clipboard, window_icons, compact_pointer))
+        Ok((el, clipboard, window_icons, compact_pointer, window_actions))
     };
     let result = start();
     wire::send(
@@ -793,7 +845,8 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         &wire::Hello::new(result.as_ref().err().map(|e| e.to_string())),
     )?;
     io::stdout().flush()?;
-    let (el, clipboard, window_icons, compact_pointer) = result?;
+    let (el, clipboard, window_icons, compact_pointer, window_actions) = result?;
+    let settings = crate::portable::data_dir().join("remote-gui.json");
     let (tx, packets) = mpsc::sync_channel(32);
     let proxy = el.create_proxy();
     thread::spawn(move || {
@@ -828,8 +881,11 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         window_icons,
         compact_pointer,
         cursors: Vec::new(),
+        window_actions,
+        share_clipboard: clipboard.is_some().then_some(true),
         clipboard,
         actions: Default::default(),
+        controls: controls::Controls::new(settings),
         packets,
         input,
         pending: Vec::new(),

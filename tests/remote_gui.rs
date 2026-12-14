@@ -297,6 +297,16 @@ fn private_display_input_damage_and_reconnect() {
     .unwrap()
     .check()
     .unwrap();
+    c.change_property8(
+        PropMode::REPLACE,
+        id,
+        AtomEnum::WM_CLASS,
+        AtomEnum::STRING,
+        b"test\0Test App\0",
+    )
+    .unwrap()
+    .check()
+    .unwrap();
     let icon = c
         .intern_atom(false, b"_NET_WM_ICON")
         .unwrap()
@@ -315,7 +325,10 @@ fn private_display_input_damage_and_reconnect() {
     images.extend((0..128 * 128).map(|i| if i % 2 == 0 { 0xff123456 } else { 0x00ff0000 }));
     set_icon(&images);
     c.map_window(id).unwrap().check().unwrap();
-    viewer.until(|msg, _| matches!(msg,Update::Show(w) if w.id==id && w.w==256));
+    viewer.until(|msg, _| {
+        matches!(msg,Update::Show(w)
+            if w.id==id && w.w==256 && w.app.as_deref()==Some("Test App"))
+    });
     // The first repaint can race with the viewer's icon request.
     let (mut got_icon, mut painted) = (false, false);
     viewer.until(|msg, rgba| {
@@ -473,6 +486,7 @@ fn private_display_input_damage_and_reconnect() {
     viewer.until(|msg, rgba| {
         matches!(msg, Update::Icon {id:w, width:0, height:0, len:0} if *w == id) && rgba.is_empty()
     });
+    window_actions(&mut viewer, &c, id);
     // An invalid icon advertised by a client cannot tear down the display.
     set_icon(&[u32::MAX, u32::MAX, 0xff000000]);
     // Resizing an inactive window must not steal focus or interrupt
@@ -557,6 +571,97 @@ fn private_display_input_damage_and_reconnect() {
     assert!(!socket.exists());
     assert!(!path.with_file_name("bus.conf").exists());
     assert!(!path.with_file_name("config").exists());
+}
+
+// An app's own title bar asks the window manager to move or maximize it.
+fn window_actions(viewer: &mut Viewer, c: &RustConnection, id: u32) {
+    use wire::WindowAction::{self, *};
+    let root = c.setup().roots[0].root;
+    let atom = |name: &[u8]| c.intern_atom(false, name).unwrap().reply().unwrap().atom;
+    let list = |window, name| {
+        c.get_property(false, window, name, AtomEnum::ANY, 0, 64)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .value32()
+            .map_or_else(Vec::new, |v| v.collect())
+    };
+    let request = |name, data: [u32; 5]| {
+        c.send_event(
+            false,
+            root,
+            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+            ClientMessageEvent::new(32, id, name, data),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+    };
+    let supported = atom(b"_NET_SUPPORTED");
+    let check = atom(b"_NET_SUPPORTING_WM_CHECK");
+    let moveresize = atom(b"_NET_WM_MOVERESIZE");
+    let state = atom(b"_NET_WM_STATE");
+    let full = atom(b"_NET_WM_STATE_FULLSCREEN");
+    let horizontal = atom(b"_NET_WM_STATE_MAXIMIZED_HORZ");
+    let vertical = atom(b"_NET_WM_STATE_MAXIMIZED_VERT");
+    let modal = atom(b"_NET_WM_STATE_MODAL");
+    // Viewers that don't opt in must not receive an unknown message, and
+    // apps must not rely on requests nobody answers.
+    assert!(!list(root, supported).contains(&moveresize));
+    assert!(list(root, check).is_empty());
+    request(moveresize, [0, 0, 8, 1, 1]);
+    c.change_property32(PropMode::REPLACE, id, state, AtomEnum::ATOM, &[modal])
+        .unwrap()
+        .check()
+        .unwrap();
+    viewer.send(Input::WindowActions);
+    viewer.send(Input::State(id, true, false));
+    let wait = |expected: &[u32]| {
+        let start = Instant::now();
+        while list(id, state) != expected {
+            assert!(start.elapsed() < WAIT, "wrong window state");
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait(&[modal, vertical, horizontal]);
+    assert!(list(root, supported).contains(&moveresize));
+    let manager = list(root, check);
+    assert_eq!(list(manager[0], check), manager);
+    viewer.send(Input::State(id, false, true));
+    wait(&[modal, full]);
+    viewer.send(Input::State(id, false, false));
+    wait(&[modal]);
+
+    let iconify = atom(b"WM_CHANGE_STATE");
+    let cases: [(u32, [u32; 5], WindowAction); 7] = [
+        (moveresize, [5, 6, 8, 1, 1], Move),
+        (moveresize, [5, 6, 4, 1, 1], Resize(4)),
+        (iconify, [3, 0, 0, 0, 0], Minimize),
+        (state, [2, vertical, horizontal, 1, 0], Maximize(None)),
+        (
+            state,
+            [0, horizontal, vertical, 1, 0],
+            Maximize(Some(false)),
+        ),
+        (state, [1, full, 0, 1, 0], Fullscreen(Some(true))),
+        (state, [0, full, 0, 1, 0], Fullscreen(Some(false))),
+    ];
+    for (name, data, expected) in cases {
+        // Unrelated and malformed requests are dropped before it.
+        request(moveresize, [0, 0, 11, 1, 1]);
+        request(state, [7, full, 0, 1, 0]);
+        request(state, [1, modal, 0, 1, 0]);
+        request(name, data);
+        let mut got = None;
+        viewer.until(|msg, _| {
+            if let Update::Action(window, action) = msg {
+                assert_eq!(*window, id);
+                got = Some(*action);
+            }
+            got.is_some()
+        });
+        assert_eq!(got, Some(expected));
+    }
 }
 
 fn clipboard_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32) {

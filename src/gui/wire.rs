@@ -20,6 +20,8 @@ pub struct Hello {
     pub compact_pointer: bool,
     #[serde(default)]
     pub manual_clipboard: bool,
+    #[serde(default)]
+    pub window_actions: bool,
 }
 impl Hello {
     pub fn new(error: Option<String>) -> Self {
@@ -29,6 +31,7 @@ impl Hello {
             window_icons: true,
             compact_pointer: true,
             manual_clipboard: true,
+            window_actions: true,
         }
     }
     pub fn check(self) -> io::Result<()> {
@@ -67,6 +70,20 @@ pub struct Window {
     pub h: u16,
     pub popup: bool,
     pub parent: Option<u32>,
+    // The WM_CLASS of the application. Older servers don't report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+}
+// What an app's own title bar can ask of the local window. Only sent to
+// viewers that opted in. None toggles the state.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum WindowAction {
+    Move,
+    // Clockwise from the top left corner, as in _NET_WM_MOVERESIZE.
+    Resize(u8),
+    Minimize,
+    Maximize(Option<bool>),
+    Fullscreen(Option<bool>),
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Area {
@@ -94,6 +111,7 @@ pub fn dimensions(w: u16, h: u16) -> bool {
 pub enum Update {
     Show(Window),
     Hide(u32),
+    Action(u32, WindowAction),
     // A standalone compressed RGBA image follows this control. All zero
     // dimensions and length restore the inherited or built-in icon.
     Icon {
@@ -140,6 +158,9 @@ impl Cursor {
 pub enum Input {
     WindowIcons,
     CacheCursors,
+    WindowActions,
+    // The local window is maximized or covers the whole screen.
+    State(u32, bool, bool),
     Dpi(u16),
     Ack(u64),
     Receipt(u64),

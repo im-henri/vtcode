@@ -171,6 +171,29 @@ For a one-off connection, run
 vtcode --remote user@host --remote-gui
 ```
 
+### Window menu
+
+Rest the pointer on the middle of a remote window's top edge to open its
+menu. A small grip appears as you get close. Move away, click elsewhere or
+press Escape to close it.
+
+| Item | Effect |
+| --- | --- |
+| Top row | Drag it to move the window, or minimize, maximize or close. |
+| **Show title bar** | Turn off to hide the local title bar. VTCode remembers this for each app in `.vtcode/remote-gui.json`. |
+| **Keep on top** | Keep this window above others until you close it. |
+| **Full screen** | Cover the whole screen, including the taskbar. |
+| **Clipboard shortcuts** | Pause or resume copy and paste between devices for this connection. Shown only if you enabled it when connecting. |
+| **Copy screenshot** | Copy the window's contents to your local clipboard as an image. |
+
+Without a title bar, drag the window's edges to resize it. Apps that draw
+their own title bar, such as Code and Firefox, can also move, resize,
+minimize and maximize the local window. This needs an updated VTCode on both
+ends, and apps must be started after connecting. Dialogs and windows too
+small for the menu keep their title bar.
+
+### Requirements and limits
+
 The application and its libraries must already be on the host. A matching
 x86-64 Linux VTCode includes Xvfb, its keyboard maps and core fonts. It needs
 no system X server, GPU, extra listening port or internet access. The display

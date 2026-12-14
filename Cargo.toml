@@ -69,6 +69,7 @@ url = "2"
 zstd = "0.13"
 winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
 softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen"] }
+ab_glyph = "0.2"
 
 [features]
 # End-to-end update tests only: use a local server, a test key and a made-up

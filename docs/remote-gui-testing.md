@@ -30,6 +30,20 @@ in a new remote GUI terminal. Expect `FALSE` unless a higher-priority setting
 overrides the session default. Check that opening and closing a GTK popover
 skips the fade and that a separate desktop session keeps its own preference.
 
+## Window menu and app title bars
+
+The unit tests cover the menu layout, its hover area, resize edges and the
+saved preference. `cargo test --locked --test remote_gui` checks requests
+from an app's title bar and the window state reported back to it.
+
+On a desktop, open an app that draws its own title bar, such as Code OSS.
+Rest the pointer on the middle of the top edge and turn off **Show title
+bar**. Check that the app's title bar moves the window, a double-click and
+its own buttons maximize, restore and minimize it, and all edges resize it.
+Repeat with the menu's top row. Close and reopen the app and check that the
+title bar stays hidden. Check that dragging a selection across the top edge
+does not open the menu.
+
 ## File dialogs on a host with a desktop session
 
 Use an SSH host with a logged-in desktop. In a new remote GUI terminal,

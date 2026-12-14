@@ -1,0 +1,650 @@
+//! Local window controls: the menu at the top edge, moving and resizing
+//! windows without a title bar, and requests made by an app's own title bar.
+use super::{menu::*, *};
+use std::{collections::BTreeSet, path::Path};
+use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Theme, WindowLevel};
+use wire::WindowAction;
+
+const OPEN_DELAY: Duration = Duration::from_millis(200);
+const CLOSE_DELAY: Duration = Duration::from_millis(350);
+// Show where the menu is after the native title bar disappears.
+const REMINDER: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Near(Option<Instant>),
+    Reminder(Instant),
+    Open(Option<Instant>),
+}
+
+struct Menu {
+    window: u32,
+    stage: Stage,
+    hover: Option<Item>,
+    pressed: Option<Item>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Preferences {
+    hidden_title_bars: BTreeSet<String>,
+}
+
+impl Preferences {
+    fn load(path: &Path) -> Self {
+        std::fs::read(path)
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default()
+    }
+
+    // Other connections have their own viewer. Change one app in the
+    // current file instead of writing back an old copy.
+    fn save_title_bar(&mut self, path: &Path, app: &str, show: bool) -> io::Result<()> {
+        *self = Self::load(path);
+        if show {
+            self.hidden_title_bars.remove(app);
+        } else {
+            self.hidden_title_bars.insert(app.into());
+        }
+        let dir = path
+            .parent()
+            .ok_or_else(|| io::Error::other("No settings folder"))?;
+        std::fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(&mut file, self)?;
+        file.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Controls {
+    preferences: Preferences,
+    path: std::path::PathBuf,
+    menu: Option<Menu>,
+    // Buttons held by the remote app, and those used up by local controls.
+    held: BTreeSet<MouseButton>,
+    local: BTreeSet<MouseButton>,
+    pub cursor: Option<CustomCursor>,
+    // This window shows a local pointer shape instead of the remote one.
+    pub local_cursor: Option<(u32, CursorIcon)>,
+}
+
+impl Controls {
+    pub(super) fn new(path: std::path::PathBuf) -> Self {
+        Self {
+            preferences: Preferences::load(&path),
+            path,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Chrome {
+    position: (f32, f32),
+    hide_title_bar: bool,
+    undecorated: bool,
+    on_top: bool,
+    // Maximized and full screen, as last reported to the app.
+    state: (bool, bool),
+}
+
+impl Chrome {
+    pub(super) fn new(hide_title_bar: bool) -> Self {
+        Self {
+            hide_title_bar,
+            ..Default::default()
+        }
+    }
+}
+
+// The native border is gone along with the title bar.
+fn resize_edge(size: (u32, u32), scale: f32, (x, y): (f32, f32)) -> Option<ResizeDirection> {
+    use ResizeDirection::*;
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let (edge, corner) = (5. * scale, 14. * scale);
+    if x < 0. || y < 0. || x >= w || y >= h {
+        return None;
+    }
+    if x >= edge && y >= edge && x < w - edge && y < h - edge {
+        return None;
+    }
+    let (left, right) = (x < corner, x >= w - corner);
+    let (top, bottom) = (y < corner, y >= h - corner);
+    Some(match (left, right, top, bottom) {
+        (true, _, true, _) => NorthWest,
+        (_, true, true, _) => NorthEast,
+        (true, _, _, true) => SouthWest,
+        (_, true, _, true) => SouthEast,
+        (true, ..) => West,
+        (_, true, ..) => East,
+        (_, _, true, _) => North,
+        _ => South,
+    })
+}
+
+impl Local {
+    fn size(&self) -> (u32, u32) {
+        self.window.inner_size().into()
+    }
+
+    fn scale(&self) -> f32 {
+        self.window.scale_factor() as f32
+    }
+
+    // Dialogs keep their native frame and have no menu of their own.
+    fn is_main(&self) -> bool {
+        !self.info.popup && self.info.parent.is_none()
+    }
+
+    fn layout(&self, clipboard: bool) -> Option<Layout> {
+        self.is_main()
+            .then(|| Layout::new(self.size(), self.scale(), clipboard))
+            .flatten()
+    }
+
+    // Without room for the menu there would be no way to bring the title
+    // bar back, so small windows always keep it. Hiding it makes the client
+    // area taller, which means this check cannot alternate.
+    pub(super) fn update_title_bar(&mut self, clipboard: bool) {
+        if self.size().0 == 0 || self.size().1 == 0 {
+            return;
+        }
+        let hide = self.chrome.hide_title_bar && self.layout(clipboard).is_some();
+        if hide == self.chrome.undecorated {
+            return;
+        }
+        self.chrome.undecorated = hide;
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowExtWindows;
+            self.window.set_undecorated_shadow(hide);
+        }
+        self.window.set_decorations(!hide);
+    }
+
+    fn edge(&self) -> Option<ResizeDirection> {
+        if !self.chrome.undecorated
+            || self.window.is_maximized()
+            || self.window.fullscreen().is_some()
+        {
+            return None;
+        }
+        let (x, y) = self.chrome.position;
+        // The middle of the top edge opens the menu.
+        if zone(self.size().0, self.scale(), x, y) == Zone::Edge {
+            return None;
+        }
+        resize_edge(self.size(), self.scale(), (x, y))
+    }
+
+    fn set_fullscreen(&self, on: bool) {
+        self.window
+            .set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+    }
+}
+
+impl Viewer {
+    pub(super) fn redraw(&mut self, id: u32) -> io::Result<()> {
+        let Some(w) = self.windows.get_mut(&id) else {
+            return Ok(());
+        };
+        let view = self
+            .controls
+            .menu
+            .as_ref()
+            .filter(|m| m.window == id)
+            .map(|m| View {
+                title: w.info.title.clone(),
+                title_bar: !w.chrome.hide_title_bar,
+                on_top: w.chrome.on_top,
+                fullscreen: w.window.fullscreen().is_some(),
+                maximized: w.window.is_maximized(),
+                clipboard: self.share_clipboard,
+                dark: w.window.theme() != Some(Theme::Light),
+                hover: m.hover,
+                open: matches!(m.stage, Stage::Open(_)),
+            });
+        w.draw(view.as_ref())
+    }
+
+    fn set_menu(&mut self, menu: Option<Menu>) {
+        for id in [&self.controls.menu, &menu]
+            .into_iter()
+            .flatten()
+            .map(|m| m.window)
+        {
+            if let Some(w) = self.windows.get(&id) {
+                w.window.request_redraw();
+            }
+        }
+        self.controls.menu = menu;
+    }
+
+    fn open_layout(&self, id: u32) -> Option<Layout> {
+        self.controls
+            .menu
+            .as_ref()
+            .filter(|m| m.window == id && matches!(m.stage, Stage::Open(_)))?;
+        self.windows
+            .get(&id)?
+            .layout(self.share_clipboard.is_some())
+    }
+
+    fn use_local_cursor(&mut self, id: u32, icon: Option<CursorIcon>) {
+        let next = icon.map(|icon| (id, icon));
+        if self.controls.local_cursor == next {
+            return;
+        }
+        if let Some((old, _)) = self.controls.local_cursor.take()
+            && let Some(w) = self.windows.get(&old)
+        {
+            match &self.controls.cursor {
+                Some(cursor) => w.window.set_cursor(cursor.clone()),
+                None => w.window.set_cursor(CursorIcon::Default),
+            }
+        }
+        if let (Some(icon), Some(w)) = (icon, self.windows.get(&id)) {
+            w.window.set_cursor(icon);
+        }
+        self.controls.local_cursor = next;
+    }
+
+    // Returns true if the pointer is on a local control.
+    fn pointer(&mut self, id: u32) -> bool {
+        let Some(w) = self.windows.get(&id) else {
+            return false;
+        };
+        // Never interrupt a drag or selection in the remote app.
+        if !self.controls.held.is_empty() {
+            return false;
+        }
+        let (x, y) = w.chrome.position;
+        let now = Instant::now();
+        if let Some(layout) = self.open_layout(id) {
+            let inside = layout.rect.contains(x, y);
+            let hover = layout.hit(x, y);
+            let Some(menu) = &mut self.controls.menu else {
+                return false;
+            };
+            let Stage::Open(close) = &mut menu.stage else {
+                return false;
+            };
+            if inside {
+                *close = None;
+            } else {
+                close.get_or_insert(now + CLOSE_DELAY);
+            }
+            if menu.hover != hover {
+                menu.hover = hover;
+                w.window.request_redraw();
+            }
+            if inside {
+                self.use_local_cursor(id, Some(CursorIcon::Default));
+                return true;
+            }
+        } else {
+            let zone = match w.layout(self.share_clipboard.is_some()) {
+                Some(_) => zone(w.size().0, w.scale(), x, y),
+                None => Zone::Away,
+            };
+            let current = self
+                .controls
+                .menu
+                .as_ref()
+                .filter(|m| m.window == id)
+                .map(|m| m.stage);
+            let next = match (zone, current) {
+                (Zone::Edge, Some(Stage::Near(Some(at)))) => Some(Stage::Near(Some(at))),
+                (Zone::Edge, _) => Some(Stage::Near(Some(now + OPEN_DELAY))),
+                (Zone::Near, _) => Some(Stage::Near(None)),
+                (Zone::Away, Some(Stage::Reminder(until))) => Some(Stage::Reminder(until)),
+                (Zone::Away, _) => None,
+            };
+            if current.is_none() != next.is_none() {
+                self.set_menu(next.map(|stage| Menu {
+                    window: id,
+                    stage,
+                    hover: None,
+                    pressed: None,
+                }));
+            } else if let (Some(stage), Some(menu)) = (next, &mut self.controls.menu) {
+                menu.stage = stage;
+            }
+        }
+        let icon = self
+            .windows
+            .get(&id)
+            .and_then(Local::edge)
+            .map(CursorIcon::from);
+        self.use_local_cursor(id, icon);
+        icon.is_some()
+    }
+
+    /// Handle an event locally. Returns false to pass it to the remote app.
+    pub(super) fn control(&mut self, id: u32, event: &WindowEvent) -> bool {
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(w) = self.windows.get_mut(&id) {
+                    w.chrome.position = (position.x as f32, position.y as f32);
+                }
+                self.pointer(id)
+            }
+            WindowEvent::CursorLeft { .. } => {
+                match &mut self.controls.menu {
+                    Some(m) if m.window == id => match &mut m.stage {
+                        Stage::Open(close) => {
+                            close.get_or_insert(Instant::now() + CLOSE_DELAY);
+                        }
+                        Stage::Near(_) => self.set_menu(None),
+                        Stage::Reminder(_) => {}
+                    },
+                    _ => {}
+                }
+                false
+            }
+            WindowEvent::MouseInput { button, state, .. } if state.is_pressed() => {
+                let Some(w) = self.windows.get(&id) else {
+                    return false;
+                };
+                let (x, y) = w.chrome.position;
+                let left = *button == MouseButton::Left;
+                if let Some(layout) = self.open_layout(id) {
+                    if layout.rect.contains(x, y) {
+                        self.controls.local.insert(*button);
+                        let item = layout.hit(x, y).filter(|_| left);
+                        if item == Some(Item::Drag) {
+                            let _ = w.window.drag_window();
+                        }
+                        if let Some(m) = &mut self.controls.menu {
+                            m.pressed = item;
+                        }
+                        return true;
+                    }
+                    self.set_menu(None);
+                }
+                if left
+                    && self.controls.held.is_empty()
+                    && let Some(w) = self.windows.get(&id)
+                    && let Some(edge) = w.edge()
+                {
+                    self.controls.local.insert(*button);
+                    let _ = w.window.drag_resize_window(edge);
+                    return true;
+                }
+                // A click near the edge belongs to the app. Don't open the
+                // menu on top of whatever the click just did.
+                if matches!(&self.controls.menu, Some(m) if matches!(m.stage, Stage::Near(_))) {
+                    self.set_menu(None);
+                }
+                self.controls.held.insert(*button);
+                false
+            }
+            WindowEvent::MouseInput { button, .. } => {
+                if !self.controls.local.remove(button) {
+                    self.controls.held.remove(button);
+                    return false;
+                }
+                let position = self.windows.get(&id).map(|w| w.chrome.position);
+                if let Some(layout) = self.open_layout(id)
+                    && let Some((x, y)) = position
+                    && let Some(m) = &mut self.controls.menu
+                    && let Some(item) = m.pressed.take()
+                    && layout.hit(x, y) == Some(item)
+                {
+                    self.choose(id, item);
+                }
+                true
+            }
+            WindowEvent::MouseWheel { .. } => self
+                .open_layout(id)
+                .zip(self.windows.get(&id))
+                .is_some_and(|(layout, w)| {
+                    let (x, y) = w.chrome.position;
+                    layout.rect.contains(x, y)
+                }),
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state.is_pressed()
+                    && event.logical_key == Key::Named(NamedKey::Escape)
+                    && self.open_layout(id).is_some() =>
+            {
+                self.close_menu();
+                true
+            }
+            WindowEvent::Focused(false) => {
+                if matches!(&self.controls.menu, Some(m) if m.window == id) {
+                    self.close_menu();
+                }
+                false
+            }
+            WindowEvent::Resized(_) => {
+                let mut report = None;
+                if let Some(w) = self.windows.get_mut(&id) {
+                    w.update_title_bar(self.share_clipboard.is_some());
+                    let state = (w.window.is_maximized(), w.window.fullscreen().is_some());
+                    if w.chrome.state != state {
+                        w.chrome.state = state;
+                        report = Some(Input::State(id, state.0, state.1));
+                    }
+                }
+                if self.window_actions
+                    && let Some(report) = report
+                {
+                    self.send(report);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn close_menu(&mut self) {
+        self.set_menu(None);
+        if let Some((id, _)) = self.controls.local_cursor {
+            self.use_local_cursor(id, None);
+        }
+    }
+
+    fn choose(&mut self, id: u32, item: Item) {
+        let Some(w) = self.windows.get_mut(&id) else {
+            return;
+        };
+        match item {
+            Item::Drag => return,
+            Item::OnTop => {
+                w.chrome.on_top = !w.chrome.on_top;
+                w.window.set_window_level(if w.chrome.on_top {
+                    WindowLevel::AlwaysOnTop
+                } else {
+                    WindowLevel::Normal
+                });
+                w.window.request_redraw();
+                return;
+            }
+            Item::Clipboard => {
+                w.window.request_redraw();
+                self.share_clipboard = self.share_clipboard.map(|on| !on);
+                // A reply to an earlier copy must not arrive after this.
+                self.actions.pending = None;
+                return;
+            }
+            Item::Minimize => w.window.set_minimized(true),
+            Item::Maximize => {
+                let on = !w.window.is_maximized();
+                if w.window.fullscreen().is_some() {
+                    w.set_fullscreen(false);
+                }
+                w.window.set_maximized(on);
+            }
+            Item::Close => self.send(Input::Close(id)),
+            Item::Fullscreen => w.set_fullscreen(w.window.fullscreen().is_none()),
+            Item::Screenshot => {
+                let bytes: Vec<u8> = w
+                    .pixels
+                    .iter()
+                    .flat_map(|p| {
+                        let [_, r, g, b] = p.to_be_bytes();
+                        [r, g, b, 255]
+                    })
+                    .collect();
+                if self.clipboard.is_none() {
+                    self.clipboard = arboard::Clipboard::new().ok();
+                }
+                if let Some(cb) = &mut self.clipboard {
+                    let _ = cb.set_image(arboard::ImageData {
+                        width: w.info.w.into(),
+                        height: w.info.h.into(),
+                        bytes: bytes.into(),
+                    });
+                }
+            }
+            Item::TitleBar => {
+                let hide = !w.chrome.hide_title_bar;
+                let app = w.info.app.clone();
+                for (key, w) in &mut self.windows {
+                    if *key == id || (app.is_some() && w.info.app == app && w.is_main()) {
+                        w.chrome.hide_title_bar = hide;
+                        w.update_title_bar(self.share_clipboard.is_some());
+                    }
+                }
+                if let Some(app) = app {
+                    // The choice still applies to this session if the
+                    // settings folder is read-only.
+                    let Controls {
+                        preferences, path, ..
+                    } = &mut self.controls;
+                    let _ = preferences.save_title_bar(path, &app, !hide);
+                }
+                self.close_menu();
+                if hide {
+                    self.set_menu(Some(Menu {
+                        window: id,
+                        stage: Stage::Reminder(Instant::now() + REMINDER),
+                        hover: None,
+                        pressed: None,
+                    }));
+                }
+                return;
+            }
+        }
+        self.close_menu();
+    }
+
+    pub(super) fn hides_title_bar(&self, info: &Window) -> bool {
+        !info.popup
+            && info.parent.is_none()
+            && info
+                .app
+                .as_ref()
+                .is_some_and(|app| self.controls.preferences.hidden_title_bars.contains(app))
+    }
+
+    pub(super) fn forget_controls(&mut self, id: u32) {
+        self.controls.menu.take_if(|m| m.window == id);
+        self.controls.local_cursor.take_if(|(w, _)| *w == id);
+        // Its remaining release events will never arrive.
+        if self.windows.is_empty() {
+            self.controls.held.clear();
+            self.controls.local.clear();
+        }
+    }
+
+    /// Apply finished delays and return the next one.
+    pub(super) fn tick_menu(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        let menu = self.controls.menu.as_mut()?;
+        let id = menu.window;
+        match menu.stage {
+            Stage::Near(Some(at)) if at <= now => {
+                menu.stage = Stage::Open(None);
+                if let Some(w) = self.windows.get(&id) {
+                    w.window.request_redraw();
+                }
+                self.pointer(id);
+            }
+            Stage::Open(Some(at)) | Stage::Reminder(at) if at <= now => self.set_menu(None),
+            _ => {}
+        }
+        match self.controls.menu.as_ref()?.stage {
+            Stage::Near(at) | Stage::Open(at) => at,
+            Stage::Reminder(at) => Some(at),
+        }
+    }
+
+    /// Requests from a remote title bar. Only the window in use may change
+    /// its own frame, and a move needs a button that is still down.
+    pub(super) fn window_action(&mut self, id: u32, action: WindowAction) {
+        let Some(w) = self.windows.get(&id) else {
+            return;
+        };
+        if w.info.popup || !w.window.has_focus() {
+            return;
+        }
+        let dragging = self.controls.held.contains(&MouseButton::Left);
+        let full = w.window.fullscreen().is_some();
+        match action {
+            WindowAction::Move if dragging && !full => {
+                let _ = w.window.drag_window();
+            }
+            WindowAction::Resize(edge) if dragging && !full && !w.window.is_maximized() => {
+                use ResizeDirection::*;
+                let edges = [
+                    NorthWest, North, NorthEast, East, SouthEast, South, SouthWest, West,
+                ];
+                if let Some(edge) = edges.get(usize::from(edge)) {
+                    let _ = w.window.drag_resize_window(*edge);
+                }
+            }
+            WindowAction::Minimize => w.window.set_minimized(true),
+            WindowAction::Maximize(on) if !full => w
+                .window
+                .set_maximized(on.unwrap_or_else(|| !w.window.is_maximized())),
+            WindowAction::Fullscreen(on) => w.set_fullscreen(on.unwrap_or(!full)),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn remote_gui_resize_edges_cover_the_border_but_not_the_content() {
+    use ResizeDirection::*;
+    let at = |x, y| resize_edge((800, 600), 1., (x, y));
+    for (x, y, edge) in [
+        (0., 0., NorthWest),
+        (400., 1., North),
+        (799., 10., NorthEast),
+        (799., 300., East),
+        (790., 599., SouthEast),
+        (400., 598., South),
+        (3., 590., SouthWest),
+        (2., 300., West),
+    ] {
+        assert_eq!(at(x, y), Some(edge), "{x}, {y}");
+    }
+    assert_eq!(at(10., 10.), None);
+    assert_eq!(at(400., 300.), None);
+    assert_eq!(at(-1., 300.), None);
+    assert_eq!(resize_edge((800, 600), 2., (9., 300.)), Some(West));
+}
+
+#[test]
+fn remote_gui_title_bar_choice_is_saved_per_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new").join("remote-gui.json");
+    let mut first = Preferences::load(&path);
+    let mut second = Preferences::load(&path);
+    first.save_title_bar(&path, "code-oss", false).unwrap();
+    second.save_title_bar(&path, "firefox", false).unwrap();
+    let saved = Preferences::load(&path).hidden_title_bars;
+    assert_eq!(
+        saved.into_iter().collect::<Vec<_>>(),
+        ["code-oss", "firefox"]
+    );
+    first.save_title_bar(&path, "code-oss", true).unwrap();
+    let saved = Preferences::load(&path).hidden_title_bars;
+    assert_eq!(saved.into_iter().collect::<Vec<_>>(), ["firefox"]);
+    std::fs::write(&path, "not json").unwrap();
+    assert!(Preferences::load(&path).hidden_title_bars.is_empty());
+}

@@ -92,7 +92,9 @@ x11rb::atom_manager! {
     Atoms: AtomsCookie {
         WM_PROTOCOLS, WM_DELETE_WINDOW, WM_NAME, WM_TRANSIENT_FOR, WM_STATE,
         UTF8_STRING, _NET_WM_NAME, _NET_WM_ICON, _NET_ACTIVE_WINDOW, _NET_SUPPORTED,
-        CLIPBOARD, TARGETS, VTCODE_CLIPBOARD,
+        CLIPBOARD, TARGETS, VTCODE_CLIPBOARD, WM_CHANGE_STATE, _NET_SUPPORTING_WM_CHECK,
+        _NET_WM_MOVERESIZE, _NET_WM_STATE, _NET_WM_STATE_FULLSCREEN,
+        _NET_WM_STATE_MAXIMIZED_HORZ, _NET_WM_STATE_MAXIMIZED_VERT,
     }
 }
 
@@ -742,6 +744,7 @@ struct Desktop {
     windows: BTreeMap<u32, Surface>,
     icons: icons::Icons,
     cursors: Option<Vec<wire::Cursor>>,
+    window_actions: bool,
     focus: u32,
     clipboard: Option<Transfer>,
     keymap: Vec<u32>,
@@ -785,6 +788,8 @@ impl Desktop {
             x::AtomEnum::ATOM,
             &[atoms._NET_ACTIVE_WINDOW, atoms._NET_WM_ICON],
         )?;
+        // Set again when a viewer opts in to window actions.
+        c.delete_property(root, atoms._NET_SUPPORTING_WM_CHECK)?;
         let min_key = c.setup().min_keycode;
         let layout = c
             .get_keyboard_mapping(min_key, c.setup().max_keycode - min_key + 1)?
@@ -808,6 +813,7 @@ impl Desktop {
             windows: BTreeMap::new(),
             icons: Default::default(),
             cursors: None,
+            window_actions: false,
             focus: 0,
             clipboard: None,
             held: Default::default(),
@@ -975,6 +981,141 @@ impl Desktop {
         }
         Ok("Remote application".into())
     }
+    // WM_CLASS holds an instance name and then the class, both with a NUL.
+    fn app(&self, id: u32) -> Result<Option<String>> {
+        let reply = self
+            .c
+            .get_property(false, id, x::AtomEnum::WM_CLASS, x::AtomEnum::STRING, 0, 64)?
+            .reply();
+        Ok(reply.ok().and_then(|p| {
+            let class = p.value.split(|b| *b == 0).nth(1)?;
+            let name: String = String::from_utf8_lossy(class)
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect();
+            (!name.is_empty()).then_some(name)
+        }))
+    }
+
+    // Toolkits only hand their title bar to a window manager that names
+    // itself and lists the request.
+    fn advertise_window_actions(&mut self) -> Result<()> {
+        if std::mem::replace(&mut self.window_actions, true) {
+            return Ok(());
+        }
+        let check = self.c.generate_id()?;
+        self.c.create_window(
+            0,
+            check,
+            self.root,
+            -1,
+            -1,
+            1,
+            1,
+            0,
+            x::WindowClass::INPUT_ONLY,
+            0,
+            &x::CreateWindowAux::new().override_redirect(1),
+        )?;
+        for window in [check, self.root] {
+            self.c.change_property32(
+                x::PropMode::REPLACE,
+                window,
+                self.atoms._NET_SUPPORTING_WM_CHECK,
+                x::AtomEnum::WINDOW,
+                &[check],
+            )?;
+        }
+        self.c.change_property8(
+            x::PropMode::REPLACE,
+            check,
+            self.atoms._NET_WM_NAME,
+            self.atoms.UTF8_STRING,
+            b"VTCode",
+        )?;
+        self.c.change_property32(
+            x::PropMode::REPLACE,
+            self.root,
+            self.atoms._NET_SUPPORTED,
+            x::AtomEnum::ATOM,
+            &[
+                self.atoms._NET_ACTIVE_WINDOW,
+                self.atoms._NET_WM_ICON,
+                self.atoms._NET_SUPPORTING_WM_CHECK,
+                self.atoms._NET_WM_MOVERESIZE,
+                self.atoms._NET_WM_STATE,
+                self.atoms._NET_WM_STATE_FULLSCREEN,
+                self.atoms._NET_WM_STATE_MAXIMIZED_HORZ,
+                self.atoms._NET_WM_STATE_MAXIMIZED_VERT,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn window_action(&self, e: &x::ClientMessageEvent) -> Option<wire::WindowAction> {
+        use wire::WindowAction::*;
+        let data = e.data.as_data32();
+        if e.type_ == self.atoms.WM_CHANGE_STATE {
+            // IconicState
+            return (data[0] == 3).then_some(Minimize);
+        }
+        if e.type_ == self.atoms._NET_WM_MOVERESIZE {
+            return match data[2] {
+                edge @ 0..=7 => Some(Resize(edge as u8)),
+                8 => Some(Move),
+                _ => None,
+            };
+        }
+        if e.type_ != self.atoms._NET_WM_STATE {
+            return None;
+        }
+        let on = match data[0] {
+            0 => Some(false),
+            1 => Some(true),
+            2 => None,
+            _ => return None,
+        };
+        let states = &data[1..3];
+        if states.contains(&self.atoms._NET_WM_STATE_FULLSCREEN) {
+            Some(Fullscreen(on))
+        } else if states.contains(&self.atoms._NET_WM_STATE_MAXIMIZED_VERT)
+            && states.contains(&self.atoms._NET_WM_STATE_MAXIMIZED_HORZ)
+        {
+            Some(Maximize(on))
+        } else {
+            None
+        }
+    }
+
+    // Apps draw their own restore button from this property. Keep any
+    // other states they set, such as modal.
+    fn set_state(&self, id: u32, maximized: bool, fullscreen: bool) -> Result<()> {
+        let a = &self.atoms;
+        let shown = [
+            (a._NET_WM_STATE_MAXIMIZED_VERT, maximized),
+            (a._NET_WM_STATE_MAXIMIZED_HORZ, maximized),
+            (a._NET_WM_STATE_FULLSCREEN, fullscreen),
+        ];
+        let current = self
+            .c
+            .get_property(false, id, a._NET_WM_STATE, x::AtomEnum::ATOM, 0, 64)?
+            .reply();
+        let mut states: Vec<u32> = current
+            .ok()
+            .and_then(|p| Some(p.value32()?.collect()))
+            .unwrap_or_default();
+        states.retain(|s| shown.iter().all(|(atom, _)| atom != s));
+        states.extend(shown.iter().filter(|(_, on)| *on).map(|(atom, _)| *atom));
+        self.c.change_property32(
+            x::PropMode::REPLACE,
+            id,
+            a._NET_WM_STATE,
+            x::AtomEnum::ATOM,
+            &states,
+        )?;
+        Ok(())
+    }
+
     fn track(&mut self, id: u32, out: &mut impl Write, mapped: bool) -> Result<()> {
         if self.windows.contains_key(&id) || self.windows.len() >= 128 {
             return Ok(());
@@ -1036,8 +1177,10 @@ impl Desktop {
             .ok()
             .and_then(|p| p.value32()?.next())
             .filter(|p| *p != self.root);
+        let app = self.app(id)?;
         let info = Window {
             id,
+            app,
             title: self.title(id)?,
             x: g.x,
             y: g.y,
@@ -1174,6 +1317,14 @@ impl Desktop {
             }
             Event::ClientMessage(e) if e.type_ == self.atoms._NET_ACTIVE_WINDOW => {
                 self.activate(e.window)?
+            }
+            Event::ClientMessage(e)
+                if self.window_actions
+                    && e.format == 32
+                    && self.windows.contains_key(&e.window)
+                    && let Some(action) = self.window_action(&e) =>
+            {
+                wire::send(out, &Update::Action(e.window, action))?;
             }
             Event::XfixesCursorNotify(_) => {
                 let image = self.c.xfixes_get_cursor_image()?.reply()?;
@@ -1440,6 +1591,10 @@ impl Desktop {
             Input::WindowIcons => self.icons.enable(self.windows.keys().copied()),
             Input::CacheCursors => {
                 self.cursors.get_or_insert_with(Vec::new);
+            }
+            Input::WindowActions => self.advertise_window_actions()?,
+            Input::State(id, maximized, fullscreen) if self.windows.contains_key(&id) => {
+                self.set_state(id, maximized, fullscreen)?;
             }
             Input::Dpi(dpi @ 48..=768) => {
                 // Xft clients read RESOURCE_MANAGER when they open their
