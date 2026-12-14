@@ -3425,6 +3425,7 @@ impl App {
                 crate::background::BackgroundResult::HighlightBatch(batch) => {
                     let file_path = batch.file_path.clone();
                     let content_version = batch.content_version;
+                    let source = batch.source.clone();
                     let provisional = batch.is_provisional();
                     let outcome = self.highlighter.apply_batch_with_outcome(batch);
                     let applied = outcome.accepted();
@@ -3438,22 +3439,19 @@ impl App {
                             .highlighter
                             .document_state_converged(&file_path, content_version)
                     {
-                        for tab in &mut self.tabs {
+                        // A reload may have replaced the text before its first
+                        // highlight request, while the old job was in flight.
+                        for tab in self
+                            .tabs
+                            .iter_mut()
+                            .chain(self.groups.iter_mut().flat_map(|group| &mut group.tabs))
+                        {
                             if tab.editor.highlight_path() == file_path.as_path()
                                 && tab.editor.content_version == content_version
+                                && tab.editor.rope.is_instance(&source)
                             {
                                 tab.editor.syntax_dirty_from = None;
                                 tab.editor.syntax_dirty_through = None;
-                            }
-                        }
-                        for group in &mut self.groups {
-                            for tab in &mut group.tabs {
-                                if tab.editor.highlight_path() == file_path.as_path()
-                                    && tab.editor.content_version == content_version
-                                {
-                                    tab.editor.syntax_dirty_from = None;
-                                    tab.editor.syntax_dirty_through = None;
-                                }
                             }
                         }
                     }

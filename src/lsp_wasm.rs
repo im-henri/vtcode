@@ -231,7 +231,7 @@ impl LspManager {
             let ci = self.configs.iter().position(|c| c.language == language)?;
             self.start_client(ci, None)
         });
-        if let Some(client) = client.map(|idx| &self.clients[idx])
+        if let Some(client) = client.map(|idx| &mut self.clients[idx])
             && !client.server_dead
             && file.is_none_or(|p| client.is_file_open(p))
             && client
@@ -245,6 +245,7 @@ impl LspManager {
                 ))
                 .is_ok()
         {
+            client.semantic_refresh_requested = true;
             self.cancel_inlay_hint_request();
             self.cancel_passive_document_feedback();
             self.wasm_scopes.remove(language);
@@ -254,12 +255,12 @@ impl LspManager {
     }
 
     pub(crate) fn refresh_wasm_sources(
-        &self,
+        &mut self,
         changes: &[crate::background::WorkspacePathChange],
         rescan: bool,
     ) -> bool {
         let mut queued = false;
-        for client in &self.clients {
+        for client in &mut self.clients {
             let Some(provider) = self
                 .wasm_servers
                 .get(&client.language)
@@ -299,10 +300,14 @@ impl LspManager {
                 }
             }
             let batch = (!rescan && paths.len() <= 512).then_some(paths);
-            queued |= client
+            if client
                 .outbound_tx
                 .send(LspOutbound::WorkspaceFiles(batch))
-                .is_ok();
+                .is_ok()
+            {
+                client.semantic_refresh_requested = true;
+                queued = true;
+            }
         }
         queued
     }
@@ -849,6 +854,7 @@ impl LspClient {
             open_files: HashSet::new(),
             initialized: false,
             capabilities: None,
+            semantic_refresh_requested: false,
             supported_requests: None,
             pending_opens: HashMap::new(),
             settings: Value::Null,

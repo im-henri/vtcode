@@ -1223,6 +1223,52 @@ fn semantic_colors_follow_the_document_before_and_after_a_same_version_tab_switc
 }
 
 #[test]
+fn semantic_tokens_refresh_without_editing_after_project_analysis() {
+    let (mut app, server, _dir) = semantic_fixture();
+    poll(&mut app);
+    let first = request_id(&server.take_messages(), SEMANTIC);
+    server.respond(json!({"id":first,"result":{"data":[]}}));
+    poll(&mut app);
+
+    // The server finished indexing. Multiple requests during one drain
+    // should be acknowledged individually but require just one new parse.
+    for id in ["index", "project"] {
+        server.respond(json!({"id":id,"method":"workspace/semanticTokens/refresh"}));
+    }
+    poll(&mut app);
+    let messages = server.take_messages();
+    for id in ["index", "project"] {
+        assert!(
+            messages
+                .iter()
+                .any(|m| m["id"] == id && m.get("result") == Some(&Value::Null))
+        );
+    }
+    assert_eq!(
+        messages.iter().filter(|m| m["method"] == SEMANTIC).count(),
+        1
+    );
+    let second = request_id(&messages, SEMANTIC);
+    assert_ne!(first, second);
+    server.respond(json!({"id":second,"result":{"data":[1,4,5,0,0]}}));
+    poll(&mut app);
+    app.wait_for_background(Duration::from_secs(5), |a| {
+        !a.lsp_semantic_tokens.is_empty()
+    });
+    assert_eq!(
+        semantic_cell(&mut app, false),
+        ratatui::style::Color::Rgb(15, 140, 230)
+    );
+    poll(&mut app);
+    assert!(
+        !server
+            .take_messages()
+            .iter()
+            .any(|m| m["method"] == SEMANTIC)
+    );
+}
+
+#[test]
 fn semantic_tokens_ignore_buffered_replies_and_cancel_superseded_decodes() {
     let (mut app, server, _dir) = semantic_fixture();
     poll(&mut app);

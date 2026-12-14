@@ -159,6 +159,8 @@ impl CachedLine {
 }
 
 struct DocumentCache {
+    // A path and editor-local version can both be reused after a reload.
+    generation: u64,
     theme_key: String,
     language: Option<String>,
     syntax_name: String,
@@ -196,6 +198,7 @@ struct DocumentCache {
 impl DocumentCache {
     #[allow(clippy::too_many_arguments)]
     fn new(
+        generation: u64,
         theme_key: &str,
         language: Option<&str>,
         syntax_name: &str,
@@ -206,6 +209,7 @@ impl DocumentCache {
         syntax_index: usize,
     ) -> Self {
         Self {
+            generation,
             theme_key: theme_key.to_string(),
             language: language.map(str::to_string),
             syntax_name: syntax_name.to_string(),
@@ -239,7 +243,7 @@ impl DocumentCache {
         }
     }
 
-    fn trim_lines(&mut self, visible: &Range<usize>) {
+    fn trim_lines(&mut self, visible: &Range<usize>, folded_viewport: &[usize]) {
         if self.lines.len() <= MAX_CACHED_LINES_PER_DOCUMENT
             && self.line_bytes <= MAX_CACHED_LINE_BYTES_PER_DOCUMENT
         {
@@ -248,7 +252,7 @@ impl DocumentCache {
         let center = visible.start + visible.end.saturating_sub(visible.start) / 2;
         let mut by_distance = Vec::with_capacity(self.lines.len());
         self.lines.for_each(.., |line, _| {
-            if !visible.contains(&line) {
+            if !visible.contains(&line) && folded_viewport.binary_search(&line).is_err() {
                 by_distance.push((line, line.abs_diff(center)));
             }
         });
@@ -476,7 +480,7 @@ impl DocumentCache {
         // prefix coordinates while another edit is still propagating.
         self.checkpoints
             .shift_after(changed_from, delta, line_count);
-        self.trim_lines(&(changed_from..changed_from.saturating_add(1)));
+        self.trim_lines(&(changed_from..changed_from.saturating_add(1)), &[]);
     }
 }
 
@@ -502,6 +506,7 @@ fn states_converge_after_shift(
 
 #[derive(Clone)]
 pub(crate) struct HighlightJob {
+    document_generation: u64,
     registry_generation: u64,
     file_path: PathBuf,
     theme_key: String,
@@ -535,6 +540,11 @@ pub(crate) struct HighlightEntry {
 
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct HighlightBatch {
+    document_generation: u64,
+    pub(crate) source: Rope,
+    /// Sorted source lines from all visible runs, including those completed
+    /// before this batch. Hidden lines remain eligible for eviction.
+    pub(crate) folded_viewport: Option<Arc<[usize]>>,
     registry_generation: u64,
     pub file_path: PathBuf,
     pub theme_key: String,
@@ -829,6 +839,9 @@ impl HighlightJob {
         }
 
         HighlightBatch {
+            document_generation: self.document_generation,
+            source: rope.clone(),
+            folded_viewport: None,
             registry_generation: self.registry_generation,
             file_path: self.file_path,
             theme_key: self.theme_key,
@@ -870,6 +883,9 @@ impl HighlightJob {
             })
             .collect();
         HighlightBatch {
+            document_generation: self.document_generation,
+            source: rope.clone(),
+            folded_viewport: None,
             registry_generation: self.registry_generation,
             file_path: self.file_path,
             theme_key: self.theme_key,
@@ -1594,7 +1610,7 @@ impl Highlighter {
             cache.syntax_generation == self.registry_generation
                 && cache.render_context_matches(theme_key, language)
                 && ((cache.version == content_version && changed_range.is_none())
-                    || (cache.version != content_version
+                    || (cache.version < content_version
                         && changed_range.is_some_and(|(start, _)| start > 0)))
         });
         let (first_line, syntax_name, syntax_index) = if let Some(cache) = reuse_detection {
@@ -1625,11 +1641,21 @@ impl Highlighter {
         let reset = self.documents.get(file_path).is_none_or(|cache| {
             !cache.context_matches(theme_key, language, &syntax_name)
                 || cache.syntax_index != syntax_index
+                // A reload dirties the entire file even when work for the
+                // previous text is pending. Repeated partial edit ranges from
+                // split panes must keep the same incremental checkpoints.
+                || cache.version > content_version
+                || (cache.version == content_version
+                    && (cache.line_count != line_count
+                        || changed_range.is_some_and(|(first, last)| {
+                            cache.dirty_from.is_none() || (first == 0 && last >= line_count - 1)
+                        })))
         });
         if reset {
             self.documents.insert(
                 file_path.to_path_buf(),
                 DocumentCache::new(
+                    self.use_counter,
                     theme_key,
                     language,
                     &syntax_name,
@@ -1644,25 +1670,6 @@ impl Highlighter {
 
         let cache = self.documents.get_mut(file_path)?;
         cache.last_used = self.use_counter;
-        if cache.version == content_version
-            && changed_range.is_some()
-            && cache.dirty_from.is_none()
-            && (!cache.lines.is_empty() || !cache.checkpoints.is_empty())
-        {
-            // A newly opened editor can restart its local content counter at
-            // zero for a path retained in the multi-document cache.
-            *cache = DocumentCache::new(
-                theme_key,
-                language,
-                &syntax_name,
-                content_version,
-                line_count,
-                self.registry_generation,
-                &first_line,
-                syntax_index,
-            );
-            cache.last_used = self.use_counter;
-        }
         cache.syntax_generation = self.registry_generation;
         cache.first_line = Arc::clone(&first_line);
         if cache.version != content_version || cache.line_count != line_count {
@@ -1704,6 +1711,7 @@ impl Highlighter {
                 }
             });
         Some(HighlightJob {
+            document_generation: cache.generation,
             registry_generation: self.registry_generation,
             file_path: file_path.to_path_buf(),
             theme_key: theme_key.to_string(),
@@ -1796,6 +1804,7 @@ impl Highlighter {
             });
 
         Some(HighlightJob {
+            document_generation: authoritative.document_generation,
             registry_generation: authoritative.registry_generation,
             file_path: authoritative.file_path.clone(),
             theme_key: authoritative.theme_key.clone(),
@@ -1837,7 +1846,8 @@ impl Highlighter {
         let Some(cache) = self.documents.get_mut(&batch.file_path) else {
             return HighlightApplyOutcome::default();
         };
-        if cache.version != batch.content_version
+        if cache.generation != batch.document_generation
+            || cache.version != batch.content_version
             || cache.line_count != batch.line_count
             || !cache.context_matches(
                 &batch.theme_key,
@@ -1848,6 +1858,7 @@ impl Highlighter {
             return HighlightApplyOutcome::default();
         }
 
+        let folded_viewport = batch.folded_viewport.as_deref().unwrap_or_default();
         if batch.provisional {
             if let Some((line, _, state)) = batch.checkpoints.last()
                 && !cache.checkpoints.get(line).is_some_and(|checkpoint| {
@@ -1883,7 +1894,7 @@ impl Highlighter {
             }
             // Provisional results also accumulate while exact parsing is
             // delayed; they must obey the same retention policy.
-            cache.trim_lines(&batch.visible);
+            cache.trim_lines(&batch.visible, folded_viewport);
             self.evict_old_documents(&batch.file_path);
             return HighlightApplyOutcome {
                 accepted: true,
@@ -1958,7 +1969,7 @@ impl Highlighter {
         // A checkpoint pass targets the last line, not the viewport; trimming
         // around it would evict the colors the user is looking at.
         if !batch.prefetch {
-            cache.trim_lines(&batch.visible);
+            cache.trim_lines(&batch.visible, folded_viewport);
         }
         self.evict_old_documents(&batch.file_path);
         HighlightApplyOutcome {
@@ -1986,6 +1997,21 @@ impl Highlighter {
                 bytes -= removed.line_bytes;
             }
         }
+    }
+
+    pub(crate) fn document_prepared(
+        &self,
+        path: &Path,
+        version: u64,
+        language: Option<&str>,
+        theme: &str,
+    ) -> bool {
+        self.bootstrap
+            || self.documents.get(path).is_some_and(|cache| {
+                cache.version == version
+                    && cache.syntax_generation == self.registry_generation
+                    && cache.render_context_matches(theme, language)
+            })
     }
 
     pub(crate) fn document_state_converged(&self, file_path: &Path, version: u64) -> bool {

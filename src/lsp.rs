@@ -280,6 +280,8 @@ pub(crate) struct LspClient {
     /// Server capabilities are per process, including in mixed-language workspaces.
     pub(crate) capabilities: Option<ServerCapabilities>,
     supported_requests: Option<HashSet<&'static str>>,
+    /// Project changes may invalidate colors without changing the open text.
+    pub(crate) semantic_refresh_requested: bool,
     /// Keep only the latest snapshot while the initialize handshake is pending.
     pending_opens: HashMap<PathBuf, LspOutbound>,
     pub(crate) settings: Value,
@@ -363,6 +365,7 @@ impl LspClient {
                 open_files: HashSet::new(),
                 initialized: true,
                 capabilities: None,
+                semantic_refresh_requested: false,
                 supported_requests: None,
                 pending_opens: HashMap::new(),
                 settings: Value::Null,
@@ -549,6 +552,7 @@ impl LspClient {
             open_files: std::collections::HashSet::new(),
             initialized: false,
             capabilities: None,
+            semantic_refresh_requested: false,
             supported_requests: None,
             pending_opens: HashMap::new(),
             settings: config.settings.clone().unwrap_or(Value::Null),
@@ -846,6 +850,9 @@ impl LspClient {
                 workspace: Some(lsp_types::WorkspaceClientCapabilities {
                     apply_edit: Some(true),
                     workspace_folders: Some(true),
+                    semantic_tokens: Some(lsp_types::SemanticTokensWorkspaceClientCapabilities {
+                        refresh_support: Some(true),
+                    }),
                     workspace_edit: Some(WorkspaceEditClientCapabilities {
                         document_changes: Some(true),
                         failure_handling: Some(FailureHandlingKind::Abort),

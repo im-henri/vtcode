@@ -43,7 +43,7 @@ fn inlay_range(
 
 /// Passive requests observe one current snapshot. During typing its latest
 /// version/viewport stays in the editor rather than becoming queued LSP work.
-fn request_passive_document_feedback(app: &mut App, historical: bool) {
+fn request_passive_document_feedback(app: &mut App, historical: bool, needs_redraw: &mut bool) {
     if historical {
         return;
     }
@@ -98,6 +98,13 @@ fn request_passive_document_feedback(app: &mut App, historical: bool) {
         && (!links_supported || app.lsp_manager.request_document_links(path))
     {
         app.lsp_document_links_last_version = version;
+    }
+    // Coalesce refreshes from the active provider. Retire any buffered
+    // response or decode before poll_semantic_tokens requests fresh colors.
+    if std::mem::take(&mut app.lsp_manager.clients[client_idx].semantic_refresh_requested) {
+        *needs_redraw |= !app.lsp_semantic_tokens.is_empty();
+        app.invalidate_semantic_tokens();
+        app.lsp_semantic_tokens.clear();
     }
 }
 
@@ -404,7 +411,7 @@ pub(crate) fn poll_lsp_until(app: &mut App, needs_redraw: &mut bool, deadline: s
     } else if !app.keyboard_hover {
         *needs_redraw |= app.clear_lsp_hover();
     }
-    request_passive_document_feedback(app, historical);
+    request_passive_document_feedback(app, historical, needs_redraw);
     // Process inlay hint responses
     if app.lsp_manager.inlay_hints_dirty {
         app.lsp_manager.inlay_hints_dirty = false;

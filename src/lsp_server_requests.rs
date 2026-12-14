@@ -34,6 +34,10 @@ impl LspManager {
                 }
                 return;
             }
+            "workspace/semanticTokens/refresh" => {
+                self.clients[client].semantic_refresh_requested = true;
+                Value::Null
+            }
             "window/workDoneProgress/create" | "client/registerCapability" | "client/unregisterCapability" => Value::Null,
             "workspace/workspaceFolders" => Url::from_directory_path(&self.workspace_root).ok().map_or(Value::Null, |uri|
                 serde_json::json!([{ "uri": uri, "name": self.workspace_root.file_name().unwrap_or_default().to_string_lossy() }])),

@@ -62,6 +62,7 @@ impl<T, const HOT: usize> LineIndex<T, HOT> {
     pub(super) fn len(&self) -> usize {
         self.nodes.len() - self.free.len()
     }
+    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.root.is_none()
     }

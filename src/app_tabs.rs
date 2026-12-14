@@ -871,6 +871,7 @@ impl App {
         let changed_range = editor.syntax_dirty_range();
         let theme_key = self.syntax_theme.as_str();
         let inline_diff = diff_active && self.diff_mode == crate::app::DiffMode::Inline;
+        let folded = !diff_active && !editor.folded_ranges.is_empty();
         let (visible_start, row_count, source_generation) = if diff_active {
             let scroll_state = &self.diff_inline_scroll;
             // Original-only rows can scroll without moving the target file.
@@ -896,6 +897,12 @@ impl App {
                 .wrapping_mul(2)
                 .wrapping_add(u64::from(inline_diff));
             (start.min(count), count, generation)
+        } else if folded {
+            let count = editor.visible_line_count();
+            let start = editor
+                .visible_line_at(scroll, 0)
+                .map_or(count, |line| editor.visible_row_for_line(line));
+            (start, count, editor.folded_ranges.revision())
         } else {
             (
                 scroll.min(editor.rope.len_lines()),
@@ -914,6 +921,18 @@ impl App {
                 && current.6 == source_generation
                 && current.2 <= visible_start
                 && current.3 >= visible_end
+                && self
+                    .visible_highlight_cancel_token
+                    .as_ref()
+                    .is_none_or(|t| !t.is_cancelled())
+                && (diff_active
+                    || (changed_range.is_none()
+                        && self.highlighter.document_prepared(
+                            file_path,
+                            content_version,
+                            language,
+                            theme_key,
+                        )))
         }) {
             // Do not cancel useful work on every wheel tick while its
             // prefetched range still covers the entire visible viewport.
@@ -923,6 +942,13 @@ impl App {
         // rope and allocate owned request keys after the borrowed check fails.
         let activity_path = editor.syntax_file_path().map(std::path::Path::to_path_buf);
         let rope = (!diff_active).then(|| editor.rope.clone());
+        let folded_lines =
+            folded.then(|| editor.visible_lines(editor.line_for_visible_row(start), end - start));
+        let screen_end = if folded {
+            editor.line_for_visible_row(visible_end)
+        } else {
+            visible_end
+        };
         let diff_cache = diff_active.then(|| std::sync::Arc::clone(&self.diff_render_cache));
         let file_path = file_path.to_path_buf();
         let language = language.map(str::to_owned);
@@ -1025,15 +1051,28 @@ impl App {
         let Some(rope) = rope else {
             return;
         };
-        let job = self.highlighter.prepare_job(
-            &rope,
-            &file_path,
-            content_version,
-            changed_range,
-            start..end,
-            language.as_deref(),
-            &theme_key,
-        );
+        let mut edits = changed_range;
+        let mut prepare = |lines| {
+            self.highlighter.prepare_job(
+                &rope,
+                &file_path,
+                content_version,
+                edits.take(),
+                lines,
+                language.as_deref(),
+                &theme_key,
+            )
+        };
+        // A fold can put distant source lines on adjacent screen rows. Keep
+        // parsing resumable through the hidden body without requesting display
+        // spans for it. Each exact result schedules the next missing run.
+        let job = if let Some(lines) = folded_lines.as_ref().filter(|lines| !lines.is_empty()) {
+            lines
+                .chunk_by(|a, b| *a + 1 == *b)
+                .find_map(|run| prepare(run[0]..run[run.len() - 1] + 1))
+        } else {
+            prepare(start..end)
+        };
         // The cache now owns propagation of these edits. Only accumulate new
         // edits in the editor, so a later newline shifts the correct suffix.
         if let Some(editor) = self.editor_mut() {
@@ -1052,7 +1091,9 @@ impl App {
             return;
         };
         self.visible_highlight_key = Some(key.clone());
+        let folded_viewport = folded_lines.map(std::sync::Arc::<[usize]>::from);
         let mut submit = |job: crate::highlight::HighlightJob, rope: ropey::Rope, label| {
+            let folded_viewport = folded_viewport.clone();
             let (syntax_set, theme_set) = self.highlighter.shared_sets();
             let sender = self.background.sender.clone();
             let activity = self
@@ -1065,9 +1106,10 @@ impl App {
                     &rope,
                     &syntax_set,
                     &theme_set,
-                    visible_end,
+                    screen_end,
                     || cancel.is_cancelled(),
-                    |batch| {
+                    |mut batch| {
+                        batch.folded_viewport = folded_viewport.clone();
                         let _ =
                             sender.send(crate::background::BackgroundResult::HighlightBatch(batch));
                     },
@@ -2801,6 +2843,111 @@ mod tests {
         eprintln!(
             "unchanged highlight viewport / 20,000 visits: owned={:?} borrowed={:?}",
             before[3], after[3]
+        );
+    }
+
+    fn finish_visible_highlights(app: &mut App) {
+        app.refresh_visible_highlights_async();
+        app.wait_for_background(std::time::Duration::from_secs(5), |app| {
+            !app.background.has_active_jobs() && !app.background.has_pending_results()
+        });
+    }
+
+    #[test]
+    fn same_version_reload_refreshes_an_unchanged_viewport() {
+        let mut app = App::test_new();
+        let path = PathBuf::from("reloaded.rs");
+        let mut editor = Editor::test_with_text("// previous contents\n");
+        editor.file_path = Some(path.clone());
+        app.tabs.push(Tab::new_file(editor));
+        finish_visible_highlights(&mut app);
+
+        let text = "let value = 42;\n";
+        app.editor_mut().unwrap().apply_bg_loaded(
+            ropey::Rope::from_str(text),
+            "UTF-8",
+            text.len() as u64,
+            u64::MAX,
+        );
+        finish_visible_highlights(&mut app);
+        assert!(
+            app.highlighter
+                .highlighted_line_if_cached(text, 0, Some(&path), None, &app.syntax_theme)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn same_version_reload_does_not_acknowledge_old_work() {
+        let mut app = App::test_new();
+        let path = PathBuf::from("late-reload.rs");
+        let mut editor = Editor::test_with_text("// old\n");
+        editor.file_path = Some(path.clone());
+        let old = editor.rope.clone();
+        app.tabs.push(Tab::new_file(editor));
+        let job = app
+            .highlighter
+            .prepare_job(
+                &old,
+                &path,
+                0,
+                None,
+                0..old.len_lines(),
+                None,
+                &app.syntax_theme,
+            )
+            .unwrap();
+        let (syntaxes, themes) = app.highlighter.shared_sets();
+        let late = job.run(&old, &syntaxes, &themes, || false);
+        let text = "fn main() {}\n";
+        app.editor_mut().unwrap().apply_bg_loaded(
+            ropey::Rope::from_str(text),
+            "UTF-8",
+            text.len() as u64,
+            u64::MAX,
+        );
+        app.background
+            .sender
+            .send(crate::background::BackgroundResult::HighlightBatch(
+                late.clone(),
+            ))
+            .unwrap();
+        app.poll_background_results();
+        finish_visible_highlights(&mut app);
+        assert!(!app.highlighter.apply_batch(late));
+        assert!(
+            app.highlighter
+                .highlighted_line_if_cached(text, 0, Some(&path), None, &app.syntax_theme)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn folded_viewport_highlights_rows_after_hidden_lines() {
+        let mut app = App::test_new();
+        let path = PathBuf::from("folded.rs");
+        let text = "let value = 42;\n";
+        let mut editor = Editor::test_with_text(&text.repeat(600));
+        editor.file_path = Some(path.clone());
+        editor.viewport_height = 10;
+        app.tabs.push(Tab::new_file(editor));
+        finish_visible_highlights(&mut app);
+
+        app.editor_mut().unwrap().folded_ranges.insert(3, 500);
+        finish_visible_highlights(&mut app);
+        for line in [3, 500, 505] {
+            assert!(
+                app.highlighter
+                    .highlighted_line_if_cached(text, line, Some(&path), None, &app.syntax_theme)
+                    .is_some(),
+                "missing visible line {line}"
+            );
+        }
+        assert!(
+            app.highlighter
+                .highlighted_line_if_cached(text, 250, Some(&path), None, &app.syntax_theme)
+                .is_none(),
+            "hidden lines should not need display spans"
         );
     }
 

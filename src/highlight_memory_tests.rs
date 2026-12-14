@@ -190,7 +190,28 @@ fn visible_working_set_is_not_evicted_into_a_reparse_loop() {
             .is_none()
     );
     let cache = highlighter.documents.get_mut(path).unwrap();
-    cache.trim_lines(&(1590..1600));
+    cache.trim_lines(&(1590..1600), &[]);
     assert!(cache.line_bytes <= CACHED_LINE_BYTES_AFTER_EVICTION);
+    assert_accounting(cache);
+}
+
+#[test]
+fn folded_viewport_keeps_both_visible_runs_under_cache_pressure() {
+    let path = Path::new("folded.rs");
+    let rope = Rope::from_str(&"line\n".repeat(2000));
+    let mut highlighter = Highlighter::new();
+    let mut batch = template(&mut highlighter, path, &rope);
+    batch.visible = 0..800;
+    batch.folded_viewport = Some((0..800).chain(1200..2000).collect());
+    batch.entries = (0..1200).map(entry).collect();
+    assert!(highlighter.apply_batch(batch.clone()));
+    batch.visible = 1200..2000;
+    batch.entries = (1200..2000).map(entry).collect();
+    assert!(highlighter.apply_batch(batch));
+    let cache = &highlighter.documents[path];
+    assert_eq!(cache.lines.len(), 1600);
+    assert!(cache.lines.get(&0).is_some());
+    assert!(cache.lines.get(&1000).is_none());
+    assert!(cache.lines.get(&1999).is_some());
     assert_accounting(cache);
 }
