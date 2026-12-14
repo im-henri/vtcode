@@ -6,7 +6,8 @@ native viewer measurements, including standalone TigerVNC and X0tigervnc.
 
 Run `cargo test --locked --bin vtcode remote` on each client platform. On
 Linux x86-64, also run `cargo test --locked --test remote_gui`. This opens
-a private embedded display and checks access control, input, exact pixels,
+a private embedded display and checks the X.Org release, keyboard mapping,
+core fonts, access control, input, exact pixels,
 backpressure, recovery of image detail, resize, reconnect and shutdown.
 It also checks that changing font DPI preserves other X resources, resizing
 a background window leaves focus alone, and a disappearing window releases

@@ -5,7 +5,7 @@ redistributing source or portable packages.
 
 | Material | Source and notice |
 | --- | --- |
-| Embedded Linux X server | [unpins/xvfb v21.1.24-1](https://github.com/unpins/xvfb/releases/tag/v21.1.24-1), x86-64 Linux, including X.Org, keyboard maps and bitmap fonts. [Notices](#embedded-x-server-notices) and [maintenance notes](vendor/xvfb/README.md). |
+| Embedded Linux X server | [X.Org Xvfb 21.1.26](https://www.x.org/releases/individual/xserver/), built from source for x86-64 Linux with keyboard maps and bitmap fonts. [Notices](#embedded-x-server-notices) and [build recipe](vendor/xvfb/README.md). |
 | Magika content detector and embedded standard_v3_3 model | [Magika native Rust implementation](https://github.com/google/magika/tree/651d859e3c5ebb9933e94b40c7e54f7df11b30a8/rust), pinned at `651d859e3c5ebb9933e94b40c7e54f7df11b30a8`, Copyright 2024, 2026 Google LLC; [Apache-2.0 license](#magika-license). Source revision and dependencies are pinned in `Cargo.lock`. |
 | Rust CPU inference backend | [Tract](https://github.com/sonos/tract), MIT OR Apache-2.0, used through Magika's native runtime. Versions and checksums are pinned in `Cargo.lock`. |
 | Native TextMate engine and embedded grammars | Irosashi 0.3.0 and Shiki TextMate grammars; pinned in [grammars/SOURCES.json](grammars/SOURCES.json) and [grammars/BUNDLED-GRAMMARS.json](grammars/BUNDLED-GRAMMARS.json). [Engine license](grammars/IROSASHI-LICENSE), [grammar catalog license](grammars/TEXTMATE-GRAMMARS-LICENSE), [individual grammar notices](grammars/TEXTMATE-GRAMMARS-NOTICE). Local tokenizer corrections are described in `vendor/irosashi/VTCODE-PATCH.md`. |
@@ -256,10 +256,11 @@ Copyright 2024, 2026 Google LLC
 
 ## Embedded X server notices
 
-The unpins build includes code and data from several upstream projects.
-The component copyright files below are collected from Ubuntu 26.04
-packages. They include additional notices for distribution packaging
-and optional components that may be absent from the standalone build.
+VTCode's [Xvfb build](vendor/xvfb/README.md) includes X.Org code and data
+and the keyboard compiler integration from [unpins/xvfb](https://github.com/unpins/xvfb/tree/v21.1.24-1).
+The notices below come from the [upstream sources](vendor/xvfb/build/sources.lock)
+and Ubuntu 26.04 copyright files. The latter include additional notices for
+distribution packaging and optional components absent from the standalone build.
 
 ### unpins/xvfb
 
@@ -287,34 +288,20 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ````
 
-### miniz
+### font-alias-1.0.6
 
 ````text
-Copyright 2013-2014 RAD Game Tools and Valve Software
-Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+Copyright (C) 1994-95 Cronyx Ltd.
+Author: Serge Vakulenko, <vak@cronyx.ru>
 
-All Rights Reserved.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
+This software may be used, modified, copied, distributed, and sold,
+in both source and binary form provided that the above copyright
+and these terms are retained. Under no circumstances is the author
+responsible for the proper functioning of this software, nor does
+the author assume any responsibility for damages incurred with its use.
 ````
 
-### xserver-common
+### xorg-server-21.1.26
 
 ````text
 The following is the 'standard copyright' agreed upon by most contributors,
@@ -335,7 +322,7 @@ Copyright © 2006 Nokia Corporation
 Copyright © 2006-2008 Peter Hutterer
 Copyright © 2006 Adam Jackson
 Copyright © 2009-2010 NVIDIA Corporation
-Copyright © 1987, 2003-2006, 2008-2010 Oracle and/or its affiliates.
+Copyright © 1987, 2003-2006, 2008-2010, 2025 Oracle and/or its affiliates.
 Copyright © 1999 Keith Packard
 Copyright © 2007-2009 Red Hat, Inc.
 Copyright © 2005-2008 Daniel Stone
@@ -632,6 +619,11 @@ SILICON GRAPHICS, INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF
 OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Except as contained in this notice, the name of Silicon Graphics, Inc.
+shall not be used in advertising or otherwise to promote the sale, use or
+other dealings in this Software without prior written authorization from
+Silicon Graphics, Inc.
 
 
 Copyright (c) 1994, 1995  Hewlett-Packard Company
@@ -2097,6 +2089,8 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
 USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
+Author: Eamon Walsh <ewalsh@tycho.nsa.gov>
+
 Permission to use, copy, modify, distribute, and sell this software and its
 documentation for any purpose is hereby granted without fee, provided that
 this permission notice appear in supporting documentation.  This permission
@@ -2166,146 +2160,205 @@ OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 SUCH DAMAGE.
 ````
 
-### xkb-data
+### xkeyboard-config-2.49
 
 ````text
-Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: xkeyboard-config
-Source: https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config
+Copyright 1996 by Joseph Moss
+Copyright (C) 2002-2007 Free Software Foundation, Inc.
+Copyright (C) Dmitry Golubev <lastguru@mail.ru>, 2003-2004
+Copyright (C) 2004, Gregory Mokhin <mokhin@bog.msu.ru>
+Copyright (C) 2006 Erdal Ronahî
 
-Files: *
-Copyright: 2007-2011, THE xkeyboard-config'S COPYRIGHT HOLDER
-           2002-2025, Free Software Foundation, Inc.
-           2002, Stanislav Brabec <sbrabec@suse.cz>
-           2001-2002, Mark Smulders <Mark@PIRnet.nl>
-           2002, Doug Palmer <doug@charvolant.org>
-           2021-2022, XFree86
-           2011-2013, Translation Project Japanese Team
-           2017, Canonical Ltd, and Rosetta Contributors 2015
-           1996, Joseph Moss
-           1999-2009, Anton Zinoviev <anton@lml.bas.bg>
-           2004, Gregory Mokhin <mokhin@bog.msu.ru>
-           2012, Steffen Bruentjen (eurkey (at) steffen dot bruentjen dot de)
-           2003-2008, Nicolas Mailhot <nicolas.mailhot @ laposte.net>
-           1997-2002, Guylhem Aznar <clavier @ externe.net>
-           1996, René Cougnenc
-           2010, Andras Timar <timar@fsf.hu>
-           2002-2004, Soós Péter <sp@osb.hu>
-           2004-2006, Ævar Arnfjörð Bjarmason <avarab@gmail.com>
-           2000, ModifiedMarius Andreiana, <mandreiana@yahoo.com> 2001
-           2018, Florent Gallaire Phong <f@gallai.re>
-           2006, Erdal RonahÃ
-           Sergey V. Udaltsov <svu@gnome.org>
-           2004-2005 Sun Microsystems, Inc.
-License: Expat
+Permission to use, copy, modify, distribute, and sell this software and its
+documentation for any purpose is hereby granted without fee, provided that
+the above copyright notice appear in all copies and that both that
+copyright notice and this permission notice appear in supporting
+documentation, and that the name of the copyright holder(s) not be used in
+advertising or publicity pertaining to distribution of the software without
+specific, written prior permission.  The copyright holder(s) makes no
+representations about the suitability of this software for any purpose.  It
+is provided "as is" without express or implied warranty.
 
-Files: geometry/dell
-       geometry/digital_vndr/*
-       geometry/fujitsu
-       geometry/hp
-       geometry/keytronic
-       geometry/nec
-       geometry/pc
-       geometry/sanwa
-       geometry/sony
-       geometry/sun
-       geometry/steelseries
-       keycodes/digital_vndr/*
-       keycodes/fujitsu
-       keycodes/hp
-       keycodes/ibm
-       keycodes/macintosh
-       keycodes/sony
-       keycodes/sun
-       keycodes/xfree98
-       symbols/digital_vndr/*
-       symbols/fujitsu_vndr/*
-       symbols/hp_vndr/*
-       symbols/macintosh_vndr/is
-       symbols/nec_vndr/*
-       symbols/sony_vndr/*
-       symbols/sun_vndr/*
-Copyright: 1996-1998, The Open Group
-           1996  Digital Equipment Corporation
-           1996, X Consortium
-           2010-2012, Oracle and/or its affiliates.
-           2004-2006, Ævar Arnfjörð Bjarmason <avarab@gmail.com>
-           2009-2012, Oracle and/or its affiliates.
-License: Expat-Open-Group
+THE COPYRIGHT HOLDER(S) DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE,
+INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS, IN NO
+EVENT SHALL THE COPYRIGHT HOLDER(S) BE LIABLE FOR ANY SPECIAL, INDIRECT OR
+CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
+DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
 
-Files: geometry/sgi_vndr/*
-       symbols/lv
-Copyright: 1996, Silicon Graphics Computer Systems, Inc.
-           2003-2004, Dmitry Golubev <lastguru@mail.ru>
-License: HPND-sell-variant
 
-Files: debian/*
-Copyright: 2006 Denis Barbier <barbier@debian.org>
-License: Expat
+Copyright (c) 1996  Digital Equipment Corporation
 
-License: Expat
- Permission to use, copy, modify, distribute, and sell this software and its
- documentation for any purpose is hereby granted without fee, provided that
- the above copyright notice appear in all copies and that both that
- copyright notice and this permission notice appear in supporting
- documentation, and that the name of the copyright holder(s) not be used in
- advertising or publicity pertaining to distribution of the software without
- specific, written prior permission.  The copyright holder(s) makes no
- representations about the suitability of this software for any purpose.  It
- is provided "as is" without express or implied warranty.
- .
- THE COPYRIGHT HOLDER(S) DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE,
- INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS, IN NO
- EVENT SHALL THE COPYRIGHT HOLDER(S) BE LIABLE FOR ANY SPECIAL, INDIRECT OR
- CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
- DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
- TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
- PERFORMANCE OF THIS SOFTWARE.
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
 
-License: Expat-open-group
- Permission is hereby granted, free of charge, to any person obtaining a
- copy of this software and associated documentation files (the
- "Software"), to deal in the Software without restriction, including
- without limitation the rights to use, copy, modify, merge, publish,
- distribute, and/or sell copies of the Software, and to permit persons
- to whom the Software is furnished to do so, provided that the above
- copyright notice(s) and this permission notice appear in all copies of
- the Software and that both the above copyright notice(s) and this
- permission notice appear in supporting documentation.
- .
- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
- OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
- MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
- OF THIRD PARTY RIGHTS. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
- HOLDERS INCLUDED IN THIS NOTICE BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL
- INDIRECT OR CONSEQUENTIAL DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING
- FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
- NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION
- WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
- .
- Except as contained in this notice, the name of a copyright holder
- shall not be used in advertising or otherwise to promote the sale, use
- or other dealings in this Software without prior written authorization
- of the copyright holder.
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
 
-License: HPND-sell-variant
- Permission to use, copy, modify, distribute, and sell this software and its
- documentation for any purpose is hereby granted without fee, provided that
- the above copyright notice appear in all copies and that both that
- copyright notice and this permission notice appear in supporting
- documentation, and that the name of the copyright holder(s) not be used in
- advertising or publicity pertaining to distribution of the software without
- specific, written prior permission.  The copyright holder(s) makes no
- representations about the suitability of this software for any purpose.  It
- is provided "as is" without express or implied warranty.
- .
- THE COPYRIGHT HOLDER(S) DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE,
- INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS, IN NO
- EVENT SHALL THE COPYRIGHT HOLDER(S) BE LIABLE FOR ANY SPECIAL, INDIRECT OR
- CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
- DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
- TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
- PERFORMANCE OF THIS SOFTWARE.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL DIGITAL EQUIPMENT CORPORATION BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
+THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the name of the Digital Equipment
+Corporation shall not be used in advertising or otherwise to promote
+the sale, use or other dealings in this Software without prior written
+authorization from Digital Equipment Corporation.
+
+
+Copyright 1996, 1998  The Open Group
+
+Permission to use, copy, modify, distribute, and sell this software and its
+documentation for any purpose is hereby granted without fee, provided that
+the above copyright notice appear in all copies and that both that
+copyright notice and this permission notice appear in supporting
+documentation.
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE OPEN GROUP BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the name of The Open Group shall
+not be used in advertising or otherwise to promote the sale, use or
+other dealings in this Software without prior written authorization
+from The Open Group.
+
+
+Copyright 2004-2005 Sun Microsystems, Inc.  All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+Copyright (c) 1996 by Silicon Graphics Computer Systems, Inc.
+
+Permission to use, copy, modify, and distribute this
+software and its documentation for any purpose and without
+fee is hereby granted, provided that the above copyright
+notice appear in all copies and that both that copyright
+notice and this permission notice appear in supporting
+documentation, and that the name of Silicon Graphics not be
+used in advertising or publicity pertaining to distribution
+of the software without specific prior written permission.
+Silicon Graphics makes no representation about the suitability
+of this software for any purpose. It is provided "as is"
+without any express or implied warranty.
+
+SILICON GRAPHICS DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS
+SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS FOR A PARTICULAR PURPOSE. IN NO EVENT SHALL SILICON
+GRAPHICS BE LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL
+DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
+DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
+OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION  WITH
+THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+Copyright (c) 1996  X Consortium
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE X CONSORTIUM BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the name of the X Consortium shall
+not be used in advertising or otherwise to promote the sale, use or
+other dealings in this Software without prior written authorization
+from the X Consortium.
+
+
+Copyright (C) 2004, 2006 Ævar Arnfjörð Bjarmason <avarab@gmail.com>
+
+Permission to use, copy, modify, distribute, and sell this software and its
+documentation for any purpose is hereby granted without fee, provided that
+the above copyright notice appear in all copies and that both that
+copyright notice and this permission notice appear in supporting
+documentation.
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE OPEN GROUP BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or
+other dealings in this Software without prior written authorization of
+the copyright holder.
+
+
+Copyright (C) 1999, 2000, 2007, 2009 by Anton Zinoviev <anton@lml.bas.bg>
+
+This software may be used, modified, copied, distributed, and sold,
+both in source and binary form provided that the above copyright
+notice and these terms are retained. The name of the author may not
+be used to endorse or promote products derived from this software
+without prior permission. THIS SOFTWARE IS PROVIDED "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES ARE DISCLAIMED. IN NO EVENT
+SHALL THE AUTHOR BE LIABLE FOR ANY DAMAGES ARISING IN ANY WAY OUT
+OF THE USE OF THIS SOFTWARE.
+
+
+Copyright (C) 2002-2004 Soós Péter <sp@osb.hu>
+Copyright (C) 2010 Andras Timar <timar@fsf.hu>
+
+Permission is granted to anyone to use, distribute and modify
+this file in any way, provided that the above copyright notice
+is left intact and the author of the modification summarizes
+the changes in this header.
+
+This file is distributed without any expressed or implied warranty.
 ````
 
 ### x11-xkb-utils
@@ -3142,16 +3195,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ````
 
-### libx11-6
+### libX11-1.8.14
 
 ````text
-This package was downloaded from
-https://xorg.freedesktop.org/releases/individual/lib/
-
 The following is the 'standard copyright' agreed upon by most contributors,
 and is currently the canonical license preferred by the X.Org Foundation.
 This is a slight variant of the common MIT license form published by the
-Open Source Initiative at https://opensource.org/licenses/mit-license.php
+Open Source Initiative at http://www.opensource.org/licenses/mit-license.php
 
 Copyright holders of new code should use this license statement where
 possible, and insert their name to this list.  Please sort by surname
@@ -3163,8 +3213,7 @@ to that file.
 
 Copyright (C) 2003-2006,2008 Jamey Sharp, Josh Triplett
 Copyright © 2009 Red Hat, Inc.
-Copyright 1990-1992,1999,2000,2004,2009,2010 Oracle and/or its affiliates.
-All rights reserved.
+Copyright (c) 1990-1992, 1999, 2000, 2004, 2009, 2010, 2015, 2017, Oracle and/or its affiliates.
 
 Permission is hereby granted, free of charge, to any person obtaining a
 copy of this software and associated documentation files (the "Software"),
@@ -3214,7 +3263,7 @@ in this Software without prior written authorization from The Open Group.
 
 X Window System is a trademark of The Open Group.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1985, 1986, 1987, 1988, 1989, 1990, 1991, 1994, 1996 X Consortium
 Copyright 2000 The XFree86 Project, Inc.
@@ -3258,7 +3307,7 @@ Digital and Tektronix makes no representations about the suitability
 of this documentation for any purpose.
 It is provided ``as is'' without express or implied warranty.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright (c) 1999-2000  Free Software Foundation, Inc.
 
@@ -3284,10 +3333,10 @@ shall not be used in advertising or otherwise to promote the sale, use or
 other dealings in this Software without prior written authorization from the
 Free Software Foundation.
 
-        ----------------------------------------
+		----------------------------------------
 
 Code and supporting documentation (c) Copyright 1990 1991 Tektronix, Inc.
-    All Rights Reserved
+	All Rights Reserved
 
 This file is a component of an X Window System-specific implementation
 of Xcms based on the TekColor Color Management System.  TekColor is a
@@ -3321,13 +3370,13 @@ RESULTING FROM LOSS OF USE, DATA, OR PROFITS, WHETHER IN AN ACTION OF
 CONTRACT, NEGLIGENCE, OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
 CONNECTION WITH THE USE OR THE PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 (c) Copyright 1995 FUJITSU LIMITED
 This is source code modified by FUJITSU LIMITED under the Joint
 Development Agreement for the CDE/Motif PST.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1992 by Oki Technosystems Laboratory, Inc.
 Copyright 1992 by Fuji Xerox Co., Ltd.
@@ -3353,7 +3402,7 @@ OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
 OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE
 OR PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1990, 1991, 1992, 1993, 1994 by FUJITSU LIMITED
 
@@ -3376,36 +3425,7 @@ USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
 OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
-
-
-Copyright (c) 1995 David E. Wexelblat.  All rights reserved
-
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
-
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL DAVID E. WEXELBLAT BE LIABLE FOR ANY CLAIM, DAMAGES OR
-OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
-ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
-OTHER DEALINGS IN THE SOFTWARE.
-
-Except as contained in this notice, the name of David E. Wexelblat shall
-not be used in advertising or otherwise to promote the sale, use or
-other dealings in this Software without prior written authorization
-from David E. Wexelblat.
-
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1990, 1991 by OMRON Corporation
 
@@ -3427,7 +3447,7 @@ DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTUOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1985, 1986, 1987, 1988, 1989, 1990, 1991 by
 Digital Equipment Corporation
@@ -3443,7 +3463,7 @@ Chris Lee makes no representations about the suitability for any purpose
 of the information in this document.  It is provided \`\`as-is'' without
 express or implied warranty.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1993 by Digital Equipment Corporation, Maynard, Massachusetts,
 Copyright 1994 by FUJITSU LIMITED
@@ -3469,7 +3489,7 @@ USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
 OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 
 Copyright 1991 by the Open Software Foundation
@@ -3493,7 +3513,7 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1990, 1991, 1992,1993, 1994 by FUJITSU LIMITED
 Copyright 1993, 1994                  by Sony Corporation
@@ -3517,7 +3537,7 @@ RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
 NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE
 USE OR PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright (c) 1993, 1995 by Silicon Graphics Computer Systems, Inc.
 
@@ -3542,7 +3562,7 @@ DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
 OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION  WITH
 THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1991, 1992, 1993, 1994 by FUJITSU LIMITED
 Copyright 1993 by Digital Equipment Corporation
@@ -3569,7 +3589,7 @@ IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
 ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1992, 1993 by FUJITSU LIMITED
 Copyright 1993 by Fujitsu Open Systems Solutions, Inc.
@@ -3598,7 +3618,7 @@ OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
 OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE
 OR PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1987, 1988, 1990, 1993 by Digital Equipment Corporation,
 Maynard, Massachusetts,
@@ -3621,7 +3641,7 @@ WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
 ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
 SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1993 by SunSoft, Inc.
 Copyright 1999-2000 by Bruno Haible
@@ -3645,7 +3665,7 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1991 by the Open Software Foundation
 Copyright 1993 by the TOSHIBA Corp.
@@ -3669,7 +3689,7 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1988 by Wyse Technology, Inc., San Jose, Ca.,
 
@@ -3691,7 +3711,7 @@ WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
 ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
 SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 
 Copyright 1991 by the Open Software Foundation
@@ -3717,7 +3737,7 @@ LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
 OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1992, 1993 by FUJITSU LIMITED
 Copyright 1993 by Fujitsu Open Systems Solutions, Inc.
@@ -3743,7 +3763,7 @@ USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE
 OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1993, 1994 by Sony Corporation
 
@@ -3766,7 +3786,7 @@ USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
 OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1986, 1998  The Open Group
 Copyright (c) 2000  The XFree86 Project, Inc.
@@ -3793,7 +3813,7 @@ XFree86 Project shall not be used in advertising or otherwise to promote the
 sale, use or other dealings in this Software without prior written
 authorization from the X Consortium and the XFree86 Project.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1990, 1991 by OMRON Corporation, NTT Software Corporation,
                      and Nippon Telegraph and Telephone Corporation
@@ -3821,7 +3841,7 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1988 by Wyse Technology, Inc., San Jose, Ca,
 Copyright 1987 by Digital Equipment Corporation, Maynard, Massachusetts,
@@ -3844,7 +3864,7 @@ USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
 OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 
 Copyright 1991, 1992 by Fuji Xerox Co., Ltd.
@@ -3870,7 +3890,7 @@ OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 2006 Josh Triplett
 
@@ -3893,36 +3913,7 @@ OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
 ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
-        ----------------------------------------
-
-(c) Copyright 1996 by Sebastien Marineau and Holger Veit
-            <marineau@genie.uottawa.ca>
-                     <Holger.Veit@gmd.de>
-
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the "Software"),
-to deal in the Software without restriction, including without limitation
-the rights to use, copy, modify, merge, publish, distribute, sublicense,
-and/or sell copies of the Software, and to permit persons to whom the
-Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
-HOLGER VEIT  BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF
-OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-Except as contained in this notice, the name of Sebastien Marineau or Holger Veit
-shall not be used in advertising or otherwise to promote the sale, use or other
-dealings in this Software without prior written authorization from Holger Veit or
-Sebastien Marineau.
-
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1990, 1991 by OMRON Corporation, NTT Software Corporation,
                      and Nippon Telegraph and Telephone Corporation
@@ -3952,7 +3943,7 @@ ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER
 IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 2000 by Bruno Haible
 
@@ -3975,7 +3966,7 @@ OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
 OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE
 OR PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright © 2003 Keith Packard
 
@@ -3997,7 +3988,7 @@ DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright (c) 2007-2009, Troy D. Hanson
 All rights reserved.
@@ -4020,7 +4011,7 @@ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1992, 1993 by TOSHIBA Corp.
 
@@ -4043,7 +4034,7 @@ ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
 SOFTWARE.
 
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright IBM Corporation 1993
 
@@ -4066,7 +4057,7 @@ WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
 ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
 SOFTWARE.
 
-        ----------------------------------------
+		----------------------------------------
 
 Copyright 1990, 1991 by OMRON Corporation, NTT Software Corporation,
                      and Nippon Telegraph and Telephone Corporation
@@ -4089,15 +4080,28 @@ LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
 WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+		----------------------------------------
+
+Copyright (c) 2008 Otto Moerbeek <otto@drijf.net>
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ````
 
-### libxau6
+### libXau-1.0.12
 
 ````text
-This package was downloaded from
-https://xorg.freedesktop.org/releases/individual/lib/
-
-Copyright 1988, 1998  The Open Group
+Copyright 1988, 1993, 1994, 1998  The Open Group
 
 Permission to use, copy, modify, distribute, and sell this software and its
 documentation for any purpose is hereby granted without fee, provided that
@@ -4234,14 +4238,11 @@ License: OpenGroup-MIT
   in this Software without prior written authorization from The Open Group.
 ````
 
-### libxfont2
+### libXfont2-2.0.10
 
 ````text
-This package was downloaded from
-https://xorg.freedesktop.org/releases/individual/lib/
-
 Copyright © 2007 Red Hat, Inc
-Copyright (c) 2008, 2009, Oracle and/or its affiliates. All rights reserved.
+Copyright (c) 2008, 2019, Oracle and/or its affiliates.
 
 Permission is hereby granted, free of charge, to any person obtaining a
 copy of this software and associated documentation files (the "Software"),
@@ -4483,25 +4484,29 @@ PERFORMANCE OF THIS SOFTWARE.
    written by Mark Eichin <eichin@kitten.gen.ma.us> September 1996.
    intended for inclusion in X11 public releases. */
 
+Copyright (C) 1994-2003 The XFree86 Project, Inc. All Rights Reserved.
 
-Copyright (c) 1999  The XFree86 Project Inc.
-
-All Rights Reserved.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to
+deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in
 all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
-OPEN GROUP BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
-AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+XFREE86 PROJECT BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-Except as contained in this notice, the name of The XFree86 Project
-Inc. shall not be used in advertising or otherwise to promote the
-sale, use or other dealings in this Software without prior written
-authorization from The XFree86 Project Inc..
+Except as contained in this notice, the name of the XFree86 Project shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in this Software without prior written authorization from the
+XFree86 Project.
 ````
 
 ### libxkbfile1

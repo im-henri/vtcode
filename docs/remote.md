@@ -145,8 +145,10 @@ Run an X11 app on an x86-64 Linux host and use its windows on your Windows
 or X11/XWayland Linux desktop.
 
 Enable this only for trusted hosts and apps. Apps on the same display can
-observe each other’s input. The [bundled Xvfb 21.1.24](../vendor/xvfb/README.md)
-predates [X.Org’s October and November 2026 security fixes](https://www.x.org/Development/Security/).
+observe each other’s input. VTCode builds [Xvfb 21.1.26](../vendor/xvfb/README.md)
+from source with the [X.Org security fixes](https://www.x.org/Development/Security/).
+After updating the remote VTCode executable, end any existing GUI sessions
+and restart the remote service to use the new server.
 
 1. In **Remote**, choose **+** to add an SSH target or **Edit** to change one.
    Enter the target name, SSH host and any project or install paths.

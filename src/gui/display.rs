@@ -54,9 +54,9 @@ fn exclusive(path: PathBuf) -> io::Result<File> {
 #[cfg(target_arch = "x86_64")]
 fn runtime() -> io::Result<File> {
     // Executing from a sealed private memory file also works on noexec /tmp.
-    const DATA: &[u8] = include_bytes!("../../vendor/xvfb/xvfb-21.1.24-1-x86_64-linux.zst");
+    const DATA: &[u8] = include_bytes!("../../vendor/xvfb/xvfb-21.1.26-x86_64-linux.zst");
     if format!("{:x}", Sha256::digest(DATA))
-        != "3d37b304e32231532702f8173dd44287b31e5b03c474c9387820cf9e1e2a7003"
+        != "0325345b941f43aa3cf65c093a1a636304e0474ea63b1e6ccc75f7fd7f2c5dc1"
     {
         return Err(io::Error::other("Embedded display checksum mismatch"));
     }

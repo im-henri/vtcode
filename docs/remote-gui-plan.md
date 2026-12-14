@@ -6,7 +6,7 @@ responsiveness at least as good as VNC on the same connection.
 
 ## Approach
 
-Embed a [standalone Xvfb build](https://github.com/unpins/xvfb) in the Linux
+Embed a [standalone Xvfb build](../vendor/xvfb/README.md) in the Linux
 VTCode executable. VTCode starts a private virtual display on the remote host
 and configures the terminal so applications can use it automatically.
 

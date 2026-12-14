@@ -1,0 +1,12 @@
+c8609f9cdafde14de7ec7cb406dac9507add1d536df8d3c3e3d3d9c1cd864066  xorg-server-21.1.26.tar.xz  https://www.x.org/releases/individual/xserver/xorg-server-21.1.26.tar.xz
+daa186a49e3cc2b6fc585ca09971351e6f010f618abc6a164eda82e42e4aa4d6  libfontenc-1.1.10.tar.xz  https://www.x.org/releases/individual/lib/libfontenc-1.1.10.tar.xz
+cef1f4ad9cd69f439bb1ac484bdc8f9d7f8e70215b92d8ca86b96e31513e5f9c  libXfont2-2.0.10.tar.xz  https://www.x.org/releases/individual/lib/libXfont2-2.0.10.tar.xz
+bbc78c46217174655c2b32b138ad119f3ac15f50808b4d0b3a2677a4b1afc950  libX11-1.8.14.tar.xz  https://www.x.org/releases/individual/lib/libX11-1.8.14.tar.xz
+74d0e4dfa3d39ad8939e99bda37f5967aba528211076828464d2777d477fc0fb  libXau-1.0.12.tar.xz  https://www.x.org/releases/individual/lib/libXau-1.0.12.tar.xz
+7f71884e5faf56fb0e823f3848599cf9b5a9afce51c90982baeb64f635233ebf  libxkbfile-1.2.0.tar.xz  https://www.x.org/releases/individual/lib/libxkbfile-1.2.0.tar.xz
+2ac31f26600776db6d9cd79b3fcd272263faebac7eb85fb2f33c7141b8486060  xkbcomp-1.5.0.tar.xz  https://www.x.org/releases/individual/app/xkbcomp-1.5.0.tar.xz
+f6a5e968b616e728a981fd1fd9ed5fe2ca0fe18fbe072b1888cb3f71b701e4c0  font-alias-1.0.6.tar.xz  https://www.x.org/releases/individual/font/font-alias-1.0.6.tar.xz
+79abe361f58bb21ade9f565898e486300ce1cc621d5285bec26e14b6a8618fed  font-misc-misc-1.1.3.tar.xz  https://www.x.org/releases/individual/font/font-misc-misc-1.1.3.tar.xz
+25d9c9595013cb8ca08420509993a6434c917e53ca1fec3f63acd45a19d4f982  font-cursor-misc-1.0.4.tar.xz  https://www.x.org/releases/individual/font/font-cursor-misc-1.0.4.tar.xz
+deda99f75a41532db85661cac01793c9b48b5e68a78ecd259fe8b3a7d8fddd61  xkeyboard-config-xkeyboard-config-2.49.tar.gz  https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config/-/archive/xkeyboard-config-2.49/xkeyboard-config-xkeyboard-config-2.49.tar.gz
+43222980f486dacc98dab81e8f8f91f9d0ef76c3b0810db4370a8e55ef021074  unpins-xvfb-21.1.24-1.tar.gz  https://codeload.github.com/unpins/xvfb/tar.gz/refs/tags/v21.1.24-1

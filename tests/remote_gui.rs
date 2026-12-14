@@ -236,6 +236,23 @@ fn private_display_input_damage_and_reconnect() {
     assert!(connect(display, vec![0; 16]).is_err());
     let c = connect(display, bytes[bytes.len() - 16..].to_vec()).unwrap();
 
+    // Check the running server and its embedded US keyboard map and core fonts.
+    // X.Org encodes 21.1.26 as 1.21.1.26 in the X11 setup reply.
+    assert!(c.setup().release_number >= 12_101_026);
+    let mapping = c.get_keyboard_mapping(38, 1).unwrap().reply().unwrap();
+    assert!(
+        mapping
+            .keysyms
+            .starts_with(&[u32::from(b'a'), u32::from(b'A')])
+    );
+    for name in [b"fixed".as_slice(), b"cursor"] {
+        let font = c.generate_id().unwrap();
+        c.open_font(font, name).unwrap().check().unwrap();
+        let metrics = c.query_font(font).unwrap().reply().unwrap();
+        assert!(metrics.font_ascent > 0);
+        c.close_font(font).unwrap().check().unwrap();
+    }
+
     let duplicate = Command::new(EXE)
         .args(["--gui-serve", &key])
         .output()
