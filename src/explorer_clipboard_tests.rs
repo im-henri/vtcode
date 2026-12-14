@@ -116,6 +116,34 @@ fn explorer_copy_and_cut_own_shortcuts_and_edit_menu_commands_without_changing_c
 }
 
 #[test]
+fn copy_and_cut_ignore_the_active_file_after_ctrl_deselect() {
+    let _clipboard = crate::clipboard::test_terminal_clipboard();
+    let (directory, mut app) = fixture(false);
+    let active = app.explorer.selected;
+    for folder in ["folder", "destination"] {
+        let index = app
+            .explorer
+            .find_path(&directory.path().join(folder))
+            .unwrap();
+        app.toggle_explorer_selection(index);
+    }
+    app.toggle_explorer_selection(active);
+    assert_eq!(app.explorer.selected, active);
+    for letter in ['c', 'x'] {
+        ctrl(&mut app, letter);
+        let clipboard = app.explorer_clipboard.as_ref().unwrap();
+        assert_eq!(clipboard.cut, letter == 'x');
+        assert_eq!(
+            clipboard.paths,
+            [
+                directory.path().join("folder"),
+                directory.path().join("destination")
+            ]
+        );
+    }
+}
+
+#[test]
 fn explorer_undo_redo_never_changes_the_document_or_its_history() {
     let (_directory, mut app) = fixture(true);
     let before = editor_state(&app);
@@ -248,7 +276,8 @@ fn file_paste_uses_the_selected_directory_and_matching_terminal_paste_payload() 
     );
     assert_eq!(
         row_background("alpha.rs"),
-        ratatui::style::Color::Rgb(60, 60, 60)
+        app.colors.bg_sidebar,
+        "only the pasted copy should look selected"
     );
     assert!(
         app.explorer_clipboard.is_some(),

@@ -1305,12 +1305,17 @@ fn draw_explorer_impl(f: &mut Frame, app: &mut App, area: Rect, indexed_selectio
         .filter_map(|path| app.explorer.indexed_position(path))
         .collect();
 
-    // Identify the currently active file for highlighting in the tree
-    let active_file_row = app
-        .tabs
-        .get(app.active_tab)
-        .and_then(|t| t.editor.file_path.as_deref())
-        .and_then(|path| app.explorer.indexed_position(path));
+    // The active editor is only a fallback when the tree has no selection.
+    // A Ctrl-click can leave the tree cursor on a path that was just deselected.
+    let has_selected_paths = !app.explorer_multi_selected.is_empty();
+    let active_file_row = if !has_selected_paths && app.explorer_selection_anchor.is_none() {
+        app.tabs
+            .get(app.active_tab)
+            .and_then(|t| t.editor.file_path.as_deref())
+            .and_then(|path| app.explorer.indexed_position(path))
+    } else {
+        None
+    };
 
     // Pre-build only enough indentation for the rendered slice. Scanning the
     // complete expanded tree here made every editor cursor frame proportional
@@ -1364,11 +1369,14 @@ fn draw_explorer_impl(f: &mut Frame, app: &mut App, area: Rect, indexed_selectio
             // Check if this file is open and modified
             let is_modified = !entry.is_dir && modified_rows.contains(&i);
             let is_active_file = !entry.is_dir && active_file_row == Some(i);
-            let is_selected = selected_paths.as_ref().map_or_else(
-                || app.explorer_multi_selected.iter().any(|p| p == &entry.path),
-                |selected| selected.get(&entry.path).copied().unwrap_or(false),
-            ) || (app.explorer_selection_anchor.is_some()
-                && i == app.explorer.selected);
+            let is_selected = if has_selected_paths {
+                selected_paths.as_ref().map_or_else(
+                    || app.explorer_multi_selected.iter().any(|p| p == &entry.path),
+                    |selected| selected.get(&entry.path).copied().unwrap_or(false),
+                )
+            } else {
+                app.explorer_selection_anchor.is_some() && i == app.explorer.selected
+            };
             let selection_focused = is_selected && explorer_focused;
 
             let is_drop_target =

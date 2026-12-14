@@ -89,14 +89,22 @@ impl App {
                 (!self.explorer.entries.is_empty()).then_some(self.explorer.selected);
             return true;
         }
-        self.explorer_context_target = self
-            .explorer
-            .entries
-            .get(self.explorer.selected)
-            .filter(|_| {
-                self.explorer_selection_anchor.is_some() || !self.explorer_multi_selected.is_empty()
-            })
-            .map(|entry| entry.path.clone());
+        // Copy and cut operate on the selected paths even if Ctrl-click left
+        // the cursor on a deselected row. Paste still needs the destination.
+        self.explorer_context_target = if matches!(id, "copy" | "cut")
+            && let Some(path) = self.explorer_multi_selected.first()
+        {
+            Some(path.clone())
+        } else {
+            self.explorer
+                .entries
+                .get(self.explorer.selected)
+                .filter(|_| {
+                    self.explorer_selection_anchor.is_some()
+                        || !self.explorer_multi_selected.is_empty()
+                })
+                .map(|entry| entry.path.clone())
+        };
         self.execute_explorer_action(action);
         true
     }

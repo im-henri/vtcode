@@ -152,6 +152,58 @@ fn tab_reveal_is_centered_in_the_tree_below_open_editors_and_find_controls() {
 }
 
 #[test]
+fn explorer_tree_selection_takes_precedence_over_the_active_file_and_cursor() {
+    use crate::{app::ActivePane, theme_workbench::ColorLayer};
+
+    let area = Rect::new(0, 0, 40, 14);
+    let mut app = fixture(1);
+    let root = app.explorer.root.clone();
+    app.tabs[0].editor.file_path = Some(root.join("open.rs"));
+    app.explorer.set_test_entries(
+        [("docs", true), ("src", true), ("open.rs", false)]
+            .into_iter()
+            .map(|(name, is_dir)| FileEntry {
+                path: root.join(name),
+                name: name.into(),
+                is_dir,
+                depth: 0,
+                expanded: false,
+                git_status: GitStatus::Unmodified,
+                git_status_summary: Default::default(),
+            })
+            .collect(),
+    );
+    let selected = Color::Rgb(45, 80, 120);
+    let inactive = Color::Rgb(50, 60, 70);
+    let normal = app.colors.bg_sidebar;
+    app.colors.ui.list_active_background = ColorLayer::opaque(selected);
+    app.colors.ui.list_inactive_background = ColorLayer::opaque(inactive);
+    let backgrounds = |app: &mut App| {
+        let buffer = draw(app, area);
+        let tree = explorer_tree_content_area(app, area);
+        ["docs", "src", "open.rs"].map(|name| buffer[(tree.x, row_for(&buffer, tree, name))].bg)
+    };
+
+    for show_open_editors in [false, true] {
+        app.show_open_editors = show_open_editors;
+        app.active_pane = ActivePane::Explorer;
+        app.clear_explorer_selection();
+        assert_eq!(backgrounds(&mut app), [normal, normal, inactive]);
+        app.set_explorer_single_selection(0);
+        assert_eq!(backgrounds(&mut app), [selected, normal, normal]);
+        app.toggle_explorer_selection(1);
+        assert_eq!(backgrounds(&mut app), [selected, selected, normal]);
+        app.toggle_explorer_selection(2);
+        assert_eq!(backgrounds(&mut app), [selected, selected, selected]);
+        app.toggle_explorer_selection(2);
+        assert_eq!(app.explorer.selected, 2);
+        assert_eq!(backgrounds(&mut app), [selected, selected, normal]);
+        app.active_pane = ActivePane::Editor;
+        assert_eq!(backgrounds(&mut app), [inactive, inactive, normal]);
+    }
+}
+
+#[test]
 fn explorer_preview_keeps_the_clicked_file_in_place_for_the_second_click() {
     let workspace = tempfile::tempdir().unwrap();
     for index in 0..40 {
