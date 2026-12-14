@@ -430,12 +430,14 @@ impl Service {
             Command::HistoryStart {
                 history,
                 repository,
+                file,
             } => {
                 let root = repository.resolve(&self.root)?;
+                let file = file.map(RemotePath::into_native_relative).transpose()?;
                 self.histories
                     .as_mut()
                     .ok_or_else(|| io::Error::other("History transport unavailable"))?
-                    .start(history, root)?;
+                    .start(history, root, file)?;
                 Ok(Reply::Done)
             }
             Command::HistoryNext { history } => {

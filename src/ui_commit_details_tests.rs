@@ -2433,6 +2433,7 @@ fn source_control_keyboard_routes_between_sidebar_and_commit_inspector() {
     app.show_explorer = true;
     app.git_log = (0..3)
         .map(|i| GitCommitInfo {
+            file_path: None,
             hash: format!("{i:07x}"),
             full_hash: format!("{i:040x}"),
             graph: "●".into(),
@@ -3078,6 +3079,7 @@ fn commit_inspector_workbench_previews_use_a_native_tab_and_leave_source_control
             .collect();
         app.git_log = (0..8)
             .map(|i| crate::app::GitCommitInfo {
+                file_path: None,
                 hash: if i == 0 {
                     "a4c8d21".into()
                 } else {

@@ -1577,6 +1577,9 @@ pub enum SourceControlRepositoryState {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct GitCommitInfo {
+    /// Path at this commit, before any subsequent renames in file history.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
     pub graph: String,     // topology prepared by the history worker
     pub hash: String,      // short hash
     pub full_hash: String, // unambiguous identity, even in very large histories

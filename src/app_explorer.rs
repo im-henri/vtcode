@@ -369,6 +369,11 @@ impl App {
                     self.request_file_window(path, action == "Open in Window…");
                 }
             }
+            "Show File History" => {
+                if let Some(path) = self.explorer_context_target.take() {
+                    self.show_file_history(path);
+                }
+            }
             "Copy File" | "Cut File" => {
                 let mut targets = self.explorer_context_targets();
                 // Selecting all can include a folder and its visible children.

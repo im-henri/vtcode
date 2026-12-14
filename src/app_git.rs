@@ -190,16 +190,11 @@ pub(crate) fn head_file_id(
         Err(error) => return Err(format!("Cannot read Git tree entry: {error}")),
     }
     let original_path = if staged {
-        let mut diff = repo
+        let diff = repo
             .diff_tree_to_index(Some(&tree), None, None)
             .map_err(|error| format!("Cannot compare HEAD and index: {error}"))?;
-        diff.find_similar(Some(git2::DiffFindOptions::new().renames(true)))
-            .map_err(|error| format!("Cannot detect staged moves: {error}"))?;
-        diff.deltas().find_map(|delta| {
-            (delta.status() == git2::Delta::Renamed && delta.new_file().path() == Some(relative))
-                .then(|| delta.old_file().path().map(Path::to_path_buf))
-                .flatten()
-        })
+        crate::git_history::rename_source(diff, relative)
+            .map_err(|error| format!("Cannot detect staged moves: {error}"))?
     } else {
         None
     };

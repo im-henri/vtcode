@@ -428,6 +428,7 @@ fn resource_cleanup_preserves_queued_acquisitions_and_later_work_under_saturatio
                 Command::HistoryStart {
                     history: 42,
                     repository: path(""),
+                    file: None,
                 },
             ),
             None,
@@ -492,6 +493,7 @@ fn resource_cleanup_preserves_queued_acquisitions_and_later_work_under_saturatio
                 Command::HistoryStart {
                     history: 42,
                     repository: path(""),
+                    file: None,
                 },
             ),
             None,

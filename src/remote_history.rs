@@ -39,7 +39,12 @@ impl Manager {
             output,
         }
     }
-    pub(crate) fn start(&mut self, history: u64, root: PathBuf) -> io::Result<()> {
+    pub(crate) fn start(
+        &mut self,
+        history: u64,
+        root: PathBuf,
+        file: Option<PathBuf>,
+    ) -> io::Result<()> {
         if self.streams.len() >= 4 || self.streams.contains_key(&history) {
             return Err(io::Error::other("Remote history stream limit reached"));
         }
@@ -53,6 +58,7 @@ impl Manager {
                 crate::worker_priority::lower_current_thread();
                 crate::git_history::stream_history(
                     root,
+                    file,
                     receiver,
                     worker_cancel,
                     |offset, result| {
@@ -99,6 +105,7 @@ impl Handle {
 pub(crate) struct Stream {
     pub(crate) handle: Handle,
     repository: RemotePath,
+    file: Option<RemotePath>,
     pages: mpsc::Receiver<Page>,
 }
 
@@ -133,8 +140,19 @@ impl Drop for Stream {
 }
 
 impl Stream {
-    pub(crate) fn register(remote: &workspace::Workspace, root: &Path) -> io::Result<Self> {
+    pub(crate) fn register(
+        remote: &workspace::Workspace,
+        root: &Path,
+        file: Option<&Path>,
+    ) -> io::Result<Self> {
         let repository = remote.remote_path(root)?;
+        let file = file
+            .map(|path| {
+                remote
+                    .remote_path(&root.join(path))?
+                    .relative_to(&repository)
+            })
+            .transpose()?;
         let (id, pages) = remote.client.register_history()?;
         Ok(Self {
             handle: Handle {
@@ -142,6 +160,7 @@ impl Stream {
                 id,
             },
             repository,
+            file,
             pages,
         })
     }
@@ -193,6 +212,7 @@ impl Stream {
                 Command::HistoryStart {
                     history: self.handle.id,
                     repository: self.repository.clone(),
+                    file: self.file.clone(),
                 },
                 &cancel,
             )?;

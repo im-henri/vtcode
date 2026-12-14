@@ -323,6 +323,7 @@ fn source_control_tab_reuses_one_preview_for_diffs_and_commits() {
         );
 
         app.git_log = vec![GitCommitInfo {
+            file_path: None,
             graph: "●".into(),
             hash: hash[..7].into(),
             full_hash: hash.clone(),

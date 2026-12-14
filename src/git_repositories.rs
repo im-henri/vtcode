@@ -20,6 +20,7 @@ pub(crate) struct Repositories {
     pub entries: Vec<Repository>,
     pub active: Option<PathBuf>,
     pub preferred: Option<PathBuf>,
+    pub pending_history_file: Option<PathBuf>,
     pub parent: Option<PathBuf>,
     pub parent_open: bool,
     pub closed: FxHashSet<PathBuf>,
@@ -572,6 +573,15 @@ impl App {
         path.to_owned()
     }
 
+    fn repository_spelling(&self, path: &Path) -> Option<PathBuf> {
+        let root = self.repositories.canonical_workspace.as_ref()?;
+        if self.repositories.workspace.as_ref() != Some(&self.explorer.root) {
+            return None;
+        }
+        let relative = path.strip_prefix(&self.explorer.root).ok()?;
+        Some(root.join(relative))
+    }
+
     pub(crate) fn repository_hint_for_path(&self, path: &Path) -> Option<PathBuf> {
         // Until nested discovery finishes, pinning a file to the workspace
         // repository could mask a nearer Git worktree.
@@ -586,16 +596,7 @@ impl App {
         {
             return None;
         }
-        let resolved = self
-            .repositories
-            .canonical_workspace
-            .as_ref()
-            .filter(|_| self.repositories.workspace.as_ref() == Some(&self.explorer.root))
-            .and_then(|root| {
-                path.strip_prefix(&self.explorer.root)
-                    .ok()
-                    .map(|relative| root.join(relative))
-            });
+        let resolved = self.repository_spelling(path);
         let path = resolved.as_deref().unwrap_or(path);
         self.repositories
             .entries
@@ -606,6 +607,21 @@ impl App {
             .max_by_key(|root| root.components().count())
             .cloned()
     }
+
+    pub(crate) fn history_file_location(&self, path: &Path) -> Option<(PathBuf, PathBuf)> {
+        let root = self.repository_hint_for_path(path)?;
+        let resolved = self.repository_spelling(path);
+        let file = resolved
+            .as_deref()
+            .unwrap_or(path)
+            .strip_prefix(&root)
+            .ok()?;
+        if file.as_os_str().is_empty() {
+            return None;
+        }
+        Some((root, file.to_owned()))
+    }
+
     pub(crate) fn saved_repositories(&self) -> SavedRepositories {
         let mut closed: Vec<_> = self.repositories.closed.iter().cloned().collect();
         closed.sort_unstable();
@@ -1219,6 +1235,9 @@ impl App {
             self.refresh_git_line_status_async();
         }
         self.repositories.expand_single();
+        if complete && let Some(file) = self.repositories.pending_history_file.take() {
+            self.show_file_history(file);
+        }
         if complete && self.remote_workspace.is_none() {
             self.background.update_file_watcher_repositories(
                 self.repositories

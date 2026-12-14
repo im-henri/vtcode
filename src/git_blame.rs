@@ -457,18 +457,10 @@ fn renamed_from(
     tree: &git2::Tree<'_>,
     path: &std::path::Path,
 ) -> Result<Option<PathBuf>, String> {
-    let mut changes = repo
+    let changes = repo
         .diff_tree_to_tree(Some(parent), Some(tree), None)
         .map_err(|e| e.to_string())?;
-    changes
-        .find_similar(Some(git2::DiffFindOptions::new().renames(true)))
-        .map_err(|e| e.to_string())?;
-    Ok(changes
-        .deltas()
-        .find(|delta| {
-            delta.new_file().path() == Some(path) && delta.status() == git2::Delta::Renamed
-        })
-        .and_then(|delta| delta.old_file().path().map(std::path::Path::to_path_buf)))
+    crate::git_history::rename_source(changes, path).map_err(|e| e.to_string())
 }
 
 /// Skip unrelated commits and merges that retain a parent's file version,

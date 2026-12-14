@@ -132,7 +132,11 @@ pub(crate) fn click_body(app: &mut App, col: u16, row: u16, modifiers: KeyModifi
             app.source_control_input_mode = false;
             app.sc_graph_focused = true;
             if row == panels.graph.y {
-                if !app.reviewing_source_control() {
+                if app.git_history.file.is_some()
+                    && super::history_clear_button(panels.graph).contains(point)
+                {
+                    app.show_repository_history();
+                } else if !app.reviewing_source_control() {
                     app.sc_graph_click_start = Some((col, row));
                 }
             } else if graph_is_expanded(app) {
@@ -227,6 +231,16 @@ pub(crate) fn right_click(app: &mut App, col: u16, row: u16) -> bool {
         return false;
     }
     if app.in_change_review() {
+        if let Some(row_index) = crate::ui_review_mode::queue_row(app, col, row)
+            && let Some(entry) = app
+                .review_mode
+                .as_ref()
+                .and_then(|mode| mode.queue.files.get(row_index))
+            && let Some(index) = entry.versions[0].or(entry.versions[1])
+            && let Some(change) = app.source_control_view_files().get(index).cloned()
+        {
+            app.open_source_control_context_menu(col, row, change);
+        }
         return true;
     }
     if app.source_control_repository_state == State::Available

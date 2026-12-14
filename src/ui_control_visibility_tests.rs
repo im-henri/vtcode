@@ -448,6 +448,7 @@ fn source_control_review_app(theme: &ThemeFile) -> App {
         .into_iter()
         .enumerate()
         .map(|(index, message)| crate::app::GitCommitInfo {
+            file_path: None,
             graph: String::new(),
             hash: format!("{index:07x}"),
             full_hash: format!("{index:040x}"),

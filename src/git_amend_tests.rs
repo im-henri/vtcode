@@ -81,6 +81,7 @@ impl Fixture {
         app.sc_graph_collapsed = true;
         // History deliberately holds only a subject, just as production does.
         app.git_log = vec![GitCommitInfo {
+            file_path: None,
             graph: String::new(),
             hash: head.to_string()[..7].into(),
             full_hash: head.to_string(),

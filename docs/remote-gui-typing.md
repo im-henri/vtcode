@@ -164,7 +164,7 @@ compressed without the previous line's pixels.
   SSH configuration in testing. On Unix, the private local login terminal
   stops echoing protocol bytes after authentication to avoid interrupting
   the display stream in the middle of a record.
-  Update both ends together. VTCode 0.20.0 uses remote protocol 37 and
+  Update both ends together. VTCode uses remote protocol 38 and
   GUI protocol 5.
 
 ## Measurement details

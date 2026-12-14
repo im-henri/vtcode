@@ -149,6 +149,9 @@ pub(crate) fn handle_key(
         KeyCode::Delete if !review && !app.sc_graph_focused => {
             app.request_source_control_discard(app.selected_source_control_changes(), false);
         }
+        KeyCode::Esc if app.sc_graph_focused && app.git_history.file.is_some() => {
+            app.show_repository_history();
+        }
         KeyCode::Esc if !app.sc_graph_focused => {
             app.select_source_control_file(app.source_control_selected, false, false);
         }
@@ -1740,6 +1743,20 @@ pub(crate) fn draw_action_tooltip(f: &mut Frame, app: &App) {
         return;
     }
     let point = (app.mouse_col, app.mouse_row).into();
+    if let Some(file) = &app.git_history.file
+        && let Some(panels) = Panels::visible(app)
+        && panels.graph.contains(point)
+        && app.mouse_row == panels.graph.y
+    {
+        let path = app.display_path_label(&app.source_control_root().join(file));
+        crate::ui_widgets::Tooltip::hover(
+            vec![Line::raw(path), Line::raw("× or Esc to show all commits")],
+            &app.colors,
+        )
+        .prefer_below()
+        .render(f, app.mouse_col, app.mouse_row);
+        return;
+    }
     if let Some(error) = app.git_history.error.as_deref()
         && let Some(area) = graph_error_row(app).filter(|area| area.contains(point))
     {
@@ -1928,6 +1945,11 @@ fn graph_error_row(app: &App) -> Option<Rect> {
     })
 }
 
+fn history_clear_button(graph: Rect) -> Rect {
+    let width = graph.width.min(3);
+    Rect::new(graph.right() - width, graph.y, width, graph.height.min(1))
+}
+
 fn draw_sc_graph_panel(f: &mut Frame, app: &mut App, area: Rect) {
     let bg = app.colors.bg_sidebar;
     f.render_widget(Paragraph::new("").style(Style::default().bg(bg)), area);
@@ -1939,16 +1961,39 @@ fn draw_sc_graph_panel(f: &mut Frame, app: &mut App, area: Rect) {
     // ── Graph header ──────────────────────────────────────────────────────
     let header_area = Rect::new(area.x, area.y, area.width, 1);
     let collapsed = !graph_is_expanded(app);
+    let file_label = app.git_history.file.as_ref().map(|file| {
+        let path = app.display_path_label(&app.source_control_root().join(file));
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(&path);
+        let budget = usize::from(area.width.saturating_sub(6));
+        let prefix = if budget >= name.width() + 15 {
+            "File History · "
+        } else if budget >= name.width() + 10 {
+            "History · "
+        } else {
+            ""
+        };
+        if name.width() > budget {
+            format!("{}…", truncate_to_width(name, budget.saturating_sub(1)))
+        } else {
+            format!("{prefix}{name}")
+        }
+    });
     let mut header = if app.reviewing_source_control() {
         Line::styled(
-            " Commit Graph",
+            format!(" {}", file_label.as_deref().unwrap_or("Commit Graph")),
             Style::default()
                 .fg(app.colors.ui.fg_section)
                 .bg(app.colors.ui.bg_section)
                 .add_modifier(Modifier::BOLD),
         )
     } else {
-        sc_section_header(app, "Graph", collapsed, None, area.width)
+        sc_section_header(
+            app,
+            file_label.as_deref().unwrap_or("Graph"),
+            collapsed,
+            None,
+            area.width,
+        )
     };
     if app.sc_graph_focused && paint_focused(app) {
         for span in &mut header.spans {
@@ -1969,6 +2014,21 @@ fn draw_sc_graph_panel(f: &mut Frame, app: &mut App, area: Rect) {
         }
     }
     f.render_widget(Paragraph::new(header), header_area);
+    if file_label.is_some() {
+        let button = history_clear_button(area);
+        f.render_widget(
+            Paragraph::new("×")
+                .centered()
+                .style(app.colors.ui.toolbar_style(
+                    app.colors.ui.fg_section,
+                    app.colors.ui.bg_section,
+                    button.contains((app.mouse_col, app.mouse_row).into()),
+                    false,
+                    false,
+                )),
+            button,
+        );
+    }
 
     if collapsed || area.height < 2 {
         return;
@@ -1997,7 +2057,11 @@ fn draw_sc_graph_panel(f: &mut Frame, app: &mut App, area: Rect) {
 
     if app.git_log.is_empty() && !app.git_history_has_footer() {
         lines.push(Line::from(Span::styled(
-            "  No commit history",
+            if file_label.is_some() {
+                "  No commits for this file"
+            } else {
+                "  No commit history"
+            },
             Style::default()
                 .fg(app.colors.ui.description_color(bg))
                 .bg(bg),
@@ -2220,6 +2284,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, graph)| crate::app::GitCommitInfo {
+                file_path: None,
                 hash: format!("{i:07x}"),
                 full_hash: format!("{i:040x}"),
                 graph: graph.to_string(),
@@ -2243,6 +2308,7 @@ mod tests {
     fn graph_displays_whole_tags_only_when_they_fit_beside_the_subject() {
         let mut app = App::test_new();
         app.git_log = vec![crate::app::GitCommitInfo {
+            file_path: None,
             hash: "0123456".into(),
             full_hash: "0123456789abcdef0123456789abcdef01234567".into(),
             graph: "●".into(),
@@ -2942,6 +3008,7 @@ mod tests {
         let mut app = App::test_new();
         app.git_log = (0..20)
             .map(|index| GitCommitInfo {
+                file_path: None,
                 graph: String::new(),
                 hash: format!("{index:07x}"),
                 full_hash: format!("{index:040x}"),

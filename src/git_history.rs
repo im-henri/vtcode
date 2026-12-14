@@ -2,6 +2,9 @@
 //! pages, avoiding both eager history loading and repeated offset scans.
 use std::{path::PathBuf, sync::mpsc};
 
+#[path = "git_file_history.rs"]
+mod file;
+
 use crate::{
     app::{App, GitCommitInfo, GitCommitReference},
     background::{BackgroundResult, CancellationToken},
@@ -9,6 +12,21 @@ use crate::{
 
 pub(crate) const PAGE_SIZE: usize = 200;
 const PREFETCH_ROWS: usize = 20;
+
+/// Match a single destination consistently in staged changes, blame and history.
+/// Call only when the parent tree has no entry at this path.
+pub(crate) fn rename_source(
+    mut changes: git2::Diff<'_>,
+    path: &std::path::Path,
+) -> Result<Option<PathBuf>, git2::Error> {
+    changes.find_similar(Some(git2::DiffFindOptions::new().renames(true)))?;
+    Ok(changes
+        .deltas()
+        .find(|delta| {
+            delta.status() == git2::Delta::Renamed && delta.new_file().path() == Some(path)
+        })
+        .and_then(|delta| delta.old_file().path().map(ToOwned::to_owned)))
+}
 
 /// Stable lanes do not shift when a branch ends. Connections are prepared once
 /// on the worker and continue across page boundaries.
@@ -32,6 +50,14 @@ impl GraphLanes {
         let before = self.0.clone();
         self.0[lane] = None;
         let mut targets = Vec::new();
+        // Skipping unrelated file changes can bring two lanes to the same
+        // ancestor. Join them on its row instead of leaving a dangling lane.
+        for (index, entry) in self.0.iter_mut().enumerate().skip(lane + 1) {
+            if *entry == Some(id) {
+                *entry = None;
+                targets.push(index);
+            }
+        }
         for parent in parents {
             let target = self
                 .0
@@ -102,6 +128,8 @@ impl GraphLanes {
 
 #[derive(Default)]
 pub(crate) struct GitHistory {
+    /// Repository-relative path in the workspace's native or SSH view.
+    pub file: Option<PathBuf>,
     pub generation: u64,
     pub has_more: bool,
     pub error: Option<String>,
@@ -140,6 +168,7 @@ impl HistoryPage {
 
 fn serve_history(
     root: PathBuf,
+    file: Option<PathBuf>,
     generation: u64,
     requests: mpsc::Receiver<()>,
     cancel: CancellationToken,
@@ -148,7 +177,7 @@ fn serve_history(
 ) {
     let view_root = root.clone();
     let mut operation = Some(crate::git_output::native(&log, "Read history", &root));
-    stream_history(root, requests, cancel, move |offset, result| {
+    stream_history(root, file, requests, cancel, move |offset, result| {
         if let Some(operation) = operation.take() {
             operation.result(&result, |(commits, more)| {
                 format!("{} commits; more={more}", commits.len())
@@ -166,6 +195,7 @@ fn serve_history(
 
 pub(crate) fn stream_history(
     root: PathBuf,
+    file: Option<PathBuf>,
     requests: mpsc::Receiver<()>,
     cancel: CancellationToken,
     mut publish: impl FnMut(usize, Result<(Vec<GitCommitInfo>, bool), String>) -> bool,
@@ -201,8 +231,8 @@ pub(crate) fn stream_history(
         }
         let mut walk = repo.revwalk()?;
         walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
-        match repo.head() {
-            Ok(head) => walk.push(head.peel_to_commit()?.id())?,
+        let head = match repo.head() {
+            Ok(head) => head.peel_to_commit()?.id(),
             Err(error)
                 if matches!(
                     error.code(),
@@ -215,7 +245,11 @@ pub(crate) fn stream_history(
                 return Ok(());
             }
             Err(error) => return Err(error),
-        }
+        };
+        walk.push(head)?;
+        let mut file_history = file
+            .map(|path| file::FileHistory::new(&repo, head, path))
+            .transpose()?;
         let mut walk = walk.peekable();
         let mut lanes = GraphLanes::default();
         let mut first = true;
@@ -224,18 +258,38 @@ pub(crate) fn stream_history(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_secs() as i64);
             let mut commits = Vec::with_capacity(PAGE_SIZE);
-            for _ in 0..PAGE_SIZE {
+            let mut scanned = 0;
+            while commits.len() < PAGE_SIZE {
                 if cancel.is_cancelled() {
                     return Ok(());
+                }
+                // Return early for sparse files rather than waiting for 200
+                // matches across the entire repository before showing any.
+                if file_history
+                    .as_ref()
+                    .is_some_and(file::FileHistory::finished)
+                    || (scanned >= PAGE_SIZE * 2 && !commits.is_empty())
+                {
+                    break;
                 }
                 let Some(oid) = walk.next() else {
                     break;
                 };
+                scanned += 1;
                 let oid = oid?;
                 let commit = repo.find_commit(oid)?;
+                let (graph, file_path) = if let Some(history) = &mut file_history {
+                    let Some((graph, path)) = history.row(&repo, &commit, &mut lanes)? else {
+                        continue;
+                    };
+                    (graph, Some(path))
+                } else {
+                    (lanes.row(oid, commit.parent_ids()), None)
+                };
                 let full_hash = oid.to_string();
                 commits.push(GitCommitInfo {
-                    graph: lanes.row(oid, commit.parent_ids()),
+                    graph,
+                    file_path,
                     hash: full_hash[..7].to_owned(),
                     full_hash,
                     message: commit.summary().unwrap_or("").to_owned(),
@@ -244,7 +298,10 @@ pub(crate) fn stream_history(
                     branches: refs.get(&oid).cloned().unwrap_or_default(),
                 });
             }
-            let has_more = walk.peek().is_some();
+            let has_more = !file_history
+                .as_ref()
+                .is_some_and(file::FileHistory::finished)
+                && walk.peek().is_some();
             let count = commits.len();
             if cancel.is_cancelled() || !publish(offset, Ok((commits, has_more))) {
                 return Ok(());
@@ -264,6 +321,56 @@ pub(crate) fn stream_history(
 }
 
 impl App {
+    pub(crate) fn show_file_history(&mut self, path: PathBuf) {
+        if !self.has_open_folder() || !self.source_control_enabled {
+            self.notify("Open a folder and enable Source Control to view file history.");
+            return;
+        }
+        // A nested repository may still be discovered after the first status
+        // snapshot. Wait for discovery instead of querying the wrong HEAD.
+        if !self.repositories.discovered {
+            if !self.bg_git_status_running {
+                self.refresh_source_control_async();
+            }
+            self.repositories.pending_history_file = Some(path);
+            return;
+        }
+        let Some((root, file)) = self.history_file_location(&path) else {
+            self.notify("This file is outside the workspace's Git repositories.");
+            return;
+        };
+        if self.repositories.active.as_ref() != Some(&root) {
+            self.select_source_control_repository(&root);
+            if self.repositories.active.as_ref() != Some(&root) {
+                self.notify("Open this file's repository in Source Control to view its history.");
+                return;
+            }
+        }
+        self.clear_git_history();
+        self.git_history.file = Some(file);
+        self.repositories.expanded = true;
+        self.source_control_input_mode = false;
+        if self.in_review_mode() {
+            self.select_review_view(crate::app_review_mode::ReviewView::History);
+        } else {
+            self.sc_graph_collapsed = false;
+            if self.source_control_sidebar_visible() || self.source_control_tab_active() {
+                self.focus_source_control_surface();
+            } else {
+                self.toggle_source_control_view();
+            }
+        }
+        self.sc_graph_focused = true;
+        if !self.bg_git_log_running {
+            self.refresh_git_log_async();
+        }
+    }
+
+    pub(crate) fn show_repository_history(&mut self) {
+        self.clear_git_history();
+        self.refresh_git_log_async();
+    }
+
     fn invalidate_git_history(&mut self) {
         self.git_history.control = None;
         self.git_history.generation = self.git_history.generation.wrapping_add(1);
@@ -298,6 +405,7 @@ impl App {
 
     pub(crate) fn clear_git_history(&mut self) {
         self.invalidate_git_history();
+        self.git_history.file = None;
         self.git_log.clear();
         self.git_log_scroll = 0;
         self.git_log_selected = 0;
@@ -320,11 +428,12 @@ impl App {
 
     fn start_git_history(&mut self, cached: Option<crate::remote::history::CachedHistory>) {
         let root = self.source_control_root().to_owned();
+        let file = self.git_history.file.clone();
         let generation = self.git_history.generation;
         let remote = match self
             .remote_workspace
             .as_ref()
-            .map(|remote| crate::remote::history::Stream::register(remote, &root))
+            .map(|remote| crate::remote::history::Stream::register(remote, &root, file.as_deref()))
             .transpose()
         {
             Ok(remote) => remote,
@@ -362,7 +471,7 @@ impl App {
                     sender,
                     log,
                 ),
-                None => serve_history(root, generation, receiver, cancel, sender, log),
+                None => serve_history(root, file, generation, receiver, cancel, sender, log),
             });
         self.load_more_git_history();
     }

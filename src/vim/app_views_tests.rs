@@ -308,6 +308,7 @@ fn graph_app(from_tab: bool) -> Box<App> {
     app.source_control_enabled = true;
     app.git_log = (0..3)
         .map(|i| crate::app::GitCommitInfo {
+            file_path: None,
             hash: format!("{i:07}"),
             full_hash: format!("{i:040}"),
             graph: "●".into(),

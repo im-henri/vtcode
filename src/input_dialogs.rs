@@ -399,6 +399,11 @@ pub(crate) fn handle_tab_context_key(app: &mut App, key: KeyEvent) -> Option<boo
                     "tab_select_compare" | "tab_compare_selected" => {
                         app.execute_tab_compare_command(tab, cmd);
                     }
+                    "tab_file_history" => {
+                        if let Some(path) = app.file_tab_path(tab).map(ToOwned::to_owned) {
+                            app.show_file_history(path);
+                        }
+                    }
                     "duplicate_tab" => app.duplicate_tab(tab),
                     _ => {}
                 }

@@ -653,6 +653,14 @@ pub(crate) fn handle_right_button_down(app: &mut App, col: u16, row: u16) {
                 app.context_menu_scroll = 0;
                 app.context_menu_active = true;
                 app.context_menu_items = App::build_context_menu();
+                if app.source_control_enabled && app.file_tab_path(app.active_tab).is_some() {
+                    app.context_menu_items.push(crate::app::ContextMenuItem {
+                        label: "Show File History".into(),
+                        shortcut: String::new(),
+                        id: "git_file_history",
+                        separator_after: false,
+                    });
+                }
                 crate::ui_editor_folds::add_context_actions(app);
                 app.refresh_shortcut_hints();
                 if code_area.contains((col, row).into()) {

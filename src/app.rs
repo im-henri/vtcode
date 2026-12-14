@@ -2774,7 +2774,7 @@ impl App {
                     self.bg_git_remote_running = false;
                     if success {
                         self.refresh_source_control_async();
-                        if !self.git_log.is_empty() {
+                        if !self.git_log.is_empty() || self.git_history.file.is_some() {
                             self.refresh_git_log_async();
                         }
                         self.refresh_git_branch_async();
@@ -2853,7 +2853,9 @@ impl App {
                                 self.explorer.invalidate_git_decorations();
                                 self.refresh_explorer_tree_async();
                             }
-                            if outcome.refresh_log && !self.git_log.is_empty() {
+                            if outcome.refresh_log
+                                && (!self.git_log.is_empty() || self.git_history.file.is_some())
+                            {
                                 self.refresh_git_log_async();
                             }
                             if outcome.reload_all_clean_files {

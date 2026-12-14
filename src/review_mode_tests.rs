@@ -194,6 +194,33 @@ fn review_mode_opens_live_diffs_and_historical_commits_from_the_sidebar() {
     assert!(app.source_control_actions_area.is_none());
     let panels = crate::ui_source_control::Panels::visible(&app).unwrap();
     assert!(panels.graph.is_empty());
+    let queue = app.review_mode.as_ref().unwrap().queue_area.unwrap();
+    let row = (queue.y..queue.bottom())
+        .find(|&y| line(terminal.backend().buffer(), queue, y).contains("source.txt"))
+        .unwrap();
+    crate::ui_source_control::right_click(&mut app, queue.x + 2, row);
+    let action = app
+        .source_control_context_menu_items()
+        .iter()
+        .position(|item| *item == "Show File History")
+        .unwrap();
+    app.execute_source_control_context(action);
+    assert!(app.review_view() == Some(ReviewView::History));
+    assert!(app.sc_graph_collapsed);
+    app.wait_for_background(TIMEOUT, |app| !app.bg_git_log_running);
+    assert_eq!(
+        app.git_history.file.as_deref(),
+        Some(Path::new("source.txt"))
+    );
+    assert_eq!(app.git_log.len(), 2);
+    draw(&mut terminal, &mut app);
+    let graph = crate::ui_source_control::Panels::visible(&app)
+        .unwrap()
+        .graph;
+    click(&mut app, graph.right() - 2, graph.y);
+    assert!(app.git_history.file.is_none());
+    click_view(&mut app, ReviewView::Changes);
+    draw(&mut terminal, &mut app);
     click_row_containing(
         &mut app,
         terminal.backend().buffer(),

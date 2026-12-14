@@ -1,6 +1,36 @@
 use crate::app::App;
 
 impl App {
+    fn file_history_target(&self) -> Option<std::path::PathBuf> {
+        if self.active_pane == crate::app::ActivePane::Explorer
+            && self.sidebar_view == crate::app::SidebarView::Explorer
+            && !self.explorer_multi_selected.is_empty()
+        {
+            let [path] = self.explorer_multi_selected.as_slice() else {
+                return None;
+            };
+            let index = self.explorer.find_path(path)?;
+            return (!self.explorer.entries[index].is_dir).then(|| path.clone());
+        }
+        let change = if self.in_change_review() {
+            self.selected_review_change()?
+        } else if self.source_control_has_focus() && !self.sc_graph_focused {
+            let mut selected = self
+                .source_control_view_files()
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| self.source_control_file_selected(*index));
+            let (_, file) = selected.next()?;
+            if selected.next().is_some() {
+                return None;
+            }
+            file
+        } else {
+            return self.file_tab_path(self.active_tab).map(ToOwned::to_owned);
+        };
+        (!change.directory).then(|| self.source_control_root().join(&change.path))
+    }
+
     /// Dispatch git-related commands.
     pub(crate) fn execute_git_command(&mut self, id: &str) -> bool {
         if !self.has_open_folder() && (id.starts_with("git_") || id == "source_control_toggle") {
@@ -45,6 +75,7 @@ impl App {
                     | "git_filter_changes"
                     | "git_show_untracked"
                     | "git_toggle_blame"
+                    | "git_file_history"
                     | "git_stage"
                     | "git_unstage"
                     | "git_stage_all"
@@ -115,6 +146,13 @@ impl App {
                 }
             }
             "git_toggle_blame" => crate::editor_blame::toggle(self),
+            "git_file_history" => {
+                if let Some(path) = self.file_history_target() {
+                    self.show_file_history(path);
+                } else {
+                    self.notify("Select one file or open a saved file to view its Git history.");
+                }
+            }
             "git_stage" => {
                 self.git_stage_changes(self.selected_source_control_changes());
             }

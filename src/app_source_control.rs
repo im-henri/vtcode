@@ -586,6 +586,7 @@ impl App {
         self.source_control_file_click = None;
         self.source_control_file_hover.clear_target();
         self.repositories.loading_root = None;
+        self.repositories.pending_history_file = None;
         self.source_control_cancel = crate::background::CancellationToken::new();
         if !self.source_control_enabled {
             self.source_control_cancel.cancel();

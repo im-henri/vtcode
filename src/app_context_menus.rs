@@ -4,7 +4,7 @@ use crate::app::{App, ContextMenuItem, GitFileChange, TabTextColor};
 use crate::helpers::len_as_u16;
 
 impl App {
-    pub(crate) fn tab_compare_path(&self, tab: usize) -> Option<&std::path::Path> {
+    pub(crate) fn file_tab_path(&self, tab: usize) -> Option<&std::path::Path> {
         self.tabs
             .get(tab)
             .filter(|tab| tab.kind == crate::app::TabKind::File)
@@ -33,9 +33,12 @@ impl App {
             }
             "tab_text_color" => self.tabs.get(self.tab_context_tab).is_none(),
             "tab_new_window" | "tab_move_window" => self.tabs.get(self.tab_context_tab).is_none(),
-            "tab_select_compare" => self.tab_compare_path(self.tab_context_tab).is_none(),
+            "tab_select_compare" => self.file_tab_path(self.tab_context_tab).is_none(),
+            "tab_file_history" => {
+                !self.source_control_enabled || self.file_tab_path(self.tab_context_tab).is_none()
+            }
             "tab_compare_selected" => self
-                .tab_compare_path(self.tab_context_tab)
+                .file_tab_path(self.tab_context_tab)
                 .is_none_or(|path| !self.can_compare_with_selected(path)),
             _ => false,
         }
@@ -107,7 +110,7 @@ impl App {
     }
 
     pub(crate) fn execute_tab_compare_command(&mut self, tab: usize, command: &str) {
-        let Some(path) = self.tab_compare_path(tab).map(std::path::Path::to_path_buf) else {
+        let Some(path) = self.file_tab_path(tab).map(std::path::Path::to_path_buf) else {
             return;
         };
         match command {
@@ -514,7 +517,7 @@ impl App {
                 return if target.directory {
                     vec!["Reveal in Explorer", "Cancel"]
                 } else {
-                    vec!["Open Diff", "Open File", "Cancel"]
+                    vec!["Open Diff", "Open File", "Show File History", "Cancel"]
                 };
             }
             if self.sc_context_targets.len() > 1 {
@@ -540,6 +543,7 @@ impl App {
                 "Open File",
                 if target.staged { "Unstage" } else { "Stage" },
                 "Discard",
+                "Show File History",
                 "Cancel",
             ]
         } else {
@@ -720,6 +724,11 @@ impl App {
                     if let Some(file_idx) = self.source_control_index_for_target(target) {
                         self.open_source_control_diff(file_idx);
                     }
+                }
+            }
+            "Show File History" => {
+                if let Some(target) = target {
+                    self.show_file_history(self.source_control_root().join(target.path));
                 }
             }
             "Stage" | "Stage Selected" => self.git_stage_changes(targets),
@@ -970,7 +979,14 @@ mod tests {
         let items = app.source_control_context_menu_items();
         assert_eq!(
             items,
-            vec!["Open Diff", "Open File", "Stage", "Discard", "Cancel"]
+            vec![
+                "Open Diff",
+                "Open File",
+                "Stage",
+                "Discard",
+                "Show File History",
+                "Cancel"
+            ]
         );
     }
 
@@ -987,7 +1003,14 @@ mod tests {
         let items = app.source_control_context_menu_items();
         assert_eq!(
             items,
-            vec!["Open Diff", "Open File", "Unstage", "Discard", "Cancel"]
+            vec![
+                "Open Diff",
+                "Open File",
+                "Unstage",
+                "Discard",
+                "Show File History",
+                "Cancel"
+            ]
         );
     }
 

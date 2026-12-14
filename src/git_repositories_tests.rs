@@ -326,6 +326,48 @@ impl Fixture {
 }
 
 #[test]
+fn file_history_selects_the_owning_repository_and_clears_from_the_graph_header() {
+    let mut fixture = Fixture::new();
+    let app = &mut fixture.app;
+    app.sc_graph_collapsed = true;
+    app.git_log_scroll = 15;
+    app.git_log_selected = 16;
+    app.explorer_context_target = Some(fixture.nested.join("same.txt"));
+    let action = app
+        .explorer_context_menu_items()
+        .iter()
+        .position(|label| *label == "Show File History")
+        .unwrap();
+    app.execute_explorer_context(action);
+    wait(app, |app| !app.bg_git_log_running);
+    assert_eq!(app.source_control_root(), fixture.nested);
+    assert_eq!(app.git_history.file.as_deref(), Some(Path::new("same.txt")));
+    assert_eq!((app.git_log_scroll, app.git_log_selected), (0, 0));
+    assert!(app.sc_graph_focused && !app.sc_graph_collapsed);
+    let text = draw(app, 52, 30);
+    assert!(text.contains("File History · same.txt"), "{text}");
+    let graph = crate::ui_source_control::Panels::visible(app)
+        .unwrap()
+        .graph;
+    click(app, Rect::new(graph.right() - 2, graph.y, 1, 1));
+    assert!(app.git_history.file.is_none());
+    wait(app, |app| !app.bg_git_log_running);
+    assert!(!app.git_log.is_empty());
+    app.show_file_history(fixture.nested.join("never committed.txt"));
+    wait(app, |app| !app.bg_git_log_running);
+    assert!(draw(app, 52, 30).contains("No commits for this file"));
+    crate::ui_source_control::handle_key(
+        app,
+        crossterm::event::KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    );
+    assert!(app.git_history.file.is_none());
+    app.show_file_history(fixture.nested.join("same.txt"));
+    app.select_source_control_repository(&fixture.root);
+    assert!(app.git_history.file.is_none());
+}
+
+#[test]
 fn repository_switches_preserve_drafts_selection_and_input_history_without_changing_files() {
     let mut fixture = Fixture::new();
     let app = &mut fixture.app;

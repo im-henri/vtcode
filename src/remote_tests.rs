@@ -1539,6 +1539,50 @@ fn remote_git_repositories_stage_and_unstage_use_native_shared_tasks() {
 }
 
 #[test]
+fn remote_file_history_uses_the_repository_relative_view_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = git2::Repository::init(dir.path()).unwrap();
+    let signature = git2::Signature::now("Remote test", "remote@example.test").unwrap();
+    let mut builder = repo.treebuilder(None).unwrap();
+    let mut parent = None;
+    for name in ["file %20 λ.rs", "other.rs"] {
+        builder
+            .insert(name, repo.blob(name.as_bytes()).unwrap(), 0o100644)
+            .unwrap();
+        let tree = repo.find_tree(builder.write().unwrap()).unwrap();
+        let id = repo
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                name,
+                &tree,
+                &parent.iter().collect::<Vec<_>>(),
+            )
+            .unwrap();
+        parent = Some(repo.find_commit(id).unwrap());
+    }
+    let workspace =
+        workspace::Workspace::new(connection(dir.path(), Arc::default(), Arc::default()));
+    let mut app = app_for_workspace(&workspace);
+    app.source_control_enabled = true;
+    let file = RemotePath::new("file %20 λ.rs".as_bytes().to_vec()).unwrap();
+    app.show_file_history(workspace.view_key(&file));
+    app.wait_for_background(Duration::from_secs(15), |app| {
+        app.repositories.discovered && !app.bg_git_log_running && !app.bg_git_status_running
+    });
+    assert!(
+        app.git_history.error.is_none(),
+        "{:?}",
+        app.git_history.error
+    );
+    assert_eq!(app.git_log.len(), 1);
+    assert_eq!(app.git_log[0].file_path.as_deref(), Some("file %20 λ.rs"));
+    assert_eq!(app.git_log[0].message, "file %20 λ.rs");
+    workspace.client.call(Command::Shutdown).unwrap();
+}
+
+#[test]
 fn remote_history_pages_retain_the_walk_and_finish_unborn_repositories() {
     for count in [0, 215] {
         let dir = tempfile::tempdir().unwrap();

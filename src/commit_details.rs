@@ -102,6 +102,8 @@ pub(crate) struct CommitDetails {
     // Repository discovery context, independent of Source Control's selection.
     pub root: Option<PathBuf>,
     pub data: CommitData,
+    /// File to reveal once this particular commit has finished loading.
+    history_path: Option<String>,
     pub selected: usize,
     pub message_scroll: usize,
     pub message_rows: usize,
@@ -586,6 +588,34 @@ impl App {
         {
             self.open_commit_details(root, data);
         }
+        self.commit_details.history_path = info.file_path;
+        self.reveal_history_file();
+    }
+
+    fn reveal_history_file(&mut self) {
+        if self.commit_details.loading {
+            return;
+        }
+        let Some(path) = self.commit_details.history_path.take() else {
+            return;
+        };
+        let details = &mut self.commit_details;
+        let Some(index) =
+            details.data.files.iter().position(|file| {
+                file.path == path || file.old_path.as_deref() == Some(path.as_str())
+            })
+        else {
+            return;
+        };
+        details.clear_filter();
+        details.selected = index;
+        details.review.collapsed.remove(&index);
+        details.focus = if details.diff_expanded {
+            Focus::Diff
+        } else {
+            Focus::Files
+        };
+        self.request_commit_diff();
     }
 
     pub(crate) fn commit_details_root(&self) -> &Path {
@@ -735,6 +765,7 @@ impl App {
                     self.commit_details.text = Default::default();
                 }
                 self.commit_details.data = data;
+                self.reveal_history_file();
             }
             Err(error) => self.commit_details.error = Some(error),
         }

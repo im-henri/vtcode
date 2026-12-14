@@ -24,6 +24,89 @@ fn commit(repo: &Repository, message: &str) -> git2::Oid {
 }
 
 #[test]
+fn file_history_opens_the_matching_diff_across_renames_and_skips_unrelated_commits() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let repo = Repository::init(root).unwrap();
+    let other = root.join("a.txt");
+    let old = root.join("old [1].rs");
+    let src = root.join("src");
+    std::fs::create_dir(&src).unwrap();
+    let file = src.join("new [1].rs");
+    std::fs::write(&other, "one\n").unwrap();
+    std::fs::write(&old, "initial\n").unwrap();
+    let first = commit(&repo, "Add two files");
+    std::fs::write(&other, "two\n").unwrap();
+    commit(&repo, "Unrelated");
+    std::fs::rename(&old, &file).unwrap();
+    commit(&repo, "Rename");
+    std::fs::write(&file, "edited\n").unwrap();
+    std::fs::write(&other, "three\n").unwrap();
+    commit(&repo, "Edit both");
+
+    let mut app = App::new(root.to_owned());
+    app.source_control_enabled = true;
+    app.open_file(&file);
+    app.execute_palette_command("git_file_history");
+    let timeout = std::time::Duration::from_secs(15);
+    app.wait_for_background(timeout, |app| {
+        app.repositories.discovered && !app.bg_git_log_running && !app.bg_git_status_running
+    });
+    assert!(app.source_control_sidebar_visible() && app.sc_graph_focused);
+    assert_eq!(
+        app.git_log
+            .iter()
+            .map(|row| row.message.as_str())
+            .collect::<Vec<_>>(),
+        ["Edit both", "Rename", "Add two files"]
+    );
+    assert_eq!(app.git_log[2].full_hash, first.to_string());
+    for (index, path) in [
+        (0, "src/new [1].rs"),
+        (1, "src/new [1].rs"),
+        (2, "old [1].rs"),
+    ] {
+        app.open_source_control_commit_details(index);
+        app.wait_for_background(timeout, |app| {
+            !app.commit_details.loading && !app.commit_details.diff_loading
+        });
+        let details = &app.commit_details;
+        let selected = details.selected_file().unwrap();
+        assert_eq!(details.data.files[selected].path, path);
+        assert!(!details.review.collapsed.contains(&selected));
+        assert_eq!(details.diff_file, Some(selected));
+        assert!(
+            details.diff_full_cache.is_some(),
+            "{:?}",
+            details.diff_error
+        );
+    }
+    app.show_repository_history();
+    app.wait_for_background(timeout, |app| !app.bg_git_log_running);
+    assert_eq!(app.git_log.len(), 4);
+    assert!(app.git_log.iter().all(|commit| commit.file_path.is_none()));
+
+    let staged = root.join("staged.rs");
+    std::fs::rename(&file, &staged).unwrap();
+    let mut index = repo.index().unwrap();
+    index.remove_path(Path::new("src/new [1].rs")).unwrap();
+    index.add_path(Path::new("staged.rs")).unwrap();
+    index.write().unwrap();
+    app.show_file_history(staged);
+    app.wait_for_background(timeout, |app| !app.bg_git_log_running);
+    assert_eq!(
+        app.git_history.file.as_deref(),
+        Some(Path::new("staged.rs"))
+    );
+    assert_eq!(app.git_log[0].file_path.as_deref(), Some("src/new [1].rs"));
+    commit(&repo, "Commit the staged rename");
+    app.refresh_git_log_async();
+    app.wait_for_background(timeout, |app| !app.bg_git_log_running);
+    assert_eq!(app.git_log[0].file_path.as_deref(), Some("staged.rs"));
+    assert_eq!(app.git_log.len(), 4);
+}
+
+#[test]
 fn commit_inspector_loads_complete_metadata_stats_and_root_diff() {
     let dir = tempfile::tempdir().unwrap();
     let repo = Repository::init(dir.path()).unwrap();
@@ -837,6 +920,7 @@ fn commit_inspector_reuses_its_tab_preserves_sizes_and_accepts_results_while_hid
     app.git_log = [second, first]
         .iter()
         .map(|id| crate::app::GitCommitInfo {
+            file_path: None,
             hash: id.to_string()[..7].into(),
             full_hash: id.to_string(),
             graph: "●".into(),

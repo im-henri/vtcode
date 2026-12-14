@@ -8,6 +8,20 @@ Built-in Git support: staging, commits, branches, diffs, blame, history, rebases
 
 **Commit** and **Amend Commit** run the repository’s commit hooks on the workspace host, including over SSH. Hooks can stage files, edit the message, or reject the commit. If a hook rejects it, VTCode shows the hook’s error and keeps your draft open for another attempt. VTCode honors `core.hooksPath` and runs `post-commit` after success. An amend also passes the old and new commit IDs to `post-rewrite`.
 
+## View one file’s history
+
+Right-click a file in Explorer or Source Control and choose **Show File History**.
+You can also right-click an editor or its tab, or run **Git: Show File History**
+from the command palette for the active file or the file selected in the sidebar.
+
+The graph shows commits that changed the file on the current branch, following
+renames when Git detects them. In Review mode, it opens under **History**.
+Select a commit to expand the file’s diff in Commit details. The other files
+changed in that commit are still available there.
+
+Hover over the graph header to see the full path. Click **×** in the header or
+press `Esc` with the graph focused to return to the full commit graph.
+
 ## Open a file from Commit details
 
 Each changed file has three buttons beside the diff arrow. **Current**

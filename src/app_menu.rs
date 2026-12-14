@@ -668,6 +668,11 @@ impl App {
                 id: Cow::Borrowed("git_toggle_blame"),
             },
             PaletteCommand {
+                name: "Git: Show File History".into(),
+                shortcut: String::new(),
+                id: Cow::Borrowed("git_file_history"),
+            },
+            PaletteCommand {
                 name: "Git: Stage File".into(),
                 shortcut: String::new(),
                 id: Cow::Borrowed("git_stage"),
@@ -2363,6 +2368,7 @@ impl App {
             ("─", "", ""),
             ("Select for Compare", "tab_select_compare", ""),
             ("Compare with Selected", "tab_compare_selected", ""),
+            ("Show File History", "tab_file_history", ""),
             ("─", "", ""),
             ("Copy Path", "tab_copy_path", ""),
             ("Copy Relative Path", "tab_copy_rel_path", ""),
@@ -2424,6 +2430,9 @@ impl App {
             items.extend_from_slice(&["─", "Select for Compare"]);
             if self.can_compare_with_selected(target) {
                 items.push("Compare with Selected");
+            }
+            if self.source_control_enabled {
+                items.push("Show File History");
             }
         }
         items.extend_from_slice(&[
