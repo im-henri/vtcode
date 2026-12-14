@@ -181,10 +181,10 @@ press Escape to close it.
 | --- | --- |
 | Top row | Drag it to move the window, or minimize, maximize or close. |
 | **Show title bar** | Turn off to hide the local title bar. VTCode remembers this for each app in `.vtcode/remote-gui.json`. |
-| **Keep on top** | Keep this window above others until you close it. |
+| **Always on top** | Keep this window in front of all other windows, even when you click another one. Lasts until you turn it off or close the window. |
 | **Full screen** | Cover the whole screen, including the taskbar. |
 | **Clipboard shortcuts** | Pause or resume copy and paste between devices for this connection. Shown only if you enabled it when connecting. |
-| **Copy screenshot** | Copy the window's contents to your local clipboard as an image. |
+| **Copy screenshot to clipboard** | Take a picture of the window's contents, ready to paste on your computer. |
 
 Without a title bar, drag the window's edges to resize it. Apps that draw
 their own title bar, such as Code and Firefox, can also move, resize,

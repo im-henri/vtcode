@@ -452,10 +452,10 @@ pub fn paint(pixels: &mut [u32], size: (u32, u32), scale: f32, view: &View) {
                 continue;
             }
             Item::TitleBar => ("Show title bar", view.title_bar),
-            Item::OnTop => ("Keep on top", view.on_top),
+            Item::OnTop => ("Always on top", view.on_top),
             Item::Fullscreen => ("Full screen", view.fullscreen),
             Item::Clipboard => ("Clipboard shortcuts", view.clipboard == Some(true)),
-            Item::Screenshot => ("Copy screenshot", false),
+            Item::Screenshot => ("Copy screenshot to clipboard", false),
         };
         if hover {
             c.round_rect(r, 4. * scale, p.hover);
