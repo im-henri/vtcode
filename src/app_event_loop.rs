@@ -4523,9 +4523,8 @@ fn refresh_caches(app: &mut App) {
 
     // Content-derived caches are computed on a worker while the UI keeps
     // rendering the previous cache. Large-file mode skips this pass, and a
-    // deadline pauses rich features if an unexpectedly costly file slips
-    // below the configured size threshold.
-    let editor_target = app.editor_analysis_target();
+    // pass that overruns its deadline pauses only itself for that file.
+    let editor_target = app.whole_file_analysis_target();
     if let Some((pending, token)) = &app.pending_editor_analysis
         && editor_target.as_ref() != Some(pending)
     {
@@ -4695,6 +4694,20 @@ fn refresh_caches(app: &mut App) {
         } else {
             app.editor_analysis_deferred = false;
         }
+    } else if app
+        .editor()
+        .is_some_and(|editor| editor.rich_features_timed_out && !editor.large_file_mode)
+    {
+        // A paused analysis keeps its last counts and width, which the status
+        // bar marks as paused. Sticky headers follow line positions that
+        // later edits may have moved, so they go.
+        app.editor_analysis_deferred = false;
+        app.cached_max_line_width = app
+            .cached_max_line_width
+            .max(app.editor().map_or(0, |editor| editor.current_line_len()));
+        app.cached_sticky_scopes = Default::default();
+        app.cached_sticky_lines.clear();
+        app.cached_sticky_key = u64::MAX;
     } else {
         app.editor_analysis_deferred = false;
         app.cached_editor_analysis_target = None;

@@ -441,6 +441,14 @@ pub(crate) fn activate(app: &mut App, action: &str) {
             dismiss(app);
             app.open_lsp_settings_page();
         }
+        "large_file" => {
+            dismiss(app);
+            app.open_large_file_settings();
+        }
+        "analysis_paused" => {
+            dismiss(app);
+            app.retry_whole_file_analysis();
+        }
         "update" => {
             dismiss(app);
             app.execute_palette_command("update_action");
@@ -665,6 +673,25 @@ pub(crate) fn draw_bar(f: &mut Frame, app: &mut App, area: Rect) {
         ));
     }
     if let Some(editor) = editor(app) {
+        // Either state silently changes what the editor shows, so it must be
+        // visible and lead to its remedy.
+        if editor.large_file_mode {
+            items.push(
+                StatusItem::new("Large file", "large_file", app.colors.fg_warning, 0, true)
+                    .compact("Large"),
+            );
+        } else if editor.rich_features_timed_out {
+            items.push(
+                StatusItem::new(
+                    "Analysis paused",
+                    "analysis_paused",
+                    app.colors.fg_warning,
+                    0,
+                    true,
+                )
+                .compact("Paused"),
+            );
+        }
         if editor.read_only {
             items.push(
                 StatusItem::new("Read-only", "read_only", app.colors.fg_warning, 0, true)
@@ -799,9 +826,16 @@ pub(crate) fn draw_bar(f: &mut Frame, app: &mut App, area: Rect) {
 
     let mut candidates: Vec<usize> = (0..items.len())
         .filter(|&index| {
+            // Paused features change what the editor shows, so their notices
+            // cannot be unpinned.
             matches!(
                 items[index].action,
-                "formatting" | "file_details" | "vim_mode" | "update"
+                "formatting"
+                    | "file_details"
+                    | "vim_mode"
+                    | "update"
+                    | "large_file"
+                    | "analysis_paused"
             ) || is_pinned(app, items[index].action)
         })
         .collect();

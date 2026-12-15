@@ -779,6 +779,25 @@ fn exceptional_modes_are_visible_and_their_actions_work() {
 }
 
 #[test]
+fn paused_rich_features_are_visible_and_lead_to_their_remedy() {
+    let mut app = app_with_file();
+    app.editor_mut().unwrap().rich_features_timed_out = true;
+    let text = row(&draw(&mut app, 100, 24), 23);
+    assert!(text.contains("Analysis paused"), "{text}");
+    activate(&mut app, "analysis_paused");
+    assert!(!app.editor().unwrap().rich_features_timed_out);
+    let text = row(&draw(&mut app, 100, 24), 23);
+    assert!(!text.contains("paused"), "{text}");
+
+    app.editor_mut().unwrap().large_file_mode = true;
+    let text = row(&draw(&mut app, 100, 24), 23);
+    assert!(text.contains("Large file"), "{text}");
+    activate(&mut app, "large_file");
+    assert_eq!(app.settings_category_selected, 4);
+    assert_eq!(app.settings_section_selected, Some((4, "Large Files")));
+}
+
+#[test]
 fn details_support_mouse_keyboard_and_escape_without_editing() {
     let mut app = app_with_file();
     draw(&mut app, 100, 24);

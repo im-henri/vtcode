@@ -166,6 +166,21 @@ impl App {
         }
     }
 
+    /// Where the status bar's large-file notice leads: the threshold that put
+    /// the file there.
+    pub(crate) fn open_large_file_settings(&mut self) {
+        self.open_settings_tab();
+        self.active_pane = crate::app::ActivePane::Editor;
+        self.select_settings_page(4, Some("Large Files"));
+        self.settings_focus_categories = false;
+        self.settings_selected = self
+            .settings_items()
+            .iter()
+            .position(|(_, _, id)| id == "large_file_threshold_mb")
+            .unwrap_or(0);
+        self.ensure_settings_selection_visible();
+    }
+
     pub(crate) fn select_settings_page(&mut self, category: usize, section: Option<&'static str>) {
         if category >= Self::settings_categories().len() {
             return;

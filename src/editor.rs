@@ -658,7 +658,7 @@ impl EditKind {
 /// Default threshold above which expensive language and whole-file analysis is paused.
 pub(crate) const DEFAULT_LARGE_FILE_THRESHOLD_MB: u64 = 50;
 pub(crate) const LARGE_FILE_THRESHOLD: u64 = DEFAULT_LARGE_FILE_THRESHOLD_MB * 1024 * 1024;
-pub(crate) const DEFAULT_LARGE_FILE_ANALYSIS_TIMEOUT_MS: u64 = 2_000;
+pub(crate) const DEFAULT_LARGE_FILE_ANALYSIS_TIMEOUT_MS: u64 = 3_000;
 /// Historical threshold retained by loading regression tests. Production now
 /// sends every file through the non-blocking loader.
 #[cfg(test)]
@@ -797,7 +797,10 @@ pub(crate) struct Editor {
     pub(crate) git_line_status_untracked: bool,
     /// Large file mode: disables expensive parsing and whole-document features.
     pub large_file_mode: bool,
-    /// A below-threshold file can also enter large-file mode after analysis times out.
+    /// The whole-file analysis (word counts, sticky scopes, exact unsaved
+    /// markers) overran its deadline and is paused until a retry: a save, a
+    /// reload, a settings change or the status bar. Unlike large-file mode it
+    /// leaves highlighting, language servers, wrapping and folding on.
     pub rich_features_timed_out: bool,
     /// File size in bytes of the currently opened file
     pub file_size: u64,
@@ -1204,7 +1207,7 @@ impl Editor {
 
     pub(crate) fn update_large_file_mode(&mut self, threshold_bytes: u64) {
         let content_bytes = self.file_size.max(self.rope.len_bytes() as u64);
-        self.large_file_mode = content_bytes > threshold_bytes || self.rich_features_timed_out;
+        self.large_file_mode = content_bytes > threshold_bytes;
         if self.large_file_mode {
             self.pause_large_file_features();
         }
@@ -1280,9 +1283,8 @@ impl Editor {
         })
     }
 
-    pub(crate) fn mark_rich_features_timed_out(&mut self, threshold_bytes: u64) {
+    pub(crate) fn mark_rich_features_timed_out(&mut self) {
         self.rich_features_timed_out = true;
-        self.update_large_file_mode(threshold_bytes);
     }
 
     /// Analyze the first 100 lines to auto-detect indentation style (tabs vs spaces, width).
@@ -1531,6 +1533,9 @@ impl Editor {
                 }
             }
             self.record_saved_snapshot_with_encoding(saved_rope, saved_encoding);
+            // A save is a natural moment to try a paused analysis again: a
+            // timeout is often a busy machine rather than a heavy file.
+            self.rich_features_timed_out = false;
             if !self
                 .saved_rope
                 .as_ref()

@@ -4460,7 +4460,7 @@ impl App {
                             self.pending_editor_analysis = None;
                             self.bg_editor_analysis_running = false;
                             self.editor_analysis_deferred =
-                                self.editor_analysis_target().is_some_and(|target| {
+                                self.whole_file_analysis_target().is_some_and(|target| {
                                     self.cached_editor_analysis_target.as_ref() != Some(&target)
                                 });
                         }
@@ -4503,7 +4503,7 @@ impl App {
                 } => {
                     self.bg_editor_analysis_running = false;
                     self.pending_editor_analysis = None;
-                    if self.editor_analysis_target().as_ref() == Some(&target) {
+                    if self.whole_file_analysis_target().as_ref() == Some(&target) {
                         has_visual_changes = true;
                         let (chars, lines) = self.editor().map_or((0, 0), |editor| {
                             (editor.rope.len_chars(), editor.line_count())
@@ -4540,7 +4540,7 @@ impl App {
                                 editor.apply_git_index_diff(target.content_version, index, diff);
                             }
                         }
-                    } else if self.editor_analysis_target().is_some() {
+                    } else if self.whole_file_analysis_target().is_some() {
                         // A newer edit landed while this coalesced scan was in
                         // flight. Arm its quiet-time deadline directly rather
                         // than forcing an otherwise unchanged frame merely to
@@ -4565,33 +4565,15 @@ impl App {
                             .editor()
                             .is_some_and(|editor| !editor.rich_features_timed_out)
                     {
+                        // Only this analysis pauses. A slow pass is often a
+                        // busy machine, so highlighting, language servers and
+                        // the view stay on, and the status bar says so.
                         has_visual_changes = true;
-                        let threshold_bytes =
-                            self.large_file_threshold_mb.saturating_mul(1024 * 1024);
                         if let Some(editor) = self.editor_mut() {
-                            editor.mark_rich_features_timed_out(threshold_bytes);
+                            editor.mark_rich_features_timed_out();
                         }
-                        if let Some(path) = target.file_path.as_ref() {
-                            self.pending_lsp_syncs.remove(path);
-                            self.pending_lsp_did_save.remove(path);
-                            self.lsp_manager.did_close(path);
-                        }
-                        self.visible_highlight_key = None;
-                        self.cached_editor_analysis_target = None;
-                        self.cached_bracket_analysis_target = None;
-                        self.cached_bracket_depth_index = None;
-                        self.cached_cursor_match_target = None;
-                        self.cached_max_line_width = self
-                            .editor()
-                            .map_or(0, crate::editor::Editor::current_line_len);
-                        self.lsp_inlay_hints.clear();
-                        self.lsp_code_lenses.clear();
-                        self.lsp_semantic_tokens.clear();
-                        if self.should_render_diff_for_active_editor() {
-                            self.clear_diff_state();
-                        }
-                        self.notify(format!(
-                            "Rich features paused: {feature} exceeded {} ms",
+                        self.notify_warn(format!(
+                            "Paused {feature}: it took over {} ms. Save or click \"Analysis paused\" in the status bar to retry.",
                             self.large_file_analysis_timeout_ms
                         ));
                     }
@@ -5772,6 +5754,38 @@ impl App {
             return None;
         }
         self.editor_content_target()
+    }
+
+    /// The whole-file pass also stops after it overran its deadline. Bracket,
+    /// cursor and word analysis are bounded on their own and keep running.
+    pub(crate) fn whole_file_analysis_target(
+        &self,
+    ) -> Option<crate::background::EditorAnalysisTarget> {
+        if self.editor()?.rich_features_timed_out {
+            return None;
+        }
+        self.editor_analysis_target()
+    }
+
+    /// Run a paused whole-file analysis again, in every view of the file.
+    pub(crate) fn retry_whole_file_analysis(&mut self) {
+        let Some(path) = self.editor().and_then(|editor| editor.file_path.clone()) else {
+            if let Some(editor) = self.editor_mut() {
+                editor.rich_features_timed_out = false;
+            }
+            return;
+        };
+        for tab in self
+            .tabs
+            .iter_mut()
+            .chain(self.groups.iter_mut().flat_map(|group| &mut group.tabs))
+        {
+            if tab.editor.file_path.as_deref() == Some(path.as_path()) {
+                tab.editor.rich_features_timed_out = false;
+            }
+        }
+        self.cached_editor_analysis_target = None;
+        self.notify("Retrying whole-file analysis");
     }
 
     pub(crate) fn cursor_match_target(&self) -> Option<crate::background::CursorMatchTarget> {
@@ -7320,9 +7334,22 @@ mod tests {
 
         assert!(app.poll_background_results());
         let editor = app.editor().expect("editor remains open");
-        assert!(editor.large_file_mode);
+        // Highlighting and the rest of the rich view stay on.
+        assert!(!editor.large_file_mode);
         assert!(editor.rich_features_timed_out);
         assert_eq!(editor.rope.to_string(), "still editable\n");
+        assert!(app.editor_analysis_target().is_some());
+        assert!(app.whole_file_analysis_target().is_none());
+        assert!(
+            app.notification_history
+                .last()
+                .is_some_and(|(message, level, _)| message.contains("Analysis paused")
+                    && *level == crate::app::NotifyLevel::Warning)
+        );
+
+        app.retry_whole_file_analysis();
+        assert!(!app.editor().unwrap().rich_features_timed_out);
+        assert!(app.whole_file_analysis_target().is_some());
     }
 
     #[test]

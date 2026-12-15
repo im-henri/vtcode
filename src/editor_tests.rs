@@ -585,16 +585,18 @@ fn background_load_uses_configured_large_file_threshold() {
 }
 
 #[test]
-fn analysis_timeout_enters_large_file_mode_below_size_threshold() {
+fn analysis_timeout_keeps_the_rich_view_below_size_threshold() {
     let mut ed = Editor::new();
     ed.file_size = 1024;
     ed.word_wrap = true;
 
-    ed.mark_rich_features_timed_out(100 * 1024 * 1024);
+    ed.mark_rich_features_timed_out();
+    ed.update_large_file_mode(100 * 1024 * 1024);
 
-    assert!(ed.large_file_mode);
+    // Only the whole-file analysis pauses; highlighting and wrapping stay.
+    assert!(!ed.large_file_mode);
     assert!(ed.rich_features_timed_out);
-    assert!(!ed.word_wrap);
+    assert!(ed.word_wrap);
 }
 
 #[test]
