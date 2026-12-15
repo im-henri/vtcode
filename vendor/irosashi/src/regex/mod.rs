@@ -1,5 +1,6 @@
 mod lazy;
 mod options;
+mod prefilter;
 mod raw;
 mod rewrite;
 mod scanner;

@@ -19,6 +19,14 @@ lines. It skips token emission, match-only scopes, and nested capture rendering.
 Capture tokenization uses its own temporary stack. The outer scanner still
 processes injections, begin and end rules, backreferences, and while conditions.
 
+The scanner skips a regex search that cannot match, using `src/regex/prefilter.rs`.
+It derives the text every match must contain (a literal run, or one of up to six
+alternatives such as the three backticks of a Markdown fence) and whether a
+match must start a line. Constructs it does not fully understand derive nothing.
+A skipped search reports no match, exactly as the engine would. To check a
+change, compare `examples/diff_tokens.rs` output before and after over a mixed
+corpus, and time it with `examples/bench_lines.rs`.
+
 Filename detection preserves exact extension mappings before falling back to a
 case-insensitive match. A registration for `.C` must not overwrite `.c`, nor
 `.M` overwrite `.m`. This applies to grammar file types, builder registrations,

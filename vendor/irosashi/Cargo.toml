@@ -49,6 +49,14 @@ name = "ansi"
 path = "examples/ansi.rs"
 
 [[example]]
+name = "diff_tokens"
+path = "examples/diff_tokens.rs"
+
+[[example]]
+name = "bench_lines"
+path = "examples/bench_lines.rs"
+
+[[example]]
 name = "custom_grammar"
 path = "examples/custom_grammar.rs"
 

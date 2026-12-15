@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::Error;
 use crate::regex::SearchOptions;
+use crate::regex::prefilter::Prefilter;
 use crate::regex::raw::{Regex, Region, Search};
 use crate::regex::store::RegexStore;
 
@@ -44,6 +45,8 @@ pub(crate) struct ScanStats {
     pub searches: u64,
     pub cache_hits: u64,
     pub engine_errors: u64,
+    /// Searches skipped because the pattern could not match.
+    pub prefilter_skips: u64,
 }
 
 /// The last search of one pattern: valid for the same line generation and options
@@ -59,6 +62,8 @@ struct SlotCache {
 
 struct Slot {
     regex: Arc<Regex>,
+    /// Skips searches that cannot match, such as a missing required literal.
+    prefilter: Option<Box<Prefilter>>,
     /// The search option bits that can change this pattern's result: `\A` reacts to
     /// `NOT_BEGIN_STRING`, `\G` to `NOT_BEGIN_POSITION`; other patterns to neither.
     anchor_bits: SearchOptions,
@@ -144,6 +149,9 @@ impl PatternTable {
                 }
                 self.slots.push(Slot {
                     regex,
+                    prefilter: Some(Prefilter::new(source))
+                        .filter(|prefilter| !prefilter.is_empty())
+                        .map(Box::new),
                     anchor_bits,
                     has_g_anchor,
                     cache: SlotCache::default(),
@@ -294,7 +302,16 @@ impl PatternTable {
         }
 
         stats.searches += 1;
-        let found = slot.regex.search(text, start, options.bits(), region);
+        let found = if slot
+            .prefilter
+            .as_ref()
+            .is_some_and(|prefilter| !prefilter.may_match(text, start, options))
+        {
+            stats.prefilter_skips += 1;
+            Search::NotFound
+        } else {
+            slot.regex.search(text, start, options.bits(), region)
+        };
         cache.generation = generation;
         cache.pos = start;
         cache.options = key_options;
