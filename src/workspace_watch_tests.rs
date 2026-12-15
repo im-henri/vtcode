@@ -335,6 +335,33 @@ fn compiler_output_bursts_keep_source_and_git_changes_exact_with_bounded_state()
 }
 
 #[test]
+fn a_compacted_folder_does_not_cover_siblings_that_share_its_name_prefix() {
+    let root = Path::new("workspace");
+    let create = |path: PathBuf| {
+        Ok(Event::new(EventKind::Create(notify::event::CreateKind::File)).add_path(path))
+    };
+    let mut burst = Burst::default();
+    for index in 0..2_000 {
+        burst.push(root, create(root.join(format!("out/object-{index}.o"))));
+    }
+    assert!(burst.subtrees.contains(&root.join("out")));
+    // Covered: inside the folder, directly and in a deeper output folder.
+    burst.push(root, create(root.join("out/late.o")));
+    burst.push(root, create(root.join("out/nested/late.o")));
+    // Not covered, though their text starts with the folder's.
+    let sibling = root.join("outer/kept.rs");
+    let same_stem = root.join("out.rs");
+    burst.push(root, create(sibling.clone()));
+    burst.push(root, create(same_stem.clone()));
+    assert!(!burst.event.rescan);
+    assert!(!burst.paths.contains(&root.join("out/late.o")));
+    assert!(!burst.paths.contains(&root.join("out/nested/late.o")));
+    assert!(burst.paths.contains(&sibling));
+    assert!(burst.paths.contains(&same_stem));
+    assert_eq!(burst.event.paths.len(), 3);
+}
+
+#[test]
 fn dispersed_output_directories_compact_without_swallowing_an_isolated_source_edit() {
     let root = Path::new("workspace");
     let mut burst = Burst::default();

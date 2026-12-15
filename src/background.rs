@@ -2144,6 +2144,9 @@ fn workspace_rules_path(root: &std::path::Path, path: &std::path::Path) -> bool 
     {
         return true;
     }
+    if !mentions(path, b".git") {
+        return false;
+    }
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
     };
@@ -2228,6 +2231,9 @@ fn is_ignored_workspace_event(root: &std::path::Path, path: &std::path::Path) ->
     if is_temporary_workspace_path(path) {
         return true;
     }
+    if !mentions(path, b".git") {
+        return false;
+    }
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
     };
@@ -2236,36 +2242,49 @@ fn is_ignored_workspace_event(root: &std::path::Path, path: &std::path::Path) ->
         .any(|component| component.as_os_str() == ".git")
 }
 
+/// Whether the path's text contains `needle` anywhere. A build writes
+/// thousands of files per second into the watched tree; one byte search
+/// clears ordinary paths before the component walks below, which only ever
+/// match names containing these markers.
+fn mentions(path: &std::path::Path, needle: &[u8]) -> bool {
+    memchr::memmem::find(path.as_os_str().as_encoded_bytes(), needle).is_some()
+}
+
 fn is_temporary_workspace_path(path: &std::path::Path) -> bool {
+    // Save, formatter and copy temporaries are all named `.vtcode-…`.
+    if !mentions(path, b".vtcode-") {
+        return false;
+    }
     crate::editor::is_save_temporary_path(path)
         || crate::formatters::is_temporary_path(path)
         || crate::fs_ops::is_copy_temporary_path(path)
 }
 
 fn is_git_metadata_event(root: &std::path::Path, path: &std::path::Path) -> bool {
-    path.strip_prefix(root).is_ok_and(|relative| {
-        let mut components = relative.components();
-        if !components
-            .by_ref()
-            .any(|component| component.as_os_str() == ".git")
-        {
-            return false;
-        }
-        // Object downloads and lock-file preparation do not change visible Git
-        // state. The subsequent index/ref/HEAD update is the invalidation.
-        if components.next().is_some_and(|component| {
-            matches!(
-                component.as_os_str().to_str(),
-                Some("objects" | "logs" | "COMMIT_EDITMSG")
-            )
-        }) {
-            return false;
-        }
-        !path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.ends_with(".lock"))
-    })
+    mentions(path, b".git")
+        && path.strip_prefix(root).is_ok_and(|relative| {
+            let mut components = relative.components();
+            if !components
+                .by_ref()
+                .any(|component| component.as_os_str() == ".git")
+            {
+                return false;
+            }
+            // Object downloads and lock-file preparation do not change visible Git
+            // state. The subsequent index/ref/HEAD update is the invalidation.
+            if components.next().is_some_and(|component| {
+                matches!(
+                    component.as_os_str().to_str(),
+                    Some("objects" | "logs" | "COMMIT_EDITMSG")
+                )
+            }) {
+                return false;
+            }
+            !path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".lock"))
+        })
 }
 
 pub(crate) fn workspace_path_is_watched(root: &std::path::Path, path: &std::path::Path) -> bool {

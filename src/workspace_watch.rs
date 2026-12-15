@@ -220,6 +220,10 @@ pub(crate) struct Burst {
     data: rustc_hash::FxHashSet<PathBuf>,
     git_paths: rustc_hash::FxHashSet<PathBuf>,
     subtrees: rustc_hash::FxHashSet<PathBuf>,
+    /// The subtree that covered the previous dropped path. A build writes
+    /// long runs of files into one output folder; checking it first avoids
+    /// hashing every ancestor of every event.
+    last_cover: Option<PathBuf>,
     activity: Option<(Instant, Instant)>,
 }
 impl Burst {
@@ -366,9 +370,7 @@ impl Burst {
         while index < self.event.paths.len() {
             let path = &self.event.paths[index];
             if !Self::exact_invalidation(path)
-                && path
-                    .ancestors()
-                    .any(|ancestor| self.subtrees.contains(ancestor))
+                && Self::covered(&self.subtrees, &mut self.last_cover, path)
             {
                 self.event.paths.swap_remove(index);
                 continue;
@@ -400,6 +402,40 @@ impl Burst {
         self.data.clear();
         self.git_paths.clear();
         self.subtrees.clear();
+        self.last_cover = None;
+    }
+
+    fn covered(
+        subtrees: &rustc_hash::FxHashSet<PathBuf>,
+        last_cover: &mut Option<PathBuf>,
+        path: &Path,
+    ) -> bool {
+        if subtrees.is_empty() {
+            return false;
+        }
+        // A byte prefix ending at a separator is a component prefix, so a hit
+        // here is a hit for the ancestor walk below; a miss falls through.
+        if let Some(cover) = last_cover.as_deref() {
+            let path = path.as_os_str().as_encoded_bytes();
+            let cover = cover.as_os_str().as_encoded_bytes();
+            if path.starts_with(cover)
+                && path
+                    .get(cover.len())
+                    .is_none_or(|byte| std::path::is_separator(char::from(*byte)))
+            {
+                return true;
+            }
+        }
+        match path
+            .ancestors()
+            .find(|ancestor| subtrees.contains(*ancestor))
+        {
+            Some(ancestor) => {
+                *last_cover = Some(ancestor.to_path_buf());
+                true
+            }
+            None => false,
+        }
     }
 
     fn exact_invalidation(path: &Path) -> bool {
@@ -412,6 +448,7 @@ impl Burst {
     }
 
     fn compact_paths(&mut self, root: &Path) {
+        self.last_cover = None;
         // First combine siblings. If changes span thousands of output folders,
         // combine those by workspace subtree. Isolated source edits stay exact.
         for top_level in [false, true] {
