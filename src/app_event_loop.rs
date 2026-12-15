@@ -4627,6 +4627,13 @@ fn refresh_caches(app: &mut App) {
                         } else {
                             crate::editor::UnsavedDiff::default()
                         };
+                        // Only the work above decides whether rich features
+                        // keep up with this file. Overrunning the deadline
+                        // turns highlighting off, so optional work below must
+                        // never count against it.
+                        if std::time::Instant::now() >= deadline {
+                            return None;
+                        }
                         // Optional: without it the gutter keeps the saved
                         // file's Git markers, as before this comparison.
                         let index_diff =
@@ -4657,7 +4664,6 @@ fn refresh_caches(app: &mut App) {
                         unsaved_diff,
                         index_diff,
                     )) = analysis
-                        && std::time::Instant::now() < deadline
                     {
                         crate::background::BackgroundResult::EditorAnalysis {
                             target: request_target,
