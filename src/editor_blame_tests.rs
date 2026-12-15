@@ -2958,3 +2958,71 @@ fn blame_navigation_keeps_unicode_separators_within_a_git_line() {
     });
     assert_eq!(app.editor().unwrap().cursor_line, 1);
 }
+
+/// Cross-checks blame with Git's on long-lived files of this repository:
+/// `cargo test --bin vtcode blame_matches_git_on_this_repository -- --ignored`.
+#[test]
+#[ignore = "needs this repository's history and the git command"]
+fn blame_matches_git_on_this_repository() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for file in [
+        "src/app_event_loop.rs",
+        "src/git_blame.rs",
+        "src/ui_editor.rs",
+        "Cargo.toml",
+        "README.md",
+    ] {
+        let head = git(&["show", &format!("HEAD:{file}")]);
+        let mut expected = Vec::new();
+        let porcelain = git(&["blame", "--porcelain", "HEAD", "--", file]);
+        let mut lines = porcelain.lines();
+        while let Some(line) = lines.next() {
+            let hash = line.split(' ').next().unwrap();
+            if hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                expected.push(hash.to_owned());
+                for line in lines.by_ref() {
+                    if line.starts_with('\t') {
+                        break;
+                    }
+                }
+            }
+        }
+        let started = std::time::Instant::now();
+        let document = git_blame::prepare(root.join(file), Rope::from_str(&head), None);
+        eprintln!("{file}: blame took {:?}", started.elapsed());
+        assert!(document.notice.is_none(), "{file}: {:?}", document.notice);
+        let actual: Vec<_> = document
+            .lines
+            .iter()
+            .filter_map(|line| match line {
+                git_blame::Line::Committed(commit) => Some(commit.hash.clone()),
+                git_blame::Line::Empty => None,
+                git_blame::Line::Uncommitted => Some("uncommitted".into()),
+            })
+            .collect();
+        let differing = actual.iter().zip(&expected).filter(|(a, b)| a != b).count();
+        assert_eq!(actual.len(), expected.len(), "{file}");
+        // libgit2's diff does not slide hunks like Git's indent heuristic,
+        // so a few equal lines (blank lines, braces) can take another commit.
+        for (line, (ours, git)) in actual.iter().zip(&expected).enumerate() {
+            if ours != git {
+                eprintln!("{file}:{} ours {ours} git {git}", line + 1);
+            }
+        }
+        assert!(
+            differing * 100 <= expected.len(),
+            "{file}: {differing} of {} lines differ",
+            expected.len()
+        );
+    }
+}

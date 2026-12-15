@@ -439,6 +439,10 @@ fn main() {
     // written, so the check repeats work (Git's own write-tree only checks
     // that objects exist). This covers the workbench and headless service.
     git2::opts::strict_object_creation(false);
+    // libgit2 also re-hashes every object it reads to verify its id. Git does
+    // that only in fsck and transfers; zlib still checks each object's data.
+    // Blame spent about a fifth of its time hashing blobs it had just read.
+    git2::opts::strict_hash_verification(false);
     match run_main() {
         Ok(None) => {}
         // The editor is gone and the terminal is restored at this point.

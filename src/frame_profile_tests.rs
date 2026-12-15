@@ -1551,6 +1551,7 @@ fn profile_source_control_actions() {
     // As main() configures libgit2.
     if std::env::var_os("VTCODE_PROFILE_STRICT").is_none() {
         git2::opts::strict_object_creation(false);
+        git2::opts::strict_hash_verification(false);
     }
     let mut app = App::new(root.clone());
     app.animation_settings = Default::default();

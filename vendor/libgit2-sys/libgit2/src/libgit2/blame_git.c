@@ -460,6 +460,23 @@ static git_blame__origin *find_origin(
 		git_diff_find_options findopts = GIT_DIFF_FIND_OPTIONS_INIT;
 		int i;
 
+		/*
+		 * VTCode patch: as in Git, a file that exists in the parent and was
+		 * modified there comes from the same path. Only a file missing from
+		 * the parent needs rename detection, which diffs the whole trees.
+		 * Doing that for every commit that touched the file dominated blame.
+		 */
+		for (i=0; i<(int)git_diff_num_deltas(difflist); i++) {
+			const git_diff_delta *delta = git_diff_get_delta(difflist, i);
+
+			if (delta->status == GIT_DELTA_MODIFIED &&
+			    !strcmp(delta->new_file.path, origin->path) &&
+			    !strcmp(delta->old_file.path, origin->path)) {
+				make_origin(&porigin, parent, origin->path);
+				goto cleanup;
+			}
+		}
+
 		/* Generate a full diff between the two trees */
 		git_diff_free(difflist);
 		diffopts.pathspec.count = 0;

@@ -26,3 +26,10 @@ Stash save retains the original index timestamp when diffing a copy of its
 entries. Otherwise the copied stat cache can hide edits that share the index's
 timestamp, and stash can reset those edits without saving them. Index load and
 copy failures also preserve their native error codes.
+
+Blame's `find_origin` in `libgit2/src/libgit2/blame_git.c` diffed the two
+whole trees and ran rename detection for every commit that modified the
+blamed file. As in Git, a file the path-limited diff reports as modified now
+takes its origin from the same path in the parent. Only a file missing from
+the parent still gets the whole-tree rename search. On a long-lived file in
+this repository, rename detection was about half of blame's time.
