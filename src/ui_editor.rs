@@ -2178,9 +2178,9 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
     let show_semantic_tokens = app.show_semantic_tokens
         && !app.lsp_semantic_tokens.is_empty()
         && app
-            .lsp_semantic_target
+            .lsp_semantic_document
             .as_ref()
-            .is_some_and(|target| target.matches(editor));
+            .is_some_and(|document| document.matches(editor));
     let mut semantic_color_cache = FxHashMap::default();
     let mut folded_rows = Vec::new();
 

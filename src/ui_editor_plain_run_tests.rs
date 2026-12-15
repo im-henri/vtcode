@@ -256,7 +256,7 @@ fn unwrapped_runs_preserve_input_frames_edits_undo_and_resize() {
 fn unwrapped_runs_stop_at_semantic_tokens_diagnostics_and_document_highlights() {
     let mut app = fixture(&SOURCE.repeat(5), true, false);
     app.show_semantic_tokens = true;
-    app.lsp_semantic_target = crate::lsp::SemanticTokenTarget::new(app.editor().unwrap(), 0);
+    app.lsp_semantic_document = crate::lsp::SemanticTokenDocument::new(app.editor().unwrap());
     let (client, _server) = crate::lsp::LspClient::test_pair("rust", &["*.rs"]);
     app.lsp_manager.clients.push(client);
     app.lsp_manager.semantic_token_legend = Some(lsp_types::SemanticTokensLegend {

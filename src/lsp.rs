@@ -88,28 +88,131 @@ pub(crate) struct DecodedSemanticToken {
 /// Cloning a Rope and checking its identity are constant-time operations.
 pub(crate) struct SemanticTokenTarget {
     pub(crate) request_id: i64,
-    path: PathBuf,
-    version: u64,
-    source: Rope,
+    pub(crate) document: SemanticTokenDocument,
 }
 
 impl SemanticTokenTarget {
     pub(crate) fn new(editor: &crate::editor::Editor, request_id: i64) -> Option<Self> {
         Some(Self {
             request_id,
+            document: SemanticTokenDocument::new(editor)?,
+        })
+    }
+
+    pub(crate) fn matches(&self, editor: &crate::editor::Editor) -> bool {
+        self.document.matches(editor)
+    }
+}
+
+/// The exact text that decoded semantic token positions describe.
+#[derive(Clone)]
+pub(crate) struct SemanticTokenDocument {
+    path: PathBuf,
+    version: u64,
+    source: Rope,
+}
+
+/// Up to this size, shown semantic tokens follow edits until fresh ones
+/// arrive. Comparing snapshots is a walk over the changed chunks.
+const MAX_FOLLOWED_SEMANTIC_BYTES: usize = 4 * 1024 * 1024;
+
+impl SemanticTokenDocument {
+    pub(crate) fn new(editor: &crate::editor::Editor) -> Option<Self> {
+        Some(Self {
             path: editor.file_path.clone()?,
             version: editor.content_version,
             source: editor.rope.clone(),
         })
     }
 
-    pub(crate) fn matches(&self, editor: &crate::editor::Editor) -> bool {
-        self.version == editor.content_version
-            && self.source.is_instance(&editor.rope)
-            && editor.file_path.as_ref() == Some(&self.path)
+    fn eligible(&self, editor: &crate::editor::Editor) -> bool {
+        editor.file_path.as_ref() == Some(&self.path)
             && !editor.bg_loading
             && !editor.large_file_mode
             && editor.blame.revision.is_none()
+    }
+
+    pub(crate) fn matches(&self, editor: &crate::editor::Editor) -> bool {
+        self.version == editor.content_version
+            && self.source.is_instance(&editor.rope)
+            && self.eligible(editor)
+    }
+
+    /// Move `tokens` onto the editor's current text, as editors do while the
+    /// server works on fresh ones: tokens after an edit shift with it, and
+    /// only those the edit touched are dropped. Returns false when the tokens
+    /// cannot describe this editor at all.
+    pub(crate) fn follow(
+        &mut self,
+        editor: &crate::editor::Editor,
+        tokens: &mut Vec<DecodedSemanticToken>,
+    ) -> bool {
+        if self.matches(editor) {
+            return true;
+        }
+        if !self.eligible(editor)
+            || self.source.len_bytes().max(editor.rope.len_bytes()) > MAX_FOLLOWED_SEMANTIC_BYTES
+        {
+            return false;
+        }
+        let new = &editor.rope;
+        let (old_lines, new_lines) =
+            crate::rope_changes::changed_lines(&self.source, new, &|| false)
+                .expect("comparison is never cancelled");
+        let delta = new_lines.len() as i64 - old_lines.len() as i64;
+        // Typing within one line keeps the tokens before and after the edit.
+        let same_line = (old_lines.len() == 1 && new_lines.len() == 1).then(|| {
+            let old = self.source.line(old_lines.start);
+            let new = new.line(new_lines.start);
+            let prefix = old
+                .chars()
+                .zip(new.chars())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let room = old.len_chars().min(new.len_chars()) - prefix;
+            let suffix = old
+                .chars_at(old.len_chars())
+                .reversed()
+                .zip(new.chars_at(new.len_chars()).reversed())
+                .take(room)
+                .take_while(|(a, b)| a == b)
+                .count();
+            let old_end = old.len_chars() - suffix;
+            (
+                old_lines.start as u32,
+                prefix,
+                old_end,
+                new.len_chars() as i64 - old.len_chars() as i64,
+            )
+        });
+        tokens.retain_mut(|token| {
+            let line = token.line as usize;
+            if line < old_lines.start {
+                return true;
+            }
+            if line >= old_lines.end {
+                token.line = (line as i64 + delta) as u32;
+                return true;
+            }
+            let Some((_, prefix, old_end, shift)) = same_line else {
+                return false;
+            };
+            let (start, end) = (
+                token.start_char as usize,
+                (token.start_char + token.length) as usize,
+            );
+            if end <= prefix {
+                true
+            } else if start >= old_end {
+                token.start_char = (start as i64 + shift) as u32;
+                true
+            } else {
+                false
+            }
+        });
+        self.version = editor.content_version;
+        self.source = new.clone();
+        true
     }
 }
 

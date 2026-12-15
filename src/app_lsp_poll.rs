@@ -108,18 +108,41 @@ fn request_passive_document_feedback(app: &mut App, historical: bool, needs_redr
     }
 }
 
+/// Keep shown semantic tokens on their text while the server catches up
+/// with edits. Tokens of another document, or of a view that never shows
+/// them, are dropped. Returns whether the shown tokens changed.
+pub(crate) fn follow_semantic_tokens(app: &mut App) -> bool {
+    let Some(document) = app.lsp_semantic_document.as_mut() else {
+        return false;
+    };
+    let shown = !app.lsp_semantic_tokens.is_empty();
+    let editor = app.tabs.get(app.active_tab).filter(|tab| {
+        app.show_semantic_tokens
+            && tab.kind != crate::app::TabKind::GitRevision
+            && app.diff_tabs.blame_files_for_tab(tab).is_none()
+    });
+    if editor.is_some_and(|tab| document.matches(&tab.editor)) {
+        return false;
+    }
+    if editor.is_some_and(|tab| document.follow(&tab.editor, &mut app.lsp_semantic_tokens)) {
+        return shown;
+    }
+    app.lsp_semantic_document = None;
+    app.lsp_semantic_tokens.clear();
+    shown
+}
+
 fn poll_semantic_tokens(app: &mut App, historical: bool, needs_redraw: &mut bool) {
-    // Drop both pending and published positions before the new editor can
-    // claim a buffered reply. The version counter is local to each editor.
+    // Drop a pending request before the new editor can claim a buffered
+    // reply. The version counter is local to each editor.
     if let Some(target) = &app.lsp_semantic_target
         && (historical
             || !app.show_semantic_tokens
             || !app.editor().is_some_and(|e| target.matches(e)))
     {
-        *needs_redraw |= !app.lsp_semantic_tokens.is_empty();
         app.invalidate_semantic_tokens();
-        app.lsp_semantic_tokens.clear();
     }
+    *needs_redraw |= follow_semantic_tokens(app);
     if std::mem::take(&mut app.lsp_manager.semantic_tokens_dirty) {
         let response = app.lsp_manager.semantic_tokens_response.take();
         if let (Some(response), Some(id), Some(target)) = (
@@ -155,7 +178,7 @@ fn poll_semantic_tokens(app: &mut App, historical: bool, needs_redraw: &mut bool
         && app.lsp_manager.request_semantic_tokens_full(path)
         && let Some(id) = app.lsp_manager.active_semantic_tokens_id
     {
-        app.lsp_semantic_tokens.clear();
+        // Shown tokens stay until the reply replaces them.
         app.lsp_semantic_target = crate::lsp::SemanticTokenTarget::new(editor, id);
     }
 }

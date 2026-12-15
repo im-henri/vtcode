@@ -1029,6 +1029,8 @@ pub(crate) struct App {
     pub show_inlay_hints: bool,
     /// Decoded semantic tokens for the current file (line, start_char, length, type_idx, modifiers)
     pub lsp_semantic_tokens: Vec<crate::lsp::DecodedSemanticToken>,
+    /// The text `lsp_semantic_tokens` describe. Edits move them along.
+    pub(crate) lsp_semantic_document: Option<crate::lsp::SemanticTokenDocument>,
     /// Owns the outstanding request, worker reply and published token positions.
     pub(crate) lsp_semantic_target: Option<crate::lsp::SemanticTokenTarget>,
     /// Whether semantic token highlighting is enabled
@@ -2063,6 +2065,7 @@ impl App {
             lsp_inlay_hint_last_version: u64::MAX,
             show_inlay_hints: true,
             lsp_semantic_tokens: Vec::new(),
+            lsp_semantic_document: None,
             lsp_semantic_target: None,
             show_semantic_tokens: true,
             lsp_document_highlights: Vec::new(),
@@ -4814,6 +4817,10 @@ impl App {
                             })
                         {
                             self.lsp_semantic_tokens = tokens;
+                            self.lsp_semantic_document = self
+                                .lsp_semantic_target
+                                .as_ref()
+                                .map(|target| target.document.clone());
                             has_visual_changes = true;
                         } else {
                             self.lsp_semantic_target = None;

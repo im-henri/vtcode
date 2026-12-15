@@ -4470,6 +4470,8 @@ fn refresh_caches(app: &mut App) {
     }
     app.refresh_wrap_layout_async();
     app.refresh_visible_highlights_async();
+    // A frame can come before the next LSP poll.
+    crate::app_lsp_poll::follow_semantic_tokens(app);
 
     // Content-derived caches are computed on a worker while the UI keeps
     // rendering the previous cache. Large-file mode skips this pass, and a

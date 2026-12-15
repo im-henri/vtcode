@@ -1329,5 +1329,50 @@ fn semantic_tokens_retire_on_edits_and_reopening_the_same_path() {
     );
     poll(&mut app);
     assert!(app.lsp_semantic_target.is_none());
+    // The text is unchanged, so its colors stay until the next reply.
+    assert_eq!(
+        semantic_cell(&mut app, false),
+        ratatui::style::Color::Rgb(15, 140, 230)
+    );
+}
+
+#[test]
+fn semantic_colors_move_with_edits_until_fresh_tokens_arrive() {
+    let (mut app, server, _dir) = semantic_fixture();
+    poll(&mut app);
+    let first = request_id(&server.take_messages(), SEMANTIC);
+    // `value` on lines 1 and 3.
+    server.respond(json!({"id":first,"result":{"data":[1,4,5,0,0, 2,4,5,0,0]}}));
+    poll(&mut app);
+    app.wait_for_background(Duration::from_secs(5), |a| {
+        !a.lsp_semantic_tokens.is_empty()
+    });
+    let token = |app: &App, index: usize| {
+        let token = &app.lsp_semantic_tokens[index];
+        (token.line, token.start_char, token.length)
+    };
+    let editor = app.editor_mut().unwrap();
+    editor.set_cursor_without_scrolling(0, 0);
+    editor.insert_line_above();
+    app.last_edit_time = Instant::now();
+    poll(&mut app);
+    let editor = app.editor_mut().unwrap();
+    editor.set_cursor_without_scrolling(2, 0);
+    editor.insert_char('x');
+    app.last_edit_time = Instant::now();
+    poll(&mut app);
+    // A new line above shifts both; typing before `value` moves it right.
+    assert_eq!(token(&app, 0), (2, 5, 5));
+    assert_eq!(token(&app, 1), (4, 4, 5));
+    let editor = app.editor_mut().unwrap();
+    editor.set_cursor_without_scrolling(4, 6);
+    editor.insert_char('x');
+    poll(&mut app);
+    // Typing inside a token drops just that one.
+    assert_eq!(app.lsp_semantic_tokens.len(), 1);
+    assert_eq!(token(&app, 0), (2, 5, 5));
+    // The same text in another file never shows these colors.
+    app.active_tab = 1;
+    poll(&mut app);
     assert!(app.lsp_semantic_tokens.is_empty());
 }
