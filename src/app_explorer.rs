@@ -33,6 +33,13 @@ impl App {
         if !self.explorer_contains_file_path(path) {
             return;
         }
+        // The tree selection follows the active editor. An older click must not
+        // keep its highlight, which would hide the active file's fallback one.
+        if !self.explorer_multi_selected.iter().any(|p| p == path) {
+            // Fields, not clear_explorer_selection(): `path` borrows the tab.
+            self.explorer_multi_selected.clear();
+            self.explorer_selection_anchor = None;
+        }
         // A tab change and a sidebar switch can ask for the same reveal.
         if self.bg_explorer_refresh_running && self.explorer.is_reveal_pending(path) {
             return;

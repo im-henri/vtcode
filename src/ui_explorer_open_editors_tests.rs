@@ -204,6 +204,58 @@ fn explorer_tree_selection_takes_precedence_over_the_active_file_and_cursor() {
 }
 
 #[test]
+fn switching_editors_moves_the_explorer_highlight_from_an_older_click_to_the_active_file() {
+    use crate::{app::ActivePane, theme_workbench::ColorLayer};
+
+    let area = Rect::new(0, 0, 40, 14);
+    let mut app = fixture(2);
+    app.show_open_editors = false;
+    let root = app.explorer.root.clone();
+    app.tabs[0].editor.file_path = Some(root.join("a.rs"));
+    app.tabs[1].editor.file_path = Some(root.join("b.rs"));
+    app.explorer.set_test_entries(
+        ["a.rs", "b.rs", "c.rs"]
+            .into_iter()
+            .map(|name| FileEntry {
+                path: root.join(name),
+                name: name.into(),
+                is_dir: false,
+                depth: 0,
+                expanded: false,
+                git_status: GitStatus::Unmodified,
+                git_status_summary: Default::default(),
+            })
+            .collect(),
+    );
+    let inactive = Color::Rgb(50, 60, 70);
+    let normal = app.colors.bg_sidebar;
+    app.colors.ui.list_inactive_background = ColorLayer::opaque(inactive);
+    let backgrounds = |app: &mut App| {
+        let buffer = draw(app, area);
+        let tree = explorer_tree_content_area(app, area);
+        ["a.rs", "b.rs", "c.rs"].map(|name| buffer[(tree.x, row_for(&buffer, tree, name))].bg)
+    };
+
+    // a.rs was opened by an Explorer click, then focus went to the editor.
+    app.active_tab = 0;
+    app.set_explorer_single_selection(0);
+    app.active_pane = ActivePane::Editor;
+    assert_eq!(backgrounds(&mut app), [inactive, normal, normal]);
+
+    // Switching tabs from outside the Explorer moves the highlight with it.
+    app.active_tab = 1;
+    app.reveal_active_file_in_explorer();
+    assert_eq!(backgrounds(&mut app), [normal, inactive, normal]);
+
+    // A selection that already holds the active file is kept as it is.
+    app.set_explorer_single_selection(2);
+    app.toggle_explorer_selection(1);
+    app.reveal_active_file_in_explorer();
+    assert_eq!(app.explorer_multi_selected.len(), 2);
+    assert_eq!(backgrounds(&mut app), [normal, inactive, inactive]);
+}
+
+#[test]
 fn explorer_preview_keeps_the_clicked_file_in_place_for_the_second_click() {
     let workspace = tempfile::tempdir().unwrap();
     for index in 0..40 {
