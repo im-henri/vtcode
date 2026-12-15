@@ -8,6 +8,23 @@ use ropey::Rope;
 const MAX_ROWS: usize = 1_024;
 const MAX_COLUMNS: usize = 128;
 const MAX_INDENT_CHARS: usize = 4_096;
+// Composed minimap rows: a few screens of them, cleared when full.
+const MAX_BANDS: usize = 512;
+
+/// The source lines of one minimap row and their braille dot rows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct BandKey {
+    len: u8,
+    samples: [(usize, u8); 4],
+}
+
+impl BandKey {
+    fn lines(&self) -> impl Iterator<Item = usize> + '_ {
+        self.samples[..usize::from(self.len)]
+            .iter()
+            .map(|&(line, _)| line)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Glyph {
@@ -82,6 +99,9 @@ pub(crate) struct MinimapCache {
     rows: LineLru<Vec<Sample>>,
     scratch: Vec<Sample>,
     band: Vec<MiniCell>,
+    /// Each minimap row composed from its source rows. Every frame used to
+    /// recompose every row, though moving the caret or typing changes few.
+    bands: rustc_hash::FxHashMap<BandKey, Vec<MiniCell>>,
     #[cfg(test)]
     pub(super) builds: usize,
     #[cfg(test)]
@@ -93,6 +113,7 @@ impl MinimapCache {
         self.source = None;
         self.dirty = None;
         self.rows.clear();
+        self.bands.clear();
     }
 
     pub(crate) fn mark_dirty(&mut self, start: usize, end: usize) {
@@ -129,12 +150,19 @@ impl MinimapCache {
                 for line in start..=end {
                     self.rows.remove(line);
                 }
+                self.bands
+                    .retain(|key, _| key.lines().all(|line| line < start || line > end));
             } else {
                 self.rows
                     .retain(|(&line, _)| line < start || (!shifted && line > end));
+                self.bands.retain(|key, _| {
+                    key.lines()
+                        .all(|line| line < start || (!shifted && line > end))
+                });
             }
         } else {
             self.rows.clear();
+            self.bands.clear();
         }
         self.dirty = None;
         self.columns = columns;
@@ -170,6 +198,41 @@ impl MinimapCache {
     }
 
     pub(super) fn band(
+        &mut self,
+        rope: &Rope,
+        samples: impl IntoIterator<Item = (usize, u8)>,
+    ) -> &[MiniCell] {
+        let mut key = BandKey {
+            len: 0,
+            samples: [(0, 0); 4],
+        };
+        let mut samples = samples.into_iter();
+        let mut cacheable = self.columns <= MAX_COLUMNS;
+        for sample in samples.by_ref() {
+            if usize::from(key.len) == key.samples.len() {
+                cacheable = false;
+                break;
+            }
+            key.samples[usize::from(key.len)] = sample;
+            key.len += 1;
+        }
+        if !cacheable {
+            let known = key.samples[..usize::from(key.len)].to_vec();
+            return self.compose(rope, known.into_iter().chain(samples));
+        }
+        if !self.bands.contains_key(&key) {
+            if self.bands.len() >= MAX_BANDS {
+                self.bands.clear();
+            }
+            let band = self
+                .compose(rope, key.samples[..usize::from(key.len)].iter().copied())
+                .to_vec();
+            self.bands.insert(key, band);
+        }
+        &self.bands[&key]
+    }
+
+    fn compose(
         &mut self,
         rope: &Rope,
         samples: impl IntoIterator<Item = (usize, u8)>,
@@ -255,6 +318,36 @@ impl MinimapCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composed_rows_follow_edits_in_place_and_shifting_lines() {
+        let samples = |start: usize| (start..start + 4).zip([0x09, 0x12, 0x24, 0xc0]);
+        let assert_fresh = |cache: &mut MinimapCache, rope: &Rope| {
+            let mut fresh = MinimapCache::default();
+            fresh.synchronize(rope, 12, 4);
+            for start in (0..rope.len_lines().saturating_sub(4)).step_by(4) {
+                assert_eq!(
+                    cache.band(rope, samples(start)),
+                    fresh.band(rope, samples(start)),
+                    "row starting at line {start}"
+                );
+            }
+        };
+        let mut rope = Rope::from_str(&"let value = 1;\n".repeat(64));
+        let mut cache = MinimapCache::default();
+        cache.synchronize(&rope, 12, 4);
+        assert_fresh(&mut cache, &rope);
+        let line = rope.line_to_char(9);
+        rope.remove(line..rope.line_to_char(10));
+        rope.insert(line, "    \"text\" 42\n");
+        cache.mark_dirty(9, 9);
+        cache.synchronize(&rope, 12, 4);
+        assert_fresh(&mut cache, &rope);
+        rope.insert(rope.line_to_char(2), "x\n");
+        cache.mark_dirty(2, 3);
+        cache.synchronize(&rope, 12, 4);
+        assert_fresh(&mut cache, &rope);
+    }
 
     #[test]
     fn minimap_reuses_rows_and_only_decodes_edit_neighbors() {
