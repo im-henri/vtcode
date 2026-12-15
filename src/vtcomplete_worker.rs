@@ -564,6 +564,7 @@ struct CompletionCache {
     words: word_index::WordIndex,
     prediction: prediction::Cache,
     edit_history: edit_history::Cache,
+    observations: ObservationCache,
 }
 
 impl CompletionCache {
@@ -615,10 +616,39 @@ struct LocalObservation {
     context: ContextKey,
 }
 
-fn local_observations(
-    text: &str,
-    candidates: &FxHashMap<String, VtCompleteCandidate>,
-) -> Vec<LocalObservation> {
+/// How each word of a line is used, whatever the request's candidates are.
+/// Nearby lines rarely change between keystrokes, so their analysis is kept
+/// by line text; each request filters it by its own candidates, exactly as
+/// the per-request analysis did.
+#[derive(Default)]
+struct ObservationCache {
+    lines: FxHashMap<u64, (Box<str>, Vec<LocalObservation>)>,
+}
+
+impl ObservationCache {
+    const MAX_LINES: usize = 2048;
+
+    fn line(&mut self, text: &str) -> &[LocalObservation] {
+        use std::hash::{BuildHasher, Hasher};
+        let mut hasher = rustc_hash::FxBuildHasher.build_hasher();
+        hasher.write(text.as_bytes());
+        let hash = hasher.finish();
+        if self
+            .lines
+            .get(&hash)
+            .is_none_or(|(cached, _)| &**cached != text)
+        {
+            if self.lines.len() >= Self::MAX_LINES {
+                self.lines.clear();
+            }
+            self.lines
+                .insert(hash, (text.into(), local_observations(text)));
+        }
+        &self.lines[&hash].1
+    }
+}
+
+fn local_observations(text: &str) -> Vec<LocalObservation> {
     use crate::completion_context::{Analyzer, Event};
     let mut analyzer = Analyzer::default();
     let mut observed: Vec<LocalObservation> = Vec::new();
@@ -629,7 +659,6 @@ fn local_observations(
             context,
             offset,
         } = event
-            && candidates.contains_key(word)
         {
             while positions.peek().is_some_and(|&(at, _)| at < offset) {
                 positions.next();
@@ -733,6 +762,7 @@ fn scan_document(
     context_bytes: &mut usize,
     domain: crate::completion_context::Domain,
     key: &ContextKey,
+    observations: &mut ObservationCache,
     cancelled: &impl Fn() -> bool,
 ) -> Option<()> {
     let mut word = String::new();
@@ -759,6 +789,7 @@ fn scan_document(
             context_bytes,
             domain,
             key,
+            observations,
         );
     }
     Some(())
@@ -787,6 +818,7 @@ fn scan_indexed(
     context_bytes: &mut usize,
     domain: crate::completion_context::Domain,
     key: &ContextKey,
+    observations: &mut ObservationCache,
     cancelled: &impl Fn() -> bool,
 ) -> Option<bool> {
     let deferred = scores.deferred_candidates;
@@ -825,6 +857,7 @@ fn scan_indexed(
                 context_bytes,
                 domain,
                 key,
+                observations,
             );
             continue;
         }
@@ -851,6 +884,7 @@ fn scan_indexed(
                 context_bytes,
                 domain,
                 key,
+                observations,
             );
         }
     }
@@ -911,6 +945,7 @@ fn observe_nearby(
     context_bytes: &mut usize,
     domain: crate::completion_context::Domain,
     key: &ContextKey,
+    observations: &mut ObservationCache,
 ) {
     if distance >= 128
         || source.len_bytes() > 4096
@@ -919,8 +954,22 @@ fn observe_nearby(
         return;
     }
     *context_bytes += source.len_bytes();
-    for observed in local_observations(&source.to_string(), &scores.matches) {
-        let item = evidence.entry(observed.word).or_default();
+    if scores.matches.is_empty() {
+        return;
+    }
+    let owned;
+    let text = match source.as_str() {
+        Some(text) => text,
+        None => {
+            owned = source.to_string();
+            &owned
+        }
+    };
+    for observed in observations.line(text) {
+        if !scores.matches.contains_key(&observed.word) {
+            continue;
+        }
+        let item = evidence.entry(observed.word.clone()).or_default();
         item.local = true;
         item.local_context_score = 170;
         if observed.domain == domain {
@@ -1041,6 +1090,7 @@ fn compute_contextual_invoked(
             &mut context_bytes,
             domain,
             &key,
+            &mut cache.observations,
             &cancelled,
         )? {
             true
@@ -1064,6 +1114,7 @@ fn compute_contextual_invoked(
             &mut context_bytes,
             domain,
             &key,
+            &mut cache.observations,
             &cancelled,
         )?;
     }

@@ -197,12 +197,13 @@ pub(crate) fn prepare_cancellable(
                 notice: previous.notice.clone(),
             });
         }
-        let mut options = git2::BlameOptions::new();
-        options.newest_commit(head.id());
-        check_cancelled()?;
-        let blame = repository
-            .blame_file(&relative, Some(&mut options))
-            .map_err(|e| format!("Could not load Git blame: {e}"))?;
+        let base = head_blame(
+            &repository,
+            &relative,
+            head.id(),
+            entry.id(),
+            &check_cancelled,
+        )?;
         check_cancelled()?;
         let text = rope.to_string();
         // Map unchanged buffer lines to the pinned HEAD's exact line numbers.
@@ -229,12 +230,17 @@ pub(crate) fn prepare_cancellable(
                 source_lines[new] = Some(old);
             }
         }
-        let mut commits = FxHashMap::default();
-        let mut lines = Vec::with_capacity(rope.len_lines());
-        let mut commit_lines = Vec::with_capacity(rope.len_lines());
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |time| time.as_secs() as i64);
+        // The HEAD blame is shared between edits; only relative ages move.
+        let commits: Vec<Arc<Commit>> = base
+            .commits
+            .iter()
+            .map(|(commit, timestamp)| commit.with_age(App::format_time_ago(now, *timestamp)))
+            .collect();
+        let mut lines = Vec::with_capacity(rope.len_lines());
+        let mut commit_lines = Vec::with_capacity(rope.len_lines());
         let mut git_line = 0;
         for line in 0..rope.len_lines() {
             check_cancelled()?;
@@ -251,54 +257,16 @@ pub(crate) fn prepare_cancellable(
                 commit_lines.push(None);
                 continue;
             }
-            let Some(hunk) = original_line.and_then(|line| blame.get_line(line + 1)) else {
+            let Some((commit, original)) = original_line
+                .and_then(|line| base.lines.get(line).copied())
+                .flatten()
+            else {
                 lines.push(Line::Uncommitted);
                 commit_lines.push(None);
                 continue;
             };
-            let id = hunk.final_commit_id();
-            if id.is_zero() {
-                lines.push(Line::Uncommitted);
-                commit_lines.push(None);
-                continue;
-            }
-            let commit = commits.entry(id).or_insert_with(|| {
-                let signature = hunk.final_signature();
-                let info = repository.find_commit(id).ok();
-                let time = info
-                    .as_ref()
-                    .map_or_else(|| signature.when(), |commit| commit.time());
-                let timestamp = time.seconds();
-                let date = commit_date(time);
-                let summary = info
-                    .as_ref()
-                    .and_then(|commit| commit.summary())
-                    .map_or_else(|| "Untitled commit".into(), |text| clean(text, 256));
-                let message = info
-                    .as_ref()
-                    .and_then(|commit| commit.message())
-                    .map_or_else(String::new, |text| clean(text, usize::MAX));
-                Arc::new(Commit {
-                    hash: id.to_string(),
-                    parent_hash: info
-                        .as_ref()
-                        .and_then(|commit| commit.parent_ids().next())
-                        .map(|id| id.to_string()),
-                    author: clean(signature.name().unwrap_or("Unknown"), 256),
-                    email: clean(signature.email().unwrap_or(""), 256),
-                    age: App::format_time_ago(now, timestamp),
-                    date,
-                    committed_at: format_commit_time(time, "%Y-%m-%d %H:%M:%S %:z"),
-                    summary,
-                    path: hunk.path().unwrap_or(&relative).to_path_buf(),
-                    message,
-                })
-            });
-            lines.push(Line::Committed(Arc::clone(commit)));
-            commit_lines.push(original_line.map(|line| {
-                hunk.orig_start_line().saturating_sub(1)
-                    + (line + 1).saturating_sub(hunk.final_start_line())
-            }));
+            lines.push(Line::Committed(Arc::clone(&commits[commit as usize])));
+            commit_lines.push(Some(original));
         }
         Ok(Document {
             path: path.clone(),
@@ -319,6 +287,146 @@ pub(crate) fn prepare_cancellable(
         commit_lines: Vec::new(),
         notice: Some(notice),
     })
+}
+
+/// libgit2's blame of one file at one commit. It depends only on the commit
+/// and path, so edits reuse it and only redo the cheap buffer-to-HEAD mapping.
+/// Before this cache, every edit pause re-walked the history with rename
+/// detection (hundreds of millions of cycles for a long-lived file).
+struct HeadBlame {
+    /// Each commit with its timestamp, so relative ages can be refreshed.
+    commits: Vec<(Arc<Commit>, i64)>,
+    /// Per HEAD line (0-based): commit index and the line in that commit.
+    lines: Vec<Option<(u32, usize)>>,
+}
+
+type HeadBlameKey = (PathBuf, PathBuf, git2::Oid, git2::Oid);
+
+const HEAD_BLAME_CACHE_ENTRIES: usize = 8;
+
+#[cfg(test)]
+thread_local! {
+    /// libgit2 history walks run by this thread.
+    pub(crate) static HISTORY_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+static HEAD_BLAMES: std::sync::Mutex<Vec<(HeadBlameKey, Arc<HeadBlame>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn head_blame(
+    repository: &git2::Repository,
+    relative: &std::path::Path,
+    head: git2::Oid,
+    blob: git2::Oid,
+    check_cancelled: &dyn Fn() -> Result<(), String>,
+) -> Result<Arc<HeadBlame>, String> {
+    let key: HeadBlameKey = (
+        repository.path().to_path_buf(),
+        relative.to_path_buf(),
+        head,
+        blob,
+    );
+    {
+        let mut cache = HEAD_BLAMES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(index) = cache.iter().position(|(cached, _)| *cached == key) {
+            let entry = cache.remove(index);
+            let blame = Arc::clone(&entry.1);
+            cache.push(entry);
+            return Ok(blame);
+        }
+    }
+    let mut options = git2::BlameOptions::new();
+    options.newest_commit(head);
+    check_cancelled()?;
+    #[cfg(test)]
+    HISTORY_WALKS.set(HISTORY_WALKS.get() + 1);
+    let blame = repository
+        .blame_file(relative, Some(&mut options))
+        .map_err(|e| format!("Could not load Git blame: {e}"))?;
+    check_cancelled()?;
+    let mut indices = FxHashMap::default();
+    let mut commits = Vec::new();
+    let mut lines = Vec::new();
+    for hunk in blame.iter() {
+        let id = hunk.final_commit_id();
+        let start = hunk.final_start_line().saturating_sub(1);
+        if lines.len() < start {
+            lines.resize(start, None);
+        }
+        if id.is_zero() {
+            lines.resize(start + hunk.lines_in_hunk(), None);
+            continue;
+        }
+        let index = *indices.entry(id).or_insert_with(|| {
+            let signature = hunk.final_signature();
+            let info = repository.find_commit(id).ok();
+            let time = info
+                .as_ref()
+                .map_or_else(|| signature.when(), |commit| commit.time());
+            let summary = info
+                .as_ref()
+                .and_then(|commit| commit.summary())
+                .map_or_else(|| "Untitled commit".into(), |text| clean(text, 256));
+            let message = info
+                .as_ref()
+                .and_then(|commit| commit.message())
+                .map_or_else(String::new, |text| clean(text, usize::MAX));
+            commits.push((
+                Arc::new(Commit {
+                    hash: id.to_string(),
+                    parent_hash: info
+                        .as_ref()
+                        .and_then(|commit| commit.parent_ids().next())
+                        .map(|id| id.to_string()),
+                    author: clean(signature.name().unwrap_or("Unknown"), 256),
+                    email: clean(signature.email().unwrap_or(""), 256),
+                    age: String::new(),
+                    date: commit_date(time),
+                    committed_at: format_commit_time(time, "%Y-%m-%d %H:%M:%S %:z"),
+                    summary,
+                    path: hunk.path().unwrap_or(relative).to_path_buf(),
+                    message,
+                }),
+                time.seconds(),
+            ));
+            (commits.len() - 1) as u32
+        });
+        let original = hunk.orig_start_line().saturating_sub(1);
+        lines.resize(start, None);
+        lines.extend((0..hunk.lines_in_hunk()).map(|offset| Some((index, original + offset))));
+    }
+    let blame = Arc::new(HeadBlame { commits, lines });
+    let mut cache = HEAD_BLAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= HEAD_BLAME_CACHE_ENTRIES {
+        cache.remove(0);
+    }
+    cache.push((key, Arc::clone(&blame)));
+    Ok(blame)
+}
+
+impl Commit {
+    /// Shares the commit when its relative age has not changed.
+    fn with_age(self: &Arc<Self>, age: String) -> Arc<Self> {
+        if self.age == age {
+            return Arc::clone(self);
+        }
+        Arc::new(Self {
+            hash: self.hash.clone(),
+            parent_hash: self.parent_hash.clone(),
+            author: self.author.clone(),
+            email: self.email.clone(),
+            age,
+            date: self.date.clone(),
+            committed_at: self.committed_at.clone(),
+            summary: self.summary.clone(),
+            path: self.path.clone(),
+            message: self.message.clone(),
+        })
+    }
 }
 
 pub(crate) fn prepare_head(

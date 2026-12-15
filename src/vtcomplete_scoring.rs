@@ -1,4 +1,4 @@
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::fuzzy_score::{FuzzyScoreOutcome, FuzzyWorkBudget, FuzzyWorkLimits, PreparedFuzzyScore};
 
@@ -10,6 +10,73 @@ pub(super) const MAX_REJECTED_WORDS: usize = 4096;
 pub(super) const MAX_REJECTED_BYTES: usize = 256 * 1024;
 const MAX_DEFERRED_WORDS: usize = 256;
 const MAX_DEFERRED_BYTES: usize = 64 * 1024;
+
+/// A set of words stored in one arena: remembering a word costs no allocation
+/// of its own. Each request used to box every rejected candidate separately.
+#[derive(Clone, Default)]
+pub(super) struct WordSet {
+    text: String,
+    /// (start, length, next entry with the same hash + 1, or 0).
+    entries: Vec<(u32, u32, u32)>,
+    heads: FxHashMap<u64, u32>,
+}
+
+impl WordSet {
+    fn hash(word: &str) -> u64 {
+        use std::hash::{BuildHasher, Hasher};
+        let mut hasher = rustc_hash::FxBuildHasher.build_hasher();
+        hasher.write(word.as_bytes());
+        hasher.finish()
+    }
+
+    fn find(&self, hash: u64, word: &str) -> bool {
+        let mut next = self.heads.get(&hash).copied().unwrap_or(0);
+        while next != 0 {
+            let (start, len, following) = self.entries[next as usize - 1];
+            if &self.text[start as usize..(start + len) as usize] == word {
+                return true;
+            }
+            next = following;
+        }
+        false
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(super) fn contains(&self, word: &str) -> bool {
+        !self.entries.is_empty() && self.find(Self::hash(word), word)
+    }
+
+    /// Adds `word`; returns whether it was new.
+    pub(super) fn insert(&mut self, word: &str) -> bool {
+        let hash = Self::hash(word);
+        if self.find(hash, word) {
+            return false;
+        }
+        let start = self.text.len() as u32;
+        self.text.push_str(word);
+        let following = self.heads.insert(hash, self.entries.len() as u32 + 1);
+        self.entries
+            .push((start, word.len() as u32, following.unwrap_or(0)));
+        true
+    }
+}
+
+/// Returns a borrowed scratch string to its owner when scoring ends.
+struct LowerBuffer<'a>(String, &'a mut String);
+
+impl Drop for LowerBuffer<'_> {
+    fn drop(&mut self) {
+        std::mem::swap(self.1, &mut self.0);
+    }
+}
 
 pub(super) fn work_limits() -> FuzzyWorkLimits {
     FuzzyWorkLimits {
@@ -72,9 +139,11 @@ pub(super) struct Scores<'a> {
     pub(super) budget: FuzzyWorkBudget,
     keyword_budget: FuzzyWorkBudget,
     pub(super) matches: FxHashMap<String, VtCompleteCandidate>,
-    pub(super) rejected: FxHashSet<Box<str>>,
+    pub(super) rejected: WordSet,
     pub(super) rejected_bytes: usize,
-    pub(super) deferred: FxHashSet<Box<str>>,
+    pub(super) deferred: WordSet,
+    /// Reused lowercase copy of an ASCII candidate.
+    lower_buffer: String,
     deferred_bytes: usize,
     pub(super) outcome: VtCompleteWorkOutcome,
     pub(super) deferred_candidates: u32,
@@ -104,9 +173,10 @@ impl<'a> Scores<'a> {
                 ..work_limits()
             }),
             matches: FxHashMap::default(),
-            rejected: FxHashSet::default(),
+            rejected: WordSet::default(),
             rejected_bytes: 0,
-            deferred: FxHashSet::default(),
+            deferred: WordSet::default(),
+            lower_buffer: String::new(),
             deferred_bytes: 0,
             outcome: VtCompleteWorkOutcome::Exact,
             deferred_candidates: 0,
@@ -193,7 +263,17 @@ impl<'a> Scores<'a> {
                 if ascii_prefix {
                     CandidateScore::Scored(Some((self.prefix_score, true)))
                 } else {
-                    let lower = candidate.to_lowercase(); // bounded4KiB input, contextual Unicode casing
+                    // Bounded 4 KiB input. Unicode keeps contextual casing;
+                    // ASCII lowercase is the same bytes, without an allocation.
+                    let mut lower = std::mem::take(&mut self.lower_buffer);
+                    lower.clear();
+                    if candidate.is_ascii() {
+                        lower.extend(candidate.bytes().map(|b| b.to_ascii_lowercase() as char));
+                    } else {
+                        lower = candidate.to_lowercase();
+                    }
+                    let lower = LowerBuffer(lower, &mut self.lower_buffer);
+                    let lower = lower.0.as_str();
                     if cancelled() {
                         return None;
                     }
@@ -219,7 +299,7 @@ impl<'a> Scores<'a> {
                 self.defer_candidate();
                 if self.deferred.len() < MAX_DEFERRED_WORDS
                     && candidate.len() <= MAX_DEFERRED_BYTES.saturating_sub(self.deferred_bytes)
-                    && self.deferred.insert(candidate.into())
+                    && self.deferred.insert(candidate)
                 {
                     self.deferred_bytes += candidate.len();
                 }
@@ -240,7 +320,7 @@ impl<'a> Scores<'a> {
             CandidateScore::Scored(None) => {
                 if self.rejected.len() < MAX_REJECTED_WORDS
                     && candidate.len() <= MAX_REJECTED_BYTES.saturating_sub(self.rejected_bytes)
-                    && self.rejected.insert(candidate.into())
+                    && self.rejected.insert(candidate)
                 {
                     self.rejected_bytes += candidate.len();
                 }

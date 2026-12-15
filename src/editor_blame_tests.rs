@@ -447,6 +447,47 @@ fn blame_retains_the_complete_commit_message_for_hover_and_details() {
 }
 
 #[test]
+fn buffer_edits_reuse_the_head_blame_and_still_map_every_line() {
+    let (root, path, first) = fixture("one\ntwo\nthree\n");
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let second = commit(&repo, "one\nTWO\nthree\n", "Jamie Lee", "Change two");
+    let walks = git_blame::HISTORY_WALKS.get();
+    let committed = git_blame::prepare(path.clone(), Rope::from_str("one\nTWO\nthree\n"), None);
+    assert_eq!(author(&committed, 1), Some("Jamie Lee"));
+    for text in ["one\nnew\nTWO\nthree\n", "one\nTWO\n", "one\nTWO\nthree\n"] {
+        let document = git_blame::prepare(path.clone(), Rope::from_str(text), None);
+        assert!(document.notice.is_none(), "{:?}", document.notice);
+        for (line, row) in text.lines().enumerate() {
+            let expected = match row {
+                "one" | "three" => Some(first.to_string()),
+                "TWO" => Some(second.to_string()),
+                _ => None,
+            };
+            let actual = match &document.lines[line] {
+                git_blame::Line::Committed(commit) => Some(commit.hash.clone()),
+                _ => None,
+            };
+            assert_eq!(actual, expected, "{text:?} line {line}");
+        }
+    }
+    assert_eq!(
+        git_blame::HISTORY_WALKS.get() - walks,
+        1,
+        "one walk per HEAD"
+    );
+    let third = commit(&repo, "one\nTWO\nthree\nfour\n", "Alex Morgan", "Add four");
+    let document = git_blame::prepare(path, Rope::from_str("one\nTWO\nthree\nfour\n"), None);
+    assert!(
+        matches!(&document.lines[3], git_blame::Line::Committed(commit) if commit.hash == third.to_string())
+    );
+    assert_eq!(
+        git_blame::HISTORY_WALKS.get() - walks,
+        2,
+        "a new HEAD walks again"
+    );
+}
+
+#[test]
 fn blame_history_local_edits_and_line_shifts_keep_the_correct_authors() {
     let (root, path, first) = fixture("first\nsecond\nthird\nfourth\n");
     let repo = git2::Repository::open(root.path()).unwrap();
