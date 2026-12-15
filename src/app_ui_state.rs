@@ -1527,15 +1527,7 @@ impl App {
 
         let theme_changed = requested_arrived && self.set_theme_by_key(&requested_key);
         self.preview_palette_theme();
-        let generation = self.highlighter.registry_generation();
-        if generation != previous_generation && self.applied_theme_generation != Some(generation) {
-            // Replacing even an unselected theme rejects jobs from the old
-            // registry. Their viewport keys must not leave restored files
-            // waiting for a tab switch to schedule a replacement.
-            self.applied_theme_generation = Some(generation);
-            self.invalidate_visible_highlights();
-            self.refresh_visible_highlights_async();
-        }
+        self.restart_highlights_after_theme_registration(previous_generation);
         // Merely enriching a hidden command palette must not manufacture a
         // terminal frame after startup.
         theme_changed || palette_was_active || placeholder_changed
@@ -1652,6 +1644,19 @@ impl App {
             if tab.editor.scope_bubble_rules != rules {
                 tab.editor.scope_bubble_rules = rules.clone();
             }
+        }
+    }
+
+    /// Replacing even an unselected theme rejects jobs from the old registry
+    /// and drops that theme's cached colors. Their viewport keys must not
+    /// leave restored files or diff views waiting for a tab switch or scroll
+    /// to schedule a replacement.
+    pub(crate) fn restart_highlights_after_theme_registration(&mut self, previous_generation: u64) {
+        let generation = self.highlighter.registry_generation();
+        if generation != previous_generation && self.applied_theme_generation != Some(generation) {
+            self.applied_theme_generation = Some(generation);
+            self.invalidate_visible_highlights();
+            self.refresh_visible_highlights_async();
         }
     }
 

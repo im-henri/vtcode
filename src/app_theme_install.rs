@@ -125,12 +125,15 @@ impl App {
             Ok(themes) => {
                 let themes = self.filter_removed_themes(themes);
                 let count = themes.len();
+                let previous_generation = self.highlighter.registry_generation();
                 for theme in &themes {
                     if let Some(syntax) = &theme.textmate_theme {
                         self.highlighter
                             .register_theme(&theme.syntax_theme, syntax.clone());
                     }
                 }
+                // Reinstalling the theme in use replaces its cached colors.
+                self.restart_highlights_after_theme_registration(previous_generation);
                 crate::app_theme::merge_themes(&mut self.loaded_themes, themes);
                 self.refresh_palette_commands();
                 if !current {
@@ -187,6 +190,30 @@ mod tests {
         crate::input_pickers::handle_palette_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         assert!(!app.palette.active);
         assert!(!app.palette.theme_install_running);
+    }
+
+    #[test]
+    fn reinstalling_the_theme_in_use_restarts_visible_highlighting() {
+        let mut app = App::test_new();
+        let current = app.syntax_theme.clone();
+        // Another theme's colors arriving under the key in use, as an update
+        // of that theme would.
+        let mut replacement = app
+            .loaded_themes
+            .iter()
+            .find(|theme| theme.syntax_theme != current && theme.textmate_theme.is_some())
+            .cloned()
+            .expect("a second bundled TextMate theme");
+        replacement.syntax_theme = current;
+        replacement.config_key = "reinstalled-test-theme".into();
+        let before = app.highlighter.registry_generation();
+        app.applied_theme_generation = Some(before);
+
+        app.finish_theme_install(Ok(vec![replacement]));
+
+        let after = app.highlighter.registry_generation();
+        assert_ne!(after, before);
+        assert_eq!(app.applied_theme_generation, Some(after));
     }
 
     #[test]

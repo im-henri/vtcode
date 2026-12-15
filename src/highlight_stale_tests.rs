@@ -91,12 +91,18 @@ fn markdown_source(lines: usize) -> String {
         .collect()
 }
 
-fn reference(rope: &Rope, path: &Path, theme: &str, app: &App) -> Vec<HighlightSpans> {
+fn reference(
+    rope: &Rope,
+    path: &Path,
+    language: Option<&str>,
+    theme: &str,
+    app: &App,
+) -> Vec<HighlightSpans> {
     let mut highlighter = Highlighter::new();
     let (syntaxes, themes) = app.highlighter.shared_sets();
     let lines = rope.len_lines();
     let job = highlighter
-        .prepare_job(rope, path, 0, None, 0..lines, None, theme)
+        .prepare_job(rope, path, 0, None, 0..lines, language, theme)
         .unwrap();
     let batch = job.run_with_budget(
         rope,
@@ -129,8 +135,12 @@ fn visible_rows(editor: &Editor) -> Vec<usize> {
 impl Driver {
     fn new(path: &str, text: &str, split: bool) -> Self {
         let mut app = App::test_new();
-        let path = std::env::temp_dir().join(path);
+        // Save and reload use the file, so each run owns its folder.
+        let folder = tempfile::tempdir().unwrap().keep();
+        let path = folder.join(path);
+        std::fs::write(&path, text).unwrap();
         let mut editor = Editor::test_with_text(text);
+        editor.saved_rope = Some(editor.rope.clone());
         editor.file_path = Some(path.clone());
         editor.viewport_height = VIEW;
         let scheduled = editor.rope.clone();
@@ -172,6 +182,7 @@ impl Driver {
                 .map(|line| (line, editor.rope.line(line).to_string()))
                 .collect();
             let version = editor.content_version;
+            let language = editor.syntax_language_token().map(str::to_owned);
             self.painted[group] = rows
                 .into_iter()
                 .map(|(line, text)| {
@@ -182,7 +193,7 @@ impl Driver {
                             &text,
                             line,
                             Some(&self.path),
-                            None,
+                            language.as_deref(),
                             &self.app.syntax_theme,
                             version,
                         )
@@ -279,8 +290,16 @@ impl Driver {
 
     fn check(&mut self, seed: u64) {
         self.settle();
-        let rope = self.app.editor().unwrap().rope.clone();
-        let expected = reference(&rope, &self.path, &self.app.syntax_theme, &self.app);
+        let editor = self.app.editor().unwrap();
+        let rope = editor.rope.clone();
+        let language = editor.syntax_language_token().map(str::to_owned);
+        let expected = reference(
+            &rope,
+            &self.path,
+            language.as_deref(),
+            &self.app.syntax_theme,
+            &self.app,
+        );
         for (group, painted) in self.painted.iter().enumerate() {
             for (line, text, spans) in painted {
                 assert_eq!(*text, rope.line(*line).to_string());
@@ -370,9 +389,28 @@ impl Driver {
             ("surround", |e| {
                 e.surround_selection("/*", "*/");
             }),
+            ("lsp edits", |e| {
+                // A language server's edit list: one near the caret, one far
+                // below it, as a rename or formatting response would send.
+                let len = e.rope.len_chars();
+                let at = e.rope.line_to_char(e.cursor_line)
+                    + e.cursor_col.min(e.line_len(e.cursor_line));
+                let near = (at, (at + 7).min(len), "\"/* x\n".to_string());
+                let far_start = (near.1 + len / 3).min(len);
+                let far = (far_start, (far_start + 3).min(len), "*/ y".to_string());
+                let edits = if far.0 > near.1 {
+                    vec![near, far]
+                } else {
+                    vec![near]
+                };
+                let _ = crate::app_lsp_edits::apply_prepared(e, edits);
+            }),
         ];
         let pick = rng.below(100);
         let (number, range) = (rng.below(1 << 30), 1 + rng.below(6));
+        if (90..=94).contains(&pick) && self.app_step(number) {
+            return;
+        }
         let editor = self.app.editor_mut().unwrap();
         let before = editor.content_version;
         let label = match pick {
@@ -452,11 +490,108 @@ impl Driver {
     }
 }
 
+impl Driver {
+    /// Changes made by the app rather than by an editor command. Returns
+    /// false when the picked operation does not apply right now.
+    fn app_step(&mut self, number: usize) -> bool {
+        const QUERIES: &[(&str, &str)] = &[
+            ("value", "v"),
+            ("int", "/*"),
+            ("\"", "'"),
+            ("/*", ""),
+            ("def", "x\ny"),
+            ("q", "\"\"\""),
+            ("e", "```\n"),
+        ];
+        const LANGUAGES: &[Option<&str>] = &[None, Some("C"), Some("Python"), Some("Markdown")];
+        let before = self.app.editor().unwrap().content_version;
+        // Pending edit ranges must be right before an operation that may
+        // schedule highlighting itself.
+        self.check_dirty_range();
+        let label = match number % 5 {
+            0 => {
+                let (query, replacement) = QUERIES[number / 5 % QUERIES.len()];
+                self.app.search_query = query.into();
+                self.app.replace_query = replacement.into();
+                self.app.update_search();
+                self.app.replace_all();
+                self.app.search_query.clear();
+                self.app.update_search();
+                format!("replace all {query:?} -> {replacement:?}")
+            }
+            1 => {
+                let language = LANGUAGES[number / 5 % LANGUAGES.len()];
+                self.app.set_editor_language(language);
+                format!("language {language:?}")
+            }
+            2 => {
+                let keys: Vec<_> = (self.app.loaded_themes.iter())
+                    .map(|theme| theme.config_key.clone())
+                    .collect();
+                let Some(key) = keys.get(number / 5 % keys.len().max(1)) else {
+                    return false;
+                };
+                self.app.set_theme_by_key(key);
+                format!("theme {key} ({})", self.app.syntax_theme)
+            }
+            3 => {
+                if !self.app.editor().unwrap().modified {
+                    return false;
+                }
+                // Finishing a save refreshes highlights itself. Paint pending
+                // edits first so their ranges are checked by the usual path.
+                self.draw();
+                self.app.save_current_file();
+                self.app
+                    .wait_for_background(Duration::from_secs(10), |app| {
+                        app.pending_file_saves.is_empty()
+                    });
+                "save".into()
+            }
+            _ => {
+                // Another program rewrites a few lines of the saved file.
+                let editor = self.app.editor_mut().unwrap();
+                if editor.modified {
+                    return false;
+                }
+                let mut lines: Vec<String> =
+                    editor.rope.lines().map(|line| line.to_string()).collect();
+                let at = number / 5 % lines.len().max(1);
+                match number / 5 % 3 {
+                    0 => lines.insert(at, "/* external\n".into()),
+                    1 => {
+                        lines.remove(at);
+                    }
+                    _ => lines[at] = "\"\"\" external\n".into(),
+                }
+                std::fs::write(&self.path, lines.concat()).unwrap();
+                editor.reload_from_disk().unwrap();
+                format!("external edit {at} + reload")
+            }
+        };
+        // Language and theme changes refresh highlights themselves, which
+        // hands pending edits to the cache as a paint would, and so does a
+        // finished save. Other text changes must report their own range.
+        if matches!(number % 5, 1..=3) {
+            self.record_scheduled();
+        }
+        let editor = self.app.editor().unwrap();
+        self.log.push(format!(
+            "{label} v{before}->v{} lines={}",
+            editor.content_version,
+            editor.rope.len_lines()
+        ));
+        true
+    }
+}
+
 fn fuzz(seed: u64, steps: usize, path: &str, text: &str) {
     let mut rng = Rng::new(seed);
     let mut driver = Driver::new(path, text, seed % 2 == 0);
     for step in 0..steps {
         driver.step(&mut rng);
+        // Each step must report every line it changed.
+        driver.check_dirty_range();
         // Several inputs can arrive before one paint.
         if rng.chance(75) {
             driver.draw();
@@ -636,7 +771,13 @@ fn a_keystroke_paints_final_colors_without_waiting_for_a_worker() {
     // The frame right after the key: no background result was polled.
     driver.draw();
     let rope = driver.app.editor().unwrap().rope.clone();
-    let expected = reference(&rope, &driver.path, &driver.app.syntax_theme, &driver.app);
+    let expected = reference(
+        &rope,
+        &driver.path,
+        None,
+        &driver.app.syntax_theme,
+        &driver.app,
+    );
     for (line, _, spans) in &driver.painted[0] {
         assert_eq!(spans.as_ref(), Some(&expected[*line]), "line {line}");
     }
@@ -657,7 +798,13 @@ fn scrolls_and_jumps_paint_colors_in_their_own_frame() {
         // The frame right after the command: no background result was polled.
         driver.draw();
         let rope = driver.app.editor().unwrap().rope.clone();
-        let expected = reference(&rope, &driver.path, &driver.app.syntax_theme, &driver.app);
+        let expected = reference(
+            &rope,
+            &driver.path,
+            None,
+            &driver.app.syntax_theme,
+            &driver.app,
+        );
         for (line, _, spans) in &driver.painted[0] {
             assert_eq!(
                 spans.as_ref(),
@@ -714,7 +861,13 @@ fn far_open_timeline() {
             log: Vec::new(),
         };
         let rope = driver.app.editor().unwrap().rope.clone();
-        let expected = reference(&rope, &driver.path, &driver.app.syntax_theme, &driver.app);
+        let expected = reference(
+            &rope,
+            &driver.path,
+            None,
+            &driver.app.syntax_theme,
+            &driver.app,
+        );
         let started = Instant::now();
         let mut frames = Vec::new();
         let record = |driver: &Driver, frames: &mut Vec<String>| {
