@@ -1088,9 +1088,36 @@ fn error_lens_prefix(text: &str, cells: usize, whole_width: usize) -> &str {
 
 /// Match Paragraph's truncator: an over-area grapheme is ignored, while the
 /// first ordinary grapheme that exceeds remaining space stops the line.
+/// Printable ASCII: one cell per byte, one grapheme per byte.
+fn printable_ascii(text: &str) -> bool {
+    text.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+}
+
+/// Terminal width of `text`, without Unicode tables for printable ASCII.
+fn display_width(text: &str) -> usize {
+    if printable_ascii(text) {
+        text.len()
+    } else {
+        unicode_width::UnicodeWidthStr::width(text)
+    }
+}
+
 fn advance_error_lens_width(occupied: &mut usize, text: &str, whole_width: usize) -> bool {
     use unicode_segmentation::UnicodeSegmentation;
     use unicode_width::UnicodeWidthStr;
+    // Each printable ASCII byte is a one-cell grapheme: the loop below would
+    // add them one by one, stopping where the row is full.
+    if printable_ascii(text) {
+        if whole_width == 0 || text.is_empty() {
+            return false;
+        }
+        if occupied.saturating_add(text.len()) > whole_width {
+            *occupied = whole_width;
+            return true;
+        }
+        *occupied += text.len();
+        return false;
+    }
     for grapheme in text.graphemes(true) {
         if grapheme.chars().any(char::is_control) {
             continue;
@@ -4447,7 +4474,7 @@ pub(crate) fn draw_editor_content_with_virtual_rows(
         }
         let mut displayed: usize = line_spans
             .iter()
-            .map(|span| unicode_width::UnicodeWidthStr::width(span.content.as_ref()))
+            .map(|span| display_width(span.content.as_ref()))
             .sum();
         let mut annotation_occupied = visible_width;
         if app.error_lens {

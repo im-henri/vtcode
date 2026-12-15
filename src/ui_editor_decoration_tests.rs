@@ -563,3 +563,52 @@ fn benchmark_rich_decoration_caches() {
         );
     }
 }
+
+#[test]
+fn row_width_fast_paths_match_grapheme_measurement() {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    // The measurement before the printable ASCII fast path.
+    fn reference(occupied: &mut usize, text: &str, whole_width: usize) -> bool {
+        for grapheme in text.graphemes(true) {
+            if grapheme.chars().any(char::is_control) {
+                continue;
+            }
+            let width = grapheme.width();
+            if width > whole_width {
+                continue;
+            }
+            if occupied.saturating_add(width) > whole_width {
+                *occupied = whole_width;
+                return true;
+            }
+            *occupied += width;
+        }
+        false
+    }
+    for text in [
+        "",
+        " ",
+        "let value = 1;",
+        "~",
+        "a\tb",
+        "a\r\nb",
+        "\u{7f}",
+        "界",
+        "e\u{301}",
+        "x".repeat(40).as_str(),
+    ] {
+        assert_eq!(super::display_width(text), text.width(), "{text:?}");
+        for whole_width in 0..45 {
+            for start in [0, 1, 5, 39, 44, 45, 50] {
+                let (mut fast, mut slow) = (start, start);
+                assert_eq!(
+                    super::advance_error_lens_width(&mut fast, text, whole_width),
+                    reference(&mut slow, text, whole_width),
+                    "{text:?} width {whole_width} from {start}"
+                );
+                assert_eq!(fast, slow, "{text:?} width {whole_width} from {start}");
+            }
+        }
+    }
+}
