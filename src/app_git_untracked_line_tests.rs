@@ -409,3 +409,61 @@ fn a_suppressed_result_rechecks_if_untracked_files_were_reenabled_before_deliver
     assert_eq!(app.editor().unwrap().git_line_status()[0], 'U');
     assert!(app.editor().unwrap().git_line_status_untracked);
 }
+
+#[test]
+fn typing_a_line_back_to_its_git_text_clears_its_markers_before_saving() {
+    use crate::line_changes::ChangeKind;
+
+    for remote in [false, true] {
+        for (disk, still_changed) in [("a\nB\nc\nD\n", vec![3]), ("a\nB\nc\nd\n", vec![])] {
+            let (directory, repo) = repository(false);
+            commit_tracked_file(directory.path(), &repo, "a\nb\nc\nd\n");
+            std::fs::write(directory.path().join("tracked.txt"), disk).unwrap();
+            let mut app = app(directory.path(), remote);
+            let file = path(&app, directory.path(), "tracked.txt");
+            app.open_file(&file);
+            wait(&mut app);
+            let changed_rows = |app: &App| -> Vec<usize> {
+                let editor = app.editor().unwrap();
+                (0..editor.line_count())
+                    .filter(|&line| !editor.line_changes(line).is_empty())
+                    .collect()
+            };
+            let mut before = vec![1];
+            before.extend(&still_changed);
+            assert_eq!(changed_rows(&app), before, "remote={remote} {disk:?}");
+
+            // Type the original letter back. No save, no background pass.
+            let editor = app.editor_mut().unwrap();
+            editor.set_cursor(1, 1);
+            editor.backspace();
+            editor.insert_char('b');
+            let editor = app.editor().unwrap();
+            assert!(editor.modified);
+            assert_eq!(
+                changed_rows(&app),
+                still_changed,
+                "remote={remote} {disk:?}"
+            );
+            assert_eq!(editor.line_diff_status(1), ' ');
+            assert!(!editor.has_unsaved_change_in_range(1, 2));
+            assert!(
+                editor.git_change_lines().iter().all(|&(line, _)| line != 1),
+                "the overview drops the row too: remote={remote} {disk:?}"
+            );
+            if still_changed.is_empty() {
+                assert_overview(&mut app, false);
+            }
+
+            // A different edit on that row is a change again.
+            let editor = app.editor_mut().unwrap();
+            editor.insert_char('x');
+            let editor = app.editor().unwrap();
+            assert_eq!(
+                editor.line_changes(1).working(),
+                Some(ChangeKind::Unsaved),
+                "remote={remote} {disk:?}"
+            );
+        }
+    }
+}

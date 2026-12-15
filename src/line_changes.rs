@@ -213,6 +213,11 @@ impl LineChanges {
         }
     }
 
+    /// Only the index-versus-HEAD part of these changes.
+    pub(crate) const fn staged_only(self) -> Self {
+        Self(self.0 & (Self::KIND_MASK << Self::STAGED_SHIFT))
+    }
+
     pub(crate) const fn staged(self) -> Option<ChangeKind> {
         Self::kind((self.0 >> Self::STAGED_SHIFT) & Self::KIND_MASK)
     }

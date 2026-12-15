@@ -60,6 +60,23 @@ pub(crate) struct GitIndexLineStatus {
     staged: Arc<[(usize, LineChanges)]>,
 }
 
+impl GitIndexLineStatus {
+    pub(crate) fn text(&self) -> &Rope {
+        &self.text
+    }
+}
+
+/// `diff` compares the index text with the buffer at `version`. `view` is the
+/// overview's Git marker list without the rows that match the index again,
+/// built from `source`, the marker list it was derived from.
+#[derive(Debug)]
+struct GitIndexDiff {
+    version: u64,
+    index: Arc<GitIndexLineStatus>,
+    diff: UnsavedDiff,
+    view: Option<(Arc<[(usize, LineChanges)]>, Arc<[(usize, LineChanges)]>)>,
+}
+
 fn matches_git_index(text: &Rope, index: &Rope) -> bool {
     if crate::rope_changes::equal(text, index) {
         return true;
@@ -763,6 +780,10 @@ pub(crate) struct Editor {
     git_line_status_signature: u64,
     git_line_index: Option<Arc<GitIndexLineStatus>>,
     git_index_match: Option<Rope>,
+    /// The unsaved buffer compared with the Git index, so a line typed back
+    /// to its indexed text loses its markers before the file is saved.
+    git_index_diff: Option<GitIndexDiff>,
+    live_git_index_diff_attempt: Option<u64>,
     /// Invalidates render-side overview caches when background markers arrive.
     pub(crate) overview_change_revision: u64,
     /// "Sticky" screen column within the visual row, preserved through shorter lines.
@@ -956,6 +977,8 @@ impl Editor {
             git_line_status_signature: 0,
             git_line_index: None,
             git_index_match: None,
+            git_index_diff: None,
+            live_git_index_diff_attempt: None,
             overview_change_revision: 0,
             desired_col: None,
             git_line_status: Arc::from([]),
@@ -1571,6 +1594,7 @@ impl Editor {
             .insertion_anchors
             .take()
             .and_then(|anchors| anchors.rebase(&self.rope));
+        self.prepare_live_git_index_diff();
         if !self.modified
             || self.large_file_mode
             || self.uses_git_index_markers()
@@ -1590,6 +1614,116 @@ impl Editor {
         if let Some(changes) = unsaved_diff::compute_live_unsaved_diff(saved, &self.rope, rows) {
             self.apply_unsaved_diff_cache(self.content_version, changes);
         }
+    }
+
+    /// The index to compare an unsaved buffer with, when one is known.
+    pub(crate) fn git_index_for_diff(&self) -> Option<Arc<GitIndexLineStatus>> {
+        if !self.modified
+            || self.large_file_mode
+            || self.git_conflict_source.is_some()
+            || self.uses_git_index_markers()
+        {
+            return None;
+        }
+        self.git_index_line_status().cloned()
+    }
+
+    /// Bounded, like the live unsaved diff: a small edit near the index's
+    /// text is classified at once; larger ones wait for the analysis worker.
+    fn prepare_live_git_index_diff(&mut self) {
+        if self
+            .git_index_diff
+            .as_ref()
+            .is_some_and(|entry| entry.version == self.content_version)
+            || self.live_git_index_diff_attempt == Some(self.content_version)
+        {
+            return;
+        }
+        let Some(index) = self.git_index_for_diff() else {
+            return;
+        };
+        self.live_git_index_diff_attempt = Some(self.content_version);
+        let rows = self
+            .insertion_anchors
+            .as_ref()
+            .map_or(&[][..], |anchors| anchors.rows(&self.rope));
+        if let Some(diff) = unsaved_diff::compute_live_unsaved_diff(&index.text, &self.rope, rows) {
+            self.apply_git_index_diff(self.content_version, index, diff);
+        }
+    }
+
+    pub(crate) fn apply_git_index_diff(
+        &mut self,
+        version: u64,
+        index: Arc<GitIndexLineStatus>,
+        diff: UnsavedDiff,
+    ) {
+        if version != self.content_version
+            || !self
+                .git_index_line_status()
+                .is_some_and(|current| Arc::ptr_eq(current, &index))
+        {
+            return;
+        }
+        if diff.changed_ranges.is_empty() && diff.removed_lines.is_empty() {
+            // The whole buffer is the index again: use its exact markers.
+            self.git_index_match = Some(self.rope.clone());
+            self.git_index_diff = None;
+            self.overview_change_revision = self.overview_change_revision.wrapping_add(1);
+            return;
+        }
+        // Typing inside an already changed row keeps the same classification;
+        // only a different diff needs the overview rebuilt.
+        let changed = self
+            .git_index_diff
+            .as_ref()
+            .is_none_or(|previous| previous.diff != diff);
+        self.git_index_diff = Some(GitIndexDiff {
+            version,
+            index,
+            diff,
+            view: None,
+        });
+        self.refresh_git_index_view();
+        if changed {
+            self.overview_change_revision = self.overview_change_revision.wrapping_add(1);
+        }
+    }
+
+    fn current_git_index_diff(&self) -> Option<&GitIndexDiff> {
+        let entry = self.git_index_diff.as_ref()?;
+        (self.modified
+            && entry.version == self.content_version
+            && self.git_conflict_source.is_none()
+            && self
+                .git_index_line_status()
+                .is_some_and(|current| Arc::ptr_eq(current, &entry.index)))
+        .then_some(entry)
+    }
+
+    /// A row whose text matches the index keeps only its staged markers.
+    fn matches_git_index_at(&self, line: usize) -> bool {
+        self.current_git_index_diff()
+            .is_some_and(|entry| entry.diff.line_changes(line).is_empty())
+    }
+
+    fn refresh_git_index_view(&mut self) {
+        let Some(entry) = self.git_index_diff.as_mut() else {
+            return;
+        };
+        let source = Arc::clone(&self.git_change_lines);
+        let filtered = source
+            .iter()
+            .filter_map(|&(line, changes)| {
+                let changes = if entry.diff.line_changes(line).is_empty() {
+                    changes.staged_only()
+                } else {
+                    changes
+                };
+                (!changes.is_empty()).then_some((line, changes))
+            })
+            .collect();
+        entry.view = Some((source, filtered));
     }
 
     pub(crate) fn record_line_insertion(&mut self, before: &Rope, row: usize) {
@@ -1670,6 +1804,9 @@ impl Editor {
             || self.saved_rope.is_none()
             || start >= end
             || self.uses_git_index_markers()
+            || self
+                .current_git_index_diff()
+                .is_some_and(|entry| !entry.diff.has_change_in_range(start, end))
         {
             return false;
         }
@@ -1724,6 +1861,7 @@ impl Editor {
         self.git_change_lines = status.changes;
         self.git_conflict_source = status.conflict_source;
         self.update_conflict_git_projection();
+        self.refresh_git_index_view();
         self.git_line_status_signature = status.signature;
         self.overview_change_revision = self.overview_change_revision.wrapping_add(1);
         true
@@ -1743,6 +1881,8 @@ impl Editor {
         }
         self.git_line_index = index;
         self.git_index_match = None;
+        self.git_index_diff = None;
+        self.live_git_index_diff_attempt = None;
         self.refresh_git_index_match();
         self.overview_change_revision = self.overview_change_revision.wrapping_add(1);
         true
@@ -1751,6 +1891,7 @@ impl Editor {
     pub(crate) fn clear_git_line_status(&mut self) {
         self.git_line_status_untracked = false;
         self.git_index_match = None;
+        self.git_index_diff = None;
         let had_index = self.git_line_index.take().is_some();
         let was_conflicted = self.git_conflict_source.take().is_some();
         self.git_conflict_projection = None;
@@ -1810,6 +1951,13 @@ impl Editor {
         if let Some(index) = self.matching_git_index() {
             return Some(&index.staged);
         }
+        if let Some((source, view)) = self
+            .current_git_index_diff()
+            .and_then(|entry| entry.view.as_ref())
+            && Arc::ptr_eq(source, &self.git_change_lines)
+        {
+            return Some(view);
+        }
         if let Some(source) = &self.git_conflict_source {
             if !source.is_instance(self.saved_rope.as_ref().unwrap_or(&self.rope)) {
                 return None;
@@ -1849,6 +1997,9 @@ impl Editor {
     }
 
     pub(crate) fn line_changes(&self, line: usize) -> LineChanges {
+        if self.matches_git_index_at(line) {
+            return self.git_changes_at(line).staged_only();
+        }
         self.git_changes_at(line)
             .merge(self.unsaved_line_changes(line))
     }
@@ -1919,7 +2070,7 @@ impl Editor {
     /// Returns per-line change status:
     /// 'N' = unsaved buffer change, 'U' = unstaged git change, 'D' = deleted-line marker, 'S' = staged git change, ' ' = unchanged.
     pub(crate) fn line_diff_status(&self, line: usize) -> char {
-        if self.uses_git_index_markers() {
+        if self.uses_git_index_markers() || self.matches_git_index_at(line) {
             return match self.git_changes_at(line).staged() {
                 Some(crate::line_changes::ChangeKind::Removed) => 'D',
                 Some(_) => 'S',

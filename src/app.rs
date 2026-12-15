@@ -4498,6 +4498,7 @@ impl App {
                     max_line_width,
                     word_count,
                     unsaved_diff,
+                    index_diff,
                     sticky_scopes,
                 } => {
                     self.bg_editor_analysis_running = false;
@@ -4535,6 +4536,9 @@ impl App {
                         }
                         if let Some(editor) = self.editor_mut() {
                             editor.apply_unsaved_diff_cache(target.content_version, unsaved_diff);
+                            if let Some((index, diff)) = index_diff {
+                                editor.apply_git_index_diff(target.content_version, index, diff);
+                            }
                         }
                     } else if self.editor_analysis_target().is_some() {
                         // A newer edit landed while this coalesced scan was in
@@ -7269,6 +7273,7 @@ mod tests {
                     changed_ranges: vec![0..1],
                     ..Default::default()
                 },
+                index_diff: None,
                 sticky_scopes: Default::default(),
             })
             .unwrap();
@@ -7345,6 +7350,7 @@ mod tests {
                     changed_ranges: vec![0..1],
                     ..Default::default()
                 },
+                index_diff: None,
                 sticky_scopes: Default::default(),
             })
             .unwrap();

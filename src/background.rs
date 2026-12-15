@@ -924,6 +924,11 @@ pub enum BackgroundResult {
         max_line_width: usize,
         word_count: usize,
         unsaved_diff: crate::editor::UnsavedDiff,
+        /// The buffer compared with this Git index text, when one was known.
+        index_diff: Option<(
+            Arc<crate::editor::GitIndexLineStatus>,
+            crate::editor::UnsavedDiff,
+        )>,
         sticky_scopes: Arc<[StickyScopeLine]>,
     },
     /// Cancellation acknowledges completion before the UI reuses the pending

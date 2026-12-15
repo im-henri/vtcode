@@ -141,6 +141,7 @@ fn overview_diff_colors_stay_in_place_when_a_split_loses_focus() {
             max_line_width: 240,
             word_count: 0,
             unsaved_diff: Default::default(),
+            index_diff: None,
             sticky_scopes: Default::default(),
         })
         .unwrap();

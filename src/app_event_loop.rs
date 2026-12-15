@@ -2437,6 +2437,52 @@ mod tests {
     }
 
     #[test]
+    fn analysis_clears_a_row_typed_back_to_the_git_index_when_the_live_check_cannot() {
+        let index: String = (0..400).map(|line| format!("line {line}\n")).collect();
+        let disk = ["1", "150", "300"]
+            .iter()
+            .fold(index.clone(), |text, line| {
+                text.replace(&format!("line {line}\n"), &format!("LINE {line}\n"))
+            });
+        let mut editor = crate::editor::Editor::test_with_text(&disk);
+        let path = std::path::PathBuf::from("far.txt");
+        editor.file_path = Some(path.clone());
+        editor.saved_rope = Some(editor.rope.clone());
+        let saved = editor.rope.clone();
+        let mut unstaged = vec![' '; editor.line_count()];
+        for line in [1, 150, 300] {
+            unstaged[line] = 'U';
+        }
+        editor.set_prepared_git_line_status(
+            crate::editor::PreparedGitLineStatus::from_diffs(editor.line_count(), &[], &unstaged)
+                .with_index(&path, &index, &[], &saved, None),
+        );
+        // Rows 150 and 300 still differ, too far apart for the live check.
+        editor.set_cursor(1, 4);
+        for _ in 0..4 {
+            editor.backspace();
+        }
+        for c in "line".chars() {
+            editor.insert_char(c);
+        }
+        assert!(!editor.line_changes(1).is_empty());
+        let mut app = crate::app::App::test_new();
+        app.tabs = vec![crate::app::Tab::new_file(editor)];
+        app.active_tab = 0;
+        app.last_edit_time = std::time::Instant::now() - EDITOR_ANALYSIS_EDIT_QUIET_PERIOD;
+
+        refresh_caches(&mut app);
+        app.wait_for_background(Duration::from_secs(5), |app| {
+            !app.bg_editor_analysis_running
+        });
+        let editor = app.editor().unwrap();
+        let changed: Vec<_> = (0..editor.line_count())
+            .filter(|&line| !editor.line_changes(line).is_empty())
+            .collect();
+        assert_eq!(changed, [150, 300]);
+    }
+
+    #[test]
     fn switching_back_to_an_unchanged_tab_restores_its_analysis_without_a_worker_pass() {
         let mut app = crate::app::App::test_new();
         let long = format!("{}\n", "x".repeat(300));
@@ -4530,13 +4576,14 @@ fn refresh_caches(app: &mut App) {
                 app.cached_editor_analysis_target = Some(target.clone());
             } else if !app.bg_editor_analysis_running && edit_has_settled {
                 app.editor_analysis_deferred = false;
-                let (rope, saved_rope, insertion_anchors) = app.editor().map_or_else(
-                    || (ropey::Rope::new(), None, None),
+                let (rope, saved_rope, insertion_anchors, git_index) = app.editor().map_or_else(
+                    || (ropey::Rope::new(), None, None, None),
                     |editor| {
                         (
                             editor.rope.clone(),
                             editor.saved_rope.clone(),
                             editor.insertion_anchors.clone(),
+                            editor.git_index_for_diff(),
                         )
                     },
                 );
@@ -4580,7 +4627,25 @@ fn refresh_caches(app: &mut App) {
                         } else {
                             crate::editor::UnsavedDiff::default()
                         };
-                        Some((metrics, unsaved_diff))
+                        // Optional: without it the gutter keeps the saved
+                        // file's Git markers, as before this comparison.
+                        let index_diff =
+                            git_index
+                                .filter(|_| request_target.modified)
+                                .and_then(|index| {
+                                    let anchors = insertion_anchors
+                                        .as_ref()
+                                        .map_or(&[][..], |anchors| anchors.rows(&rope));
+                                    crate::editor::compute_unsaved_diff_markers_cancellable(
+                                        index.text(),
+                                        &rope,
+                                        anchors,
+                                        Some(deadline),
+                                        &|| cancel.is_cancelled(),
+                                    )
+                                    .map(|diff| (index, diff))
+                                });
+                        Some((metrics, unsaved_diff, index_diff))
                     })();
                     let result = if cancel.is_cancelled() {
                         crate::background::BackgroundResult::EditorWorkCancelled {
@@ -4590,6 +4655,7 @@ fn refresh_caches(app: &mut App) {
                     } else if let Some((
                         (errors, warnings, max_line_width, word_count, sticky_scopes),
                         unsaved_diff,
+                        index_diff,
                     )) = analysis
                         && std::time::Instant::now() < deadline
                     {
@@ -4600,6 +4666,7 @@ fn refresh_caches(app: &mut App) {
                             max_line_width,
                             word_count,
                             unsaved_diff,
+                            index_diff,
                             sticky_scopes,
                         }
                     } else {
