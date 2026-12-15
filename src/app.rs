@@ -3430,9 +3430,12 @@ impl App {
                     let outcome = self.highlighter.apply_batch_with_outcome(batch);
                     let applied = outcome.accepted();
                     has_visual_changes |= outcome.visual_changes();
-                    // Other windows may show this file and requested these colors.
-                    self.tab_window_redraw_pending |=
-                        outcome.visual_changes() && self.has_detached_windows();
+                    // Other windows may show this file and requested these
+                    // colors. They request the rest of a slice on their next
+                    // draw, even when this part looks the same as before.
+                    self.tab_window_redraw_pending |= (outcome.visual_changes()
+                        || outcome.unfinished())
+                        && self.has_detached_windows();
                     if !provisional
                         && applied
                         && self
@@ -3455,7 +3458,9 @@ impl App {
                             }
                         }
                     }
-                    if !provisional && applied {
+                    // A rejected result was parsed for an older cache. Ask
+                    // again with the next frame instead of waiting for it.
+                    if !provisional {
                         if self
                             .visible_highlight_key
                             .as_ref()
@@ -3475,7 +3480,13 @@ impl App {
                         // Clear acknowledged edits before scheduling again;
                         // otherwise a converged cache looks like a reopened
                         // document and its completed colors are discarded.
-                        self.refresh_visible_highlights_async();
+                        if applied {
+                            // Input may have edited only the focused pane so
+                            // far. Panes must not request two versions of one
+                            // file: each would discard the other's results.
+                            self.sync_duplicate_file_tabs();
+                            self.refresh_visible_highlights_async();
+                        }
                     }
                 }
                 crate::background::BackgroundResult::HighlightFragments {
@@ -3507,7 +3518,7 @@ impl App {
                         }
                         has_visual_changes |= has_entries;
                         self.tab_window_redraw_pending |=
-                            has_entries && self.has_detached_windows();
+                            (has_entries || resume.is_some()) && self.has_detached_windows();
                         if let Some(resume) = resume.filter(|token| !token.is_cancelled()) {
                             let mut refresh = false;
                             if self

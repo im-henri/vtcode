@@ -5436,8 +5436,11 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
             // Drawing establishes the exact current viewport width. Queueing
             // here avoids waiting for another input event after a resize or
             // the first frame, while row-map construction stays off-thread.
+            // It also sets the viewport height: rows uncovered by a resize or a
+            // closed panel still need colors.
             if needs_redraw {
                 app.refresh_wrap_layout_async();
+                app.refresh_visible_highlights_async();
             }
 
             let switched_windows = windows.active() != active_window;

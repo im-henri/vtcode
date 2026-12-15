@@ -92,6 +92,8 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, window: WindowId) {
 
     if let Some(layout) = &mut projection {
         app.end_inactive_diff_view(comparison);
+        // Painting may have resized these panes.
+        app.refresh_visible_highlights_async();
         app.save_active_group();
         // Background windows share the workbench's pane storage. Their cell
         // coordinates must never become hit targets in the foreground window.

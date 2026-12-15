@@ -643,6 +643,8 @@ impl Editor {
                 self.shift_bookmarks(self.cursor_line, -1);
                 self.cursor_line -= 1;
                 self.cursor_col = prev_line_len;
+                // The undo step only reported the line the caret came from.
+                self.mark_syntax_dirty_range(self.cursor_line, self.cursor_line);
                 self.modified = true;
                 self.clear_stale_folds();
             }

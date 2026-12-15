@@ -929,6 +929,7 @@ impl App {
                     || (changed_range.is_none()
                         && self.highlighter.document_prepared(
                             file_path,
+                            &editor.rope,
                             content_version,
                             language,
                             theme_key,
@@ -2428,6 +2429,10 @@ mod preview_tests;
 #[cfg(test)]
 #[path = "app_tabs_performance_tests.rs"]
 mod performance_tests;
+
+#[cfg(test)]
+#[path = "highlight_stale_tests.rs"]
+mod highlight_stale_tests;
 
 #[cfg(test)]
 #[path = "untitled_highlight_tests.rs"]

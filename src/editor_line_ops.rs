@@ -675,6 +675,7 @@ impl Editor {
             for &(first, end) in ranges.iter().rev() {
                 let start = if end == total && first > 0 {
                     // Deleting the EOF line(s) also removes the preceding separator.
+                    self.mark_syntax_dirty_range(first - 1, first - 1);
                     self.rope.line_to_char(first - 1) + self.line_len(first - 1)
                 } else {
                     self.rope.line_to_char(first)

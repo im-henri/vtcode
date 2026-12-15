@@ -30,6 +30,10 @@ const MAX_CACHED_DOCUMENTS: usize = 16;
 const MAX_CACHED_LINE_BYTES_PER_DOCUMENT: usize = 8 * 1024 * 1024;
 const CACHED_LINE_BYTES_AFTER_EVICTION: usize = 6 * 1024 * 1024;
 const MAX_CACHED_LINE_BYTES: usize = 32 * 1024 * 1024;
+/// Up to this size the cache keeps the text it describes and finds edits by
+/// comparing snapshots. Unchanged chunks are shared, so this is a short pointer
+/// walk. Larger documents rely on the line ranges reported by the editor.
+const MAX_COMPARED_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(test)]
 thread_local! {
     static REFERENCE_EAGER_PREFIX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -167,6 +171,12 @@ struct DocumentCache {
     syntax_index: usize,
     syntax_generation: u64,
     first_line: Arc<str>,
+    /// Editor-local label of the current text, checked by the renderer. A
+    /// reload can reuse it for different text, so it never validates a result.
+    content_version: u64,
+    /// Exact text described by `version`, unless it is too large to compare.
+    source: Option<Rope>,
+    /// Grows with every text change. Entries and batches are stamped with it.
     version: u64,
     line_count: usize,
     /// The earliest line whose outgoing parser state has not converged with
@@ -203,7 +213,7 @@ impl DocumentCache {
         language: Option<&str>,
         syntax_name: &str,
         version: u64,
-        line_count: usize,
+        rope: &Rope,
         syntax_generation: u64,
         first_line: &Arc<str>,
         syntax_index: usize,
@@ -216,8 +226,10 @@ impl DocumentCache {
             syntax_index,
             syntax_generation,
             first_line: Arc::clone(first_line),
+            content_version: version,
+            source: comparable_source(rope),
             version,
-            line_count,
+            line_count: rope.len_lines(),
             dirty_from: None,
             dirty_through: None,
             unchanged_prefix: 0,
@@ -234,6 +246,42 @@ impl DocumentCache {
         self.theme_key == theme_key
             && self.language.as_deref() == language
             && self.syntax_name == syntax_name
+    }
+
+    /// Whether the cache may describe `rope` without comparing any text.
+    fn describes(&self, rope: &Rope, content_version: u64) -> bool {
+        self.content_version == content_version
+            && self.line_count == rope.len_lines()
+            && self
+                .source
+                .as_ref()
+                .is_none_or(|source| source.is_instance(rope))
+    }
+
+    /// Lines of `rope` that differ from the cached text, as an inclusive range.
+    /// `reported` comes from editing commands and is only used when there is no
+    /// snapshot to compare: one wrong report would leave stale colors behind.
+    fn changed_lines(
+        &self,
+        rope: &Rope,
+        content_version: u64,
+        reported: Option<(usize, usize)>,
+    ) -> Option<(usize, usize)> {
+        if let Some(source) = &self.source
+            && rope.len_bytes() <= MAX_COMPARED_SOURCE_BYTES
+        {
+            let (old, new) = crate::rope_changes::changed_lines(source, rope, &|| false)
+                .expect("comparison is never cancelled");
+            return (!old.is_empty() || !new.is_empty())
+                .then(|| (new.start, new.end.saturating_sub(1).max(new.start)));
+        }
+        let line_count = rope.len_lines();
+        if self.content_version == content_version && self.line_count == line_count {
+            reported
+        } else {
+            // A missing edit location is treated as a change of everything.
+            Some(reported.unwrap_or((0, line_count)))
+        }
     }
 
     fn insert_line(&mut self, line: usize, value: CachedLine) {
@@ -484,6 +532,10 @@ impl DocumentCache {
     }
 }
 
+fn comparable_source(rope: &Rope) -> Option<Rope> {
+    (rope.len_bytes() <= MAX_COMPARED_SOURCE_BYTES).then(|| rope.clone())
+}
+
 fn shift_line(line: usize, delta: i128, new_line_count: usize) -> Option<usize> {
     let shifted = line as i128 + delta;
     if shifted < 0 || shifted > new_line_count as i128 {
@@ -514,6 +566,7 @@ pub(crate) struct HighlightJob {
     syntax_name: String,
     syntax_index: usize,
     content_version: u64,
+    version: u64,
     line_count: usize,
     visible: Range<usize>,
     missing: Range<usize>,
@@ -551,6 +604,7 @@ pub(crate) struct HighlightBatch {
     pub language: Option<String>,
     syntax_name: String,
     pub content_version: u64,
+    version: u64,
     line_count: usize,
     visible: Range<usize>,
     parsed_to: usize,
@@ -565,6 +619,7 @@ pub(crate) struct HighlightBatch {
 pub(crate) struct HighlightApplyOutcome {
     accepted: bool,
     visual_changes: bool,
+    unfinished: bool,
 }
 
 impl HighlightApplyOutcome {
@@ -574,6 +629,11 @@ impl HighlightApplyOutcome {
 
     pub(crate) fn visual_changes(self) -> bool {
         self.visual_changes
+    }
+
+    /// The requested viewport still needs another exact pass.
+    pub(crate) fn unfinished(self) -> bool {
+        self.unfinished
     }
 }
 
@@ -848,6 +908,7 @@ impl HighlightJob {
             language: self.language,
             syntax_name: self.syntax_name,
             content_version: self.content_version,
+            version: self.version,
             line_count: self.line_count,
             visible: self.visible,
             parsed_to: line,
@@ -892,6 +953,7 @@ impl HighlightJob {
             language: self.language,
             syntax_name: self.syntax_name,
             content_version: self.content_version,
+            version: self.version,
             line_count: self.line_count,
             visible: self.visible,
             parsed_to: self.line_count,
@@ -1515,6 +1577,8 @@ impl Highlighter {
         // colors remain a valid display fallback until the new batch arrives.
         for cache in self.documents.values_mut() {
             cache.checkpoints.clear();
+            // A preview must not resume in the replaced grammar either.
+            cache.preview_end = None;
             cache.unchanged_prefix = 0;
             cache.dirty_from = Some(0);
             cache.dirty_through = Some(cache.line_count);
@@ -1592,9 +1656,8 @@ impl Highlighter {
         if let Some(cache) = self.documents.get_mut(file_path)
             && cache.syntax_generation == self.registry_generation
             && cache.render_context_matches(theme_key, language)
-            && cache.version == content_version
-            && cache.line_count == line_count
-            && changed_range.is_none()
+            && cache.describes(rope, content_version)
+            && (changed_range.is_none() || cache.source.is_some())
             && visible.clone().all(|line| {
                 cache.lines.get(&line).is_some_and(|entry| {
                     cache.line_is_current(line, entry.version) && entry.authoritative
@@ -1606,12 +1669,14 @@ impl Highlighter {
             cache.last_used = self.use_counter;
             return None;
         }
+        let changed = self
+            .documents
+            .get(file_path)
+            .and_then(|cache| cache.changed_lines(rope, content_version, changed_range));
         let reuse_detection = self.documents.get(file_path).filter(|cache| {
             cache.syntax_generation == self.registry_generation
                 && cache.render_context_matches(theme_key, language)
-                && ((cache.version == content_version && changed_range.is_none())
-                    || (cache.version < content_version
-                        && changed_range.is_some_and(|(start, _)| start > 0)))
+                && changed.is_none_or(|(start, _)| start > 0)
         });
         let (first_line, syntax_name, syntax_index) = if let Some(cache) = reuse_detection {
             (
@@ -1639,17 +1704,25 @@ impl Highlighter {
             )
         };
         let reset = self.documents.get(file_path).is_none_or(|cache| {
-            !cache.context_matches(theme_key, language, &syntax_name)
+            if !cache.context_matches(theme_key, language, &syntax_name)
                 || cache.syntax_index != syntax_index
-                // A reload dirties the entire file even when work for the
-                // previous text is pending. Repeated partial edit ranges from
-                // split panes must keep the same incremental checkpoints.
-                || cache.version > content_version
-                || (cache.version == content_version
+            {
+                return true;
+            }
+            // A reload restarts the editor's version counter. Nothing can be
+            // reused once every line differs, and old colors would mislead.
+            // The empty line after a final newline always matches.
+            let replaced =
+                changed.is_some_and(|(first, last)| first == 0 && last + 2 >= line_count);
+            if cache.source.is_some() {
+                return replaced && cache.content_version >= content_version;
+            }
+            // Repeated partial edit ranges from split panes must keep the same
+            // incremental checkpoints.
+            cache.content_version > content_version
+                || (cache.content_version == content_version
                     && (cache.line_count != line_count
-                        || changed_range.is_some_and(|(first, last)| {
-                            cache.dirty_from.is_none() || (first == 0 && last >= line_count - 1)
-                        })))
+                        || (changed.is_some() && (cache.dirty_from.is_none() || replaced))))
         });
         if reset {
             self.documents.insert(
@@ -1660,7 +1733,7 @@ impl Highlighter {
                     language,
                     &syntax_name,
                     content_version,
-                    line_count,
+                    rope,
                     self.registry_generation,
                     &first_line,
                     syntax_index,
@@ -1672,11 +1745,17 @@ impl Highlighter {
         cache.last_used = self.use_counter;
         cache.syntax_generation = self.registry_generation;
         cache.first_line = Arc::clone(&first_line);
-        if cache.version != content_version || cache.line_count != line_count {
-            // A missing edit location is treated conservatively as a full reset.
-            let (changed_from, changed_through) = changed_range.unwrap_or((0, line_count));
-            cache.advance_version(content_version, rope, changed_from, changed_through);
+        if let Some((from, through)) = changed
+            && !reset
+            && (cache.source.is_some()
+                || cache.content_version != content_version
+                || cache.line_count != line_count)
+        {
+            let version = content_version.max(cache.version.wrapping_add(1));
+            cache.advance_version(version, rope, from, through);
         }
+        cache.content_version = content_version;
+        cache.source = comparable_source(rope);
 
         let missing = cache.missing_lines(visible.clone(), false)?;
 
@@ -1719,6 +1798,7 @@ impl Highlighter {
             syntax_name,
             syntax_index,
             content_version,
+            version: cache.version,
             line_count,
             visible,
             missing,
@@ -1755,8 +1835,7 @@ impl Highlighter {
         // the parser state converges with them again.
         let cache = self.documents.get(file_path)?;
         if line_count == 0
-            || cache.version != content_version
-            || cache.line_count != line_count
+            || !cache.describes(rope, content_version)
             || cache.syntax_generation != self.registry_generation
             || !cache.render_context_matches(theme_key, language)
         {
@@ -1812,6 +1891,7 @@ impl Highlighter {
             syntax_name: authoritative.syntax_name.clone(),
             syntax_index: authoritative.syntax_index,
             content_version: authoritative.content_version,
+            version: authoritative.version,
             line_count: authoritative.line_count,
             visible: authoritative.visible.clone(),
             missing,
@@ -1847,7 +1927,7 @@ impl Highlighter {
             return HighlightApplyOutcome::default();
         };
         if cache.generation != batch.document_generation
-            || cache.version != batch.content_version
+            || cache.version != batch.version
             || cache.line_count != batch.line_count
             || !cache.context_matches(
                 &batch.theme_key,
@@ -1882,14 +1962,14 @@ impl Highlighter {
                         // context-aware colors until the exact stateful pass
                         // arrives; a viewport-local parse may start inside a
                         // multiline string/comment and briefly disagree.
-                        cached.display_version = batch.content_version;
+                        cached.display_version = batch.version;
                         continue;
                     }
                 }
                 visual_changes = true;
                 cache.insert_line(
                     entry.line,
-                    CachedLine::from_entry(entry, batch.content_version, false),
+                    CachedLine::from_entry(entry, batch.version, false),
                 );
             }
             // Provisional results also accumulate while exact parsing is
@@ -1899,6 +1979,8 @@ impl Highlighter {
             return HighlightApplyOutcome {
                 accepted: true,
                 visual_changes,
+                // The exact pass for the same request reports this itself.
+                unfinished: false,
             };
         }
 
@@ -1914,7 +1996,7 @@ impl Highlighter {
             cache.checkpoints.insert(
                 line,
                 CachedCheckpoint {
-                    version: batch.content_version,
+                    version: batch.version,
                     state,
                     coordinate_origin: line as i128 - line_offset,
                 },
@@ -1929,8 +2011,8 @@ impl Highlighter {
                 let spans_changed = cached.spans.as_ref() != &entry.spans;
                 let comments_changed = cached.comment_ranges.as_ref() != &entry.comment_ranges;
                 visual_changes |= cached.hash != entry.hash || spans_changed || comments_changed;
-                cached.version = batch.content_version;
-                cached.display_version = batch.content_version;
+                cached.version = batch.version;
+                cached.display_version = batch.version;
                 cached.hash = entry.hash;
                 cached.authoritative = true;
                 // Glyph caches use Rc identity to detect style changes. Keep
@@ -1958,7 +2040,7 @@ impl Highlighter {
             });
             cache.insert_line(
                 entry.line,
-                CachedLine::from_entry(entry, batch.content_version, true),
+                CachedLine::from_entry(entry, batch.version, true),
             );
         }
 
@@ -1971,10 +2053,18 @@ impl Highlighter {
         if !batch.prefetch {
             cache.trim_lines(&batch.visible, folded_viewport);
         }
+        let unfinished = !batch.prefetch
+            && match batch.folded_viewport.as_deref() {
+                Some(lines) => lines
+                    .iter()
+                    .any(|&line| cache.missing_lines(line..line + 1, false).is_some()),
+                None => cache.missing_lines(batch.visible.clone(), false).is_some(),
+            };
         self.evict_old_documents(&batch.file_path);
         HighlightApplyOutcome {
             accepted: true,
             visual_changes,
+            unfinished,
         }
     }
 
@@ -1999,16 +2089,18 @@ impl Highlighter {
         }
     }
 
+    /// Whether `prepare_job` already saw exactly this text and context.
     pub(crate) fn document_prepared(
         &self,
         path: &Path,
+        rope: &Rope,
         version: u64,
         language: Option<&str>,
         theme: &str,
     ) -> bool {
         self.bootstrap
             || self.documents.get(path).is_some_and(|cache| {
-                cache.version == version
+                cache.describes(rope, version)
                     && cache.syntax_generation == self.registry_generation
                     && cache.render_context_matches(theme, language)
             })
@@ -2017,7 +2109,7 @@ impl Highlighter {
     pub(crate) fn document_state_converged(&self, file_path: &Path, version: u64) -> bool {
         self.documents
             .get(file_path)
-            .is_some_and(|cache| cache.version == version && cache.dirty_from.is_none())
+            .is_some_and(|cache| cache.content_version == version && cache.dirty_from.is_none())
     }
 
     /// Cache-only lookup for an authoritative/current display entry.
@@ -2059,7 +2151,9 @@ impl Highlighter {
     ) -> Option<(Rc<HighlightSpans>, Rc<Vec<usize>>)> {
         let file_path = file_path?;
         let cache = self.documents.get_mut(file_path)?;
-        if cache.version != content_version || !cache.render_context_matches(theme_key, language) {
+        if cache.content_version != content_version
+            || !cache.render_context_matches(theme_key, language)
+        {
             return None;
         }
         cache.last_used = self.use_counter;
@@ -2081,7 +2175,9 @@ impl Highlighter {
         content_version: u64,
     ) -> Option<Rc<Vec<(usize, usize)>>> {
         let cache = self.documents.get(file_path?)?;
-        if cache.version != content_version || !cache.render_context_matches(theme_key, language) {
+        if cache.content_version != content_version
+            || !cache.render_context_matches(theme_key, language)
+        {
             return None;
         }
         let entry = cache.lines.get(&line_idx)?;
@@ -2129,7 +2225,9 @@ impl Highlighter {
     ) -> Option<RenderedLine> {
         let file_path = file_path?;
         let cache = self.documents.get_mut(file_path)?;
-        if cache.version != content_version || !cache.render_context_matches(theme_key, language) {
+        if cache.content_version != content_version
+            || !cache.render_context_matches(theme_key, language)
+        {
             return None;
         }
         cache.last_used = self.use_counter;
@@ -2160,7 +2258,7 @@ impl Highlighter {
             entry.hash = hash;
             entry.authoritative = false;
         }
-        entry.display_version = content_version;
+        entry.display_version = cache.version;
         // Display-ready does not mean parser-authoritative. prepare_job keeps
         // scheduling this line until a real TextMate batch replaces it.
         Some(entry.rendered())
