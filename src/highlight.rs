@@ -18,6 +18,16 @@ const CHECKPOINT_INTERVAL: usize = 256;
 /// large file. The next event-loop pass resumes from the checkpoint it returned.
 const MAX_LINES_PER_BATCH: usize = 8_192;
 const DEFAULT_WORK_BUDGET: Duration = Duration::from_millis(40);
+/// An edit usually reparses a few lines near a checkpoint, typically in well
+/// under a millisecond. Such passes run before painting, so a keystroke shows
+/// its final colors in one frame instead of waiting for a worker and a second
+/// frame. Larger or slower passes go to a worker as before.
+const INLINE_EDIT_LINES: usize = 400;
+#[cfg(not(test))]
+const INLINE_EDIT_BUDGET: Duration = Duration::from_millis(2);
+/// Unoptimized tests running in parallel would miss the deadline at random.
+#[cfg(test)]
+const INLINE_EDIT_BUDGET: Duration = Duration::from_millis(250);
 /// If the nearest authoritative parser checkpoint is farther away than this,
 /// paint the viewport from a fresh TextMate state while the exact state catches
 /// up in the background. The provisional spans are replaced automatically.
@@ -613,6 +623,8 @@ pub(crate) struct HighlightBatch {
     converged_at: Option<usize>,
     provisional: bool,
     prefetch: bool,
+    /// The pass reached its end or converged; it was not cut short.
+    complete: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -672,6 +684,35 @@ impl HighlightJob {
                 publish(batch);
             }
         }
+    }
+
+    /// Run a short pass after an edit on the calling thread. Returns the job
+    /// unchanged when it is not small, or when it did not finish in time.
+    #[allow(clippy::result_large_err)] // moved once per frame, never stored
+    pub(crate) fn run_inline_edit(
+        self,
+        rope: &Rope,
+        syntax_set: &SyntaxRegistry,
+        theme_set: &ThemeSet,
+    ) -> Result<HighlightBatch, HighlightJob> {
+        let end = Self::hard_end(self.parse_start, &self.missing, self.line_count, false);
+        if self.provisional
+            || self.prefetch
+            || self.invalidated_through.is_none()
+            || end.saturating_sub(self.parse_start) > INLINE_EDIT_LINES
+        {
+            return Err(self);
+        }
+        let deadline = Instant::now() + INLINE_EDIT_BUDGET;
+        let batch = self.clone().run_with_budget(
+            rope,
+            syntax_set,
+            theme_set,
+            &mut || Instant::now() >= deadline,
+            DEFAULT_WORK_BUDGET,
+        );
+        // Half a viewport now and the rest a frame later would ripple.
+        if batch.complete { Ok(batch) } else { Err(self) }
     }
 
     fn hard_end(
@@ -914,6 +955,7 @@ impl HighlightJob {
             parsed_to: line,
             checkpoints,
             entries,
+            complete: converged_at.is_some() || line >= hard_end,
             converged_at,
             provisional: self.provisional,
             prefetch: self.prefetch,
@@ -962,6 +1004,7 @@ impl HighlightJob {
             converged_at: None,
             provisional: self.provisional,
             prefetch: self.prefetch,
+            complete: true,
         }
     }
 }

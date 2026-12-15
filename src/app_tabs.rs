@@ -824,6 +824,10 @@ impl App {
     }
 
     pub(crate) fn refresh_current_editor_highlights_async(&mut self) {
+        self.refresh_current_editor_highlights(true);
+    }
+
+    fn refresh_current_editor_highlights(&mut self, inline: bool) {
         let diff_active = self.should_render_diff_for_active_editor();
         // Rendered views own their highlighting. Previews and diff snapshots
         // share a working file's path but not its document version/context.
@@ -1091,8 +1095,31 @@ impl App {
             );
             return;
         };
-        self.visible_highlight_key = Some(key.clone());
         let folded_viewport = folded_lines.map(std::sync::Arc::<[usize]>::from);
+        // Typing reparses a few lines; doing that now paints this frame with
+        // final colors instead of waiting a worker round trip and a repaint.
+        let job = if inline {
+            let (syntax_set, theme_set) = self.highlighter.shared_sets();
+            match job.run_inline_edit(&rope, &syntax_set, &theme_set) {
+                Ok(mut batch) => {
+                    batch.folded_viewport = folded_viewport;
+                    let outcome = self.highlighter.apply_batch_with_outcome(batch);
+                    // Callers after a paint must paint again.
+                    self.inline_highlight_changed |= outcome.visual_changes();
+                    self.tab_window_redraw_pending |=
+                        outcome.visual_changes() && self.has_detached_windows();
+                    if outcome.accepted() {
+                        // Schedule what is left, such as other folded runs.
+                        self.refresh_current_editor_highlights(false);
+                    }
+                    return;
+                }
+                Err(job) => job,
+            }
+        } else {
+            job
+        };
+        self.visible_highlight_key = Some(key.clone());
         let mut submit = |job: crate::highlight::HighlightJob, rope: ropey::Rope, label| {
             let folded_viewport = folded_viewport.clone();
             let (syntax_set, theme_set) = self.highlighter.shared_sets();

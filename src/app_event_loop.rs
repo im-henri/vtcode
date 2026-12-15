@@ -4470,6 +4470,8 @@ fn refresh_caches(app: &mut App) {
     }
     app.refresh_wrap_layout_async();
     app.refresh_visible_highlights_async();
+    // The paint that follows shows colors applied just now.
+    app.inline_highlight_changed = false;
     // A frame can come before the next LSP poll.
     crate::app_lsp_poll::follow_semantic_tokens(app);
 
@@ -5446,7 +5448,7 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
             }
 
             let switched_windows = windows.active() != active_window;
-            needs_redraw = switched_windows;
+            needs_redraw = switched_windows || std::mem::take(&mut app.inline_highlight_changed);
             input_redraw = switched_windows;
         }
 

@@ -498,6 +498,11 @@ impl Editor {
             }
             insertion.push('\n');
             let line_start = self.rope.line_to_char(self.cursor_line);
+            // After a bare CR, the new LF joins it as one CRLF break and the
+            // line above changes too.
+            if line_start > 0 && self.rope.char(line_start - 1) == '\r' {
+                self.mark_syntax_dirty_range(self.cursor_line - 1, self.cursor_line - 1);
+            }
             let before = self.rope.clone();
             self.rope.insert(line_start, &insertion);
             self.record_line_insertion(&before, self.cursor_line);

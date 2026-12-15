@@ -478,6 +478,9 @@ pub(crate) struct App {
     pub dragging_tab_source_group: Option<usize>,
     pub(crate) tab_window_request: Option<crate::tab_windows::Request>,
     pub(crate) tab_window_redraw_pending: bool,
+    /// Highlighting applied on this thread changed colors after the last
+    /// paint. Cleared by the preparation that precedes each paint.
+    pub(crate) inline_highlight_changed: bool,
     pub dragging_terminal_tab: Option<usize>,
     pub dragging_explorer_path: Option<PathBuf>,
     pub drag_start_pos: Option<(u16, u16)>,
@@ -1602,6 +1605,7 @@ impl App {
             dragging_tab_source_group: None,
             tab_window_request: None,
             tab_window_redraw_pending: false,
+            inline_highlight_changed: false,
             dragging_terminal_tab: None,
             dragging_explorer_path: None,
             drag_start_pos: None,
@@ -5156,7 +5160,9 @@ impl App {
             self.reap_frame_counter = 0;
             self.background.reap_finished();
         }
-        has_visual_changes | self.flush_lsp_document_syncs()
+        has_visual_changes
+            | std::mem::take(&mut self.inline_highlight_changed)
+            | self.flush_lsp_document_syncs()
     }
 
     pub(crate) fn editor(&self) -> Option<&Editor> {
@@ -7065,7 +7071,9 @@ mod tests {
             .send(crate::background::BackgroundResult::HighlightBatch(batch))
             .unwrap();
 
-        assert!(!app.poll_background_results());
+        // Only this result: the follow-up preview may finish within a turn,
+        // and painting it is a real change.
+        assert!(!app.poll_background_results_until(std::time::Instant::now()));
         assert!(app.visible_highlight_key.is_some());
     }
 

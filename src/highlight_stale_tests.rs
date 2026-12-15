@@ -156,6 +156,7 @@ impl Driver {
         self.app.sync_duplicate_file_tabs();
         self.check_dirty_range();
         self.app.refresh_visible_highlights_async();
+        self.app.inline_highlight_changed = false;
         self.record_scheduled();
         let groups = self.app.groups.len().max(1);
         for group in 0..groups {
@@ -206,6 +207,9 @@ impl Driver {
             tab.editor.viewport_height = VIEW;
         }
         self.app.refresh_visible_highlights_async();
+        if std::mem::take(&mut self.app.inline_highlight_changed) {
+            self.draw();
+        }
     }
 
     /// Every editing command must report all lines that it changed.
@@ -532,6 +536,8 @@ fn joining_and_deleting_lines_reports_the_line_above() {
     });
     // Deleting the last line removes the line break above it.
     edited("int a;\nint b;\n/* c */", (2, 3), |e| e.delete_line());
+    // A new line after a bare CR turns it into one CRLF break.
+    edited("int a;\r/* b */\n", (1, 0), |e| e.insert_line_above());
 }
 
 fn exact_pass(
@@ -618,4 +624,28 @@ fn equal_text_in_a_new_rope_keeps_its_colors() {
             .is_none()
     );
     assert_eq!(shown(&mut highlighter, &same, 4), fresh(&same));
+}
+
+#[test]
+fn a_keystroke_paints_final_colors_without_waiting_for_a_worker() {
+    let mut driver = Driver::new("inline.c", &c_source(30), false);
+    driver.settle();
+    let editor = driver.app.editor_mut().unwrap();
+    editor.set_cursor_without_scrolling(2, 0);
+    editor.paste_with_text("/*");
+    // The frame right after the key: no background result was polled.
+    driver.draw();
+    let rope = driver.app.editor().unwrap().rope.clone();
+    let expected = reference(&rope, &driver.path, &driver.app.syntax_theme, &driver.app);
+    for (line, _, spans) in &driver.painted[0] {
+        assert_eq!(spans.as_ref(), Some(&expected[*line]), "line {line}");
+    }
+    // Nor does a second frame follow for the same key.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while driver.app.background.has_active_jobs() || driver.app.background.has_pending_results() {
+        assert!(Instant::now() < deadline);
+        assert!(!driver.app.poll_background_results(), "repaint requested");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!driver.app.poll_background_results(), "repaint requested");
 }
