@@ -586,6 +586,13 @@ pub enum BackgroundResult {
         generation: u64,
         error: Option<String>,
     },
+    /// A source picker path looked up on the remote host.
+    FolderBrowserSourceResolved {
+        requested: PathBuf,
+        generation: u64,
+        confirm: bool,
+        result: Result<PathBuf, String>,
+    },
     VimDirectoryLoaded(crate::vim::directory::Loaded),
     VimPathCompletion {
         request: u64,

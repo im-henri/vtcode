@@ -188,6 +188,17 @@ pub(crate) struct SourcePicker {
     file: Option<std::path::PathBuf>,
 }
 
+#[cfg(test)]
+impl SourcePicker {
+    pub(crate) fn test(patterns: &[&str]) -> Self {
+        Self {
+            patterns: patterns.iter().map(|p| p.to_string()).collect(),
+            language: "test".into(),
+            file: None,
+        }
+    }
+}
+
 pub(crate) struct SourceLaunch {
     root: std::path::PathBuf,
     owner: String,
@@ -297,29 +308,51 @@ pub(super) fn pick_sources(app: &mut App, list: bool) {
 }
 
 pub(crate) fn confirm_sources(app: &mut App, path: std::path::PathBuf) {
+    confirm_sources_at(app, path, false);
+}
+
+/// `checked`: a remote path the host has already resolved and found.
+pub(crate) fn confirm_sources_at(app: &mut App, path: std::path::PathBuf, checked: bool) {
     use crate::{
         folder_browser::{Action as BrowserAction, Mode},
         lsp::wasm::Choice,
     };
+    if app.folder_browser.source.is_none() {
+        return;
+    }
+    let list = app.folder_browser.mode == Mode::OpenFile;
+    let empty = !app.has_open_folder();
+    let remote = app.folder_browser_remote().is_some();
+    if list
+        && let Some(picker) = &app.folder_browser.source
+        && !crate::lsp::matches_file_patterns(&picker.patterns, &path)
+    {
+        app.folder_browser.error = Some(format!(
+            "Choose a file list matching {}",
+            picker.patterns.join(", ")
+        ));
+        return;
+    }
+    if !empty && !checked && app.resolve_remote_source(&path, true) {
+        return;
+    }
+    let root = &app.lsp_manager.workspace_root;
+    let path = if empty || remote {
+        path
+    } else {
+        crate::lsp::wasm::workspace_spelling(root, &path).unwrap_or(path)
+    };
     let Some(picker) = &app.folder_browser.source else {
         return;
     };
-    let root = &app.lsp_manager.workspace_root;
-    let list = app.folder_browser.mode == Mode::OpenFile;
-    let empty = !app.has_open_folder();
-    let remote = app.folder_browser_remote();
-    let error = if !empty && !path.starts_with(root) {
-        Some("Choose a path inside the current workspace.".to_owned())
-    } else if !empty && !crate::lsp::wasm::allowed_path(root, &path) {
-        Some("Hidden, excluded and linked paths cannot be used as sources.".to_owned())
-    } else if list && !crate::lsp::matches_file_patterns(&picker.patterns, &path) {
-        Some(format!(
-            "Choose a file list matching {}",
-            picker.patterns.join(", ")
-        ))
-    } else if remote.is_none() && list && !path.is_file() {
+    let error = if let Some(problem) = (!empty)
+        .then(|| crate::lsp::wasm::source_path_problem(root, &path))
+        .flatten()
+    {
+        Some(problem)
+    } else if !remote && list && !path.is_file() {
         Some("Choose an existing file list.".to_owned())
-    } else if remote.is_none() && !list && !path.is_dir() {
+    } else if !remote && !list && !path.is_dir() {
         Some("Choose an existing source folder.".to_owned())
     } else {
         None

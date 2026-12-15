@@ -14,8 +14,8 @@ use wasmtime::{Instance, Linker, Memory, Module, Store, StoreLimits, TypedFunc};
 #[path = "lsp_wasm_projects.rs"]
 pub(crate) mod projects;
 use projects::Project;
-pub(crate) use projects::allowed_path;
 pub(crate) use projects::{Choice, ScopeInfo};
+pub(crate) use projects::{allowed_path, source_path_problem, workspace_spelling};
 
 #[derive(Clone)]
 pub(crate) struct Selection {

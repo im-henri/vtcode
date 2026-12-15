@@ -22,20 +22,24 @@ pub(crate) fn should_skip_workspace_entry(entry: &walkdir::DirEntry) -> bool {
     if name.starts_with('.') {
         return true;
     }
-    entry.file_type().is_dir()
-        && matches!(
-            name,
-            "target"
-                | "node_modules"
-                | "__pycache__"
-                | ".venv"
-                | "venv"
-                | ".tox"
-                | "dist"
-                | "build"
-                | ".mypy_cache"
-                | ".pytest_cache"
-        )
+    entry.file_type().is_dir() && skipped_workspace_dir(name)
+}
+
+/// Generated folders that workspace walks never enter.
+pub(crate) fn skipped_workspace_dir(name: &str) -> bool {
+    matches!(
+        name,
+        "target"
+            | "node_modules"
+            | "__pycache__"
+            | ".venv"
+            | "venv"
+            | ".tox"
+            | "dist"
+            | "build"
+            | ".mypy_cache"
+            | ".pytest_cache"
+    )
 }
 
 pub(crate) fn collect_workspace_file_bytes(root: &Path) -> Vec<u8> {

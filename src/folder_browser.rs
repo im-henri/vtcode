@@ -184,6 +184,9 @@ pub(crate) struct FolderBrowser {
     pub folder_anchor: Option<usize>,
     pub new_folder: bool,
     pub creating: bool,
+    /// A remote source path is being looked up on the host. `creating` is set
+    /// too, so the browser waits the same way.
+    pub resolving: bool,
     pub error: Option<String>,
     pub show_hidden: bool,
     pub sort_modified: bool,
@@ -754,14 +757,24 @@ impl App {
         } else {
             normalized_path(&path)
         };
-        if self.folder_browser.source.is_some()
-            && self.has_open_folder()
-            && !crate::lsp::wasm::allowed_path(&self.lsp_manager.workspace_root, &path)
-        {
-            self.folder_browser.error =
-                Some("Choose a visible source folder inside the workspace.".into());
-            return;
-        }
+        let path = if self.folder_browser.source.is_some() && self.has_open_folder() {
+            if self.resolve_remote_source(&path, false) {
+                return;
+            }
+            let root = &self.lsp_manager.workspace_root;
+            let path = if self.folder_browser_remote().is_none() {
+                crate::lsp::wasm::workspace_spelling(root, &path).unwrap_or(path)
+            } else {
+                path
+            };
+            if let Some(problem) = crate::lsp::wasm::source_path_problem(root, &path) {
+                self.folder_browser.error = Some(problem);
+                return;
+            }
+            path
+        } else {
+            path
+        };
         if path != self.folder_browser_path {
             self.folder_browser
                 .back
@@ -775,6 +788,129 @@ impl App {
         self.folder_browser.new_folder = false;
         self.folder_browser.focus = Focus::List;
         self.refresh_folder_browser();
+    }
+
+    /// A remote host's workspace root is canonical, so a typed path that spells
+    /// the workspace through a link (`/home/me/chip` for `/nfs/home/me/chip`)
+    /// arrives as a host-absolute key. Ask the host where it really is before
+    /// rejecting it. A confirmed choice is also checked to exist, as a local one
+    /// is. Returns true while that lookup runs.
+    pub(crate) fn resolve_remote_source(&mut self, path: &Path, confirm: bool) -> bool {
+        use std::io::Error;
+        let root = self.lsp_manager.workspace_root.clone();
+        let Some(remote) = self.folder_browser_remote() else {
+            return false;
+        };
+        let inside = crate::remote::workspace::is_workspace_key(&root, path);
+        if !crate::remote::workspace::is_view_key(&root)
+            || !path.starts_with(&root)
+            || (inside && !confirm)
+        {
+            return false;
+        }
+        let remote = remote.clone();
+        let list = confirm && self.folder_browser.mode == Mode::OpenFile;
+        let generation = self.folder_browser.generation;
+        let sender = self.background.sender.clone();
+        let requested = path.to_path_buf();
+        self.folder_browser.creating = true;
+        self.folder_browser.resolving = true;
+        self.folder_browser.error = None;
+        self.background
+            .read_for_file("source-location", path, true, move || {
+                let cancel = crate::background::CancellationToken::new();
+                let result = (|| {
+                    // A list is a file: resolve its folder, never read the list here.
+                    let (folder, name) = if list {
+                        let name = remote
+                            .remote_path(&requested)?
+                            .file_name_bytes()
+                            .ok_or_else(|| Error::other("Choose a file list"))?
+                            .to_vec();
+                        let parent = remote
+                            .parent_key(&requested)?
+                            .ok_or_else(|| Error::other("Choose a file list"))?;
+                        (parent, Some(name))
+                    } else {
+                        (requested.clone(), None)
+                    };
+                    let folder = if crate::remote::workspace::is_workspace_key(&root, &folder) {
+                        folder
+                    } else {
+                        match remote.open_location(&folder, &cancel, true, |_, _| {})? {
+                            crate::remote::workspace::Location::Directory(folder) => folder,
+                            crate::remote::workspace::Location::File(_) => {
+                                return Err(Error::other("this is a file, not a folder"));
+                            }
+                        }
+                    };
+                    // Listing proves the folder exists without reading any file.
+                    let folder_path = remote.remote_path(&folder)?;
+                    let entries = remote.list(&folder_path)?;
+                    let Some(name) = name else {
+                        return Ok(folder);
+                    };
+                    let child = folder_path.child(&name)?;
+                    match entries.iter().find(|entry| entry.path == child) {
+                        Some(entry) if entry.is_dir => {
+                            Err(Error::other("this is a folder, not a file list"))
+                        }
+                        Some(_) => Ok(remote.view_key(&child)),
+                        None => Err(Error::other("no such file")),
+                    }
+                })();
+                let _ = sender.send(
+                    crate::background::BackgroundResult::FolderBrowserSourceResolved {
+                        requested,
+                        generation,
+                        confirm,
+                        result: result.map_err(|error| error.to_string()),
+                    },
+                );
+            });
+        true
+    }
+
+    pub(crate) fn apply_resolved_source(
+        &mut self,
+        requested: PathBuf,
+        generation: u64,
+        confirm: bool,
+        result: Result<PathBuf, String>,
+    ) -> bool {
+        if self.folder_browser.generation != generation
+            || !self.folder_browser.resolving
+            || !self.change_dir_active
+            || self.folder_browser.source.is_none()
+        {
+            return false;
+        }
+        self.folder_browser.creating = false;
+        self.folder_browser.resolving = false;
+        let root = self.lsp_manager.workspace_root.clone();
+        match result {
+            Ok(path) if crate::remote::workspace::is_workspace_key(&root, &path) => {
+                if confirm {
+                    crate::extension_sidebar::menu::confirm_sources_at(self, path, true);
+                } else {
+                    self.navigate_folder_browser(path);
+                }
+            }
+            Ok(path) => {
+                self.folder_browser.error = Some(format!(
+                    "{} is outside the remote workspace {}.",
+                    self.display_path(&path),
+                    self.display_path(&root)
+                ));
+            }
+            Err(error) => {
+                self.folder_browser.error = Some(format!(
+                    "Cannot open {}: {error}",
+                    self.display_path(&requested)
+                ));
+            }
+        }
+        true
     }
 
     pub(crate) fn folder_browser_enter(&mut self) {
@@ -1937,5 +2073,106 @@ mod tests {
         app.folder_browser_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!app.folder_browser.new_folder);
         assert!(app.change_dir_active);
+    }
+
+    #[test]
+    fn local_source_picker_accepts_generated_folders_and_other_spellings() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Chip");
+        std::fs::create_dir_all(root.join("Rtl")).unwrap();
+        std::fs::create_dir_all(root.join("build")).unwrap();
+        let mut app = App::new_deferred(root.clone());
+        app.open_path_browser_at(
+            Mode::OpenFolder,
+            root.clone(),
+            Some(crate::extension_sidebar::menu::SourcePicker::test(&["*.f"])),
+        );
+        ready(&mut app);
+        app.navigate_folder_browser(root.join("build"));
+        ready(&mut app);
+        assert_eq!(app.folder_browser_path, root.join("build"));
+        #[cfg(windows)]
+        {
+            let alias = PathBuf::from(root.join("Rtl").to_string_lossy().to_lowercase());
+            app.navigate_folder_browser(alias);
+            ready(&mut app);
+            assert_eq!(app.folder_browser_path, root.join("Rtl"));
+        }
+        app.navigate_folder_browser(temp.path().to_path_buf());
+        let error = app.folder_browser.error.clone().unwrap();
+        assert!(error.contains("inside the current workspace"), "{error}");
+    }
+
+    #[test]
+    fn remote_source_picker_resolves_other_spellings_on_the_host() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Chip");
+        for dir in ["Chip/rtl", "Chip/build/gen", "Chip/.bender/dep", "outside"] {
+            std::fs::create_dir_all(temp.path().join(dir)).unwrap();
+        }
+        let remote = crate::remote::workspace::Workspace::new(crate::remote::tests::connection(
+            &root,
+            Default::default(),
+            Default::default(),
+        ));
+        let key = |path: &str| remote.target_key(path).unwrap();
+        let mut app = App::new_deferred(remote.view_root.clone());
+        app.remote_workspace = Some(remote.clone());
+        app.open_path_browser_at(
+            Mode::OpenFolder,
+            remote.view_root.clone(),
+            Some(crate::extension_sidebar::menu::SourcePicker::test(&["*.f"])),
+        );
+        ready(&mut app);
+        // Generated and hidden folders are explicit choices, not walk results.
+        for name in ["build", ".bender"] {
+            app.navigate_folder_browser(key(name));
+            ready(&mut app);
+            assert_eq!(app.folder_browser_path, key(name));
+            assert!(app.folder_browser.error.is_none());
+        }
+        let typed = |app: &mut App, text: String| {
+            app.change_dir_query = text;
+            app.submit_browser_path(TextInputId::FolderAddress);
+        };
+        // The host's root is canonical. Another spelling of the same folder
+        // must be looked up there instead of being rejected as outside.
+        let display = remote.display_path(&key("rtl")).unwrap();
+        let alias = if remote.windows_paths() {
+            display.to_lowercase()
+        } else {
+            display.clone()
+        };
+        typed(&mut app, alias);
+        assert!(app.folder_browser.resolving || app.folder_browser_path == key("rtl"));
+        ready(&mut app);
+        assert_eq!(
+            app.folder_browser_path,
+            key("rtl"),
+            "{:?}",
+            app.folder_browser.error
+        );
+        assert!(!app.folder_browser.resolving);
+        let outside = display.replace("Chip/rtl", "outside");
+        typed(&mut app, outside);
+        ready(&mut app);
+        assert_eq!(app.folder_browser_path, key("rtl"));
+        let error = app.folder_browser.error.clone().unwrap();
+        assert!(error.contains("outside the remote workspace"), "{error}");
+        // A confirmed folder must exist on the host.
+        app.folder_browser.folder = "missing".into();
+        app.confirm_folder_browser();
+        ready(&mut app);
+        let error = app.folder_browser.error.clone().unwrap();
+        assert!(error.starts_with("Cannot open"), "{error}");
+        assert!(app.change_dir_active);
+        // A late reply for a closed picker is ignored.
+        app.folder_browser.folder = "missing".into();
+        app.confirm_folder_browser();
+        assert!(app.folder_browser.resolving);
+        let generation = app.folder_browser.generation;
+        app.folder_browser_action(Action::Close);
+        assert!(!app.apply_resolved_source(key("missing"), generation, true, Err("late".into())));
+        assert!(!app.change_dir_active);
     }
 }

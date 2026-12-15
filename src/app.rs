@@ -2255,6 +2255,7 @@ impl App {
                     | crate::background::BackgroundResult::ExplorerRefreshFailed { .. }
                     | crate::background::BackgroundResult::FolderBrowserEntries { .. }
                     | crate::background::BackgroundResult::FolderBrowserCreated { .. }
+                    | crate::background::BackgroundResult::FolderBrowserSourceResolved { .. }
                     | crate::background::BackgroundResult::VimDirectoryLoaded(_)
                     | crate::background::BackgroundResult::VimPathCompletion { .. }
                     | crate::background::BackgroundResult::BreadcrumbEntries { .. }
@@ -2730,6 +2731,15 @@ impl App {
                         }
                         has_visual_changes = true;
                     }
+                }
+                crate::background::BackgroundResult::FolderBrowserSourceResolved {
+                    requested,
+                    generation,
+                    confirm,
+                    result,
+                } => {
+                    has_visual_changes |=
+                        self.apply_resolved_source(requested, generation, confirm, result);
                 }
                 crate::background::BackgroundResult::VimDirectoryLoaded(loaded) => {
                     has_visual_changes |= crate::vim::directory::apply(self, loaded);

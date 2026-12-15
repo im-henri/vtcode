@@ -115,7 +115,12 @@ impl LanguageServer for Notes {
   or refresh. The host never selects a list by finding its filename.
   Up to eight `*.suffix` patterns are supported. Lists are UTF-8 files of at
   most 1 MiB with one source path per line. All normal workspace access and
-  source size limits apply. List files are not sent to the language worker
+  source size limits apply. A chosen folder, a chosen list and list entries
+  may be inside hidden or build folders (`.bender`, `build`); a scan below a
+  chosen folder still skips them. Links are followed only when they resolve
+  inside the workspace, and dotfiles are never sources. Absolute entries and
+  typed paths may name the workspace through a link or, on Windows, in other
+  letter case; a remote host resolves them against its canonical root. List files are not sent to the language worker
   as source documents. On scope changes the guest receives `didClose` for
   departing sources and updates for incoming ones, including unsaved edits.
   Omitting `sourceScope` preserves workspace-wide indexing.

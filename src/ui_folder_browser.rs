@@ -928,6 +928,8 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         format!("  {error}")
     } else if opening_file {
         format!("  {}", app.status_message)
+    } else if app.folder_browser.resolving {
+        "  Checking the location on the remote host…".into()
     } else if app.folder_browser.creating {
         "  Creating folder…".into()
     } else if app.folder_browser_loading {

@@ -2824,8 +2824,18 @@ mod tests {
         ] {
             menu::pick_sources(&mut app, is_list);
             assert!(app.folder_browser_remote().is_some());
-            app.folder_browser.folder = remote.display_path(path).unwrap();
+            // The host's root is canonical. Type another spelling of it, as a
+            // linked home folder would give; the host resolves it.
+            let display = remote.display_path(path).unwrap();
+            app.folder_browser.folder = if remote.windows_paths() {
+                display.to_lowercase()
+            } else {
+                display
+            };
             app.confirm_folder_browser();
+            app.wait_for_background(Duration::from_secs(10), |a| {
+                !a.change_dir_active || a.folder_browser.error.is_some()
+            });
             assert!(!app.change_dir_active, "{:?}", app.folder_browser.error);
             wait(&mut app, |app| {
                 let s = &app.custom_sidebar;

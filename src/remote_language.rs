@@ -129,7 +129,10 @@ pub(super) fn execute(root: &Path, query: Query, cancel: &CancellationToken) -> 
                         }
                         remaining -= text.len();
                         Source::Text(text)
-                    } else if projects::allowed_path(root, &path) && path.exists() {
+                    } else if projects::allowed_path(root, &path)
+                        && projects::source_name_allowed(&path)
+                        && path.exists()
+                    {
                         Source::Skipped
                     } else {
                         Source::Missing
