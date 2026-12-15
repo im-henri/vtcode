@@ -107,6 +107,9 @@ fn detached_highlights_follow_the_focused_window_and_its_find_options() {
                 .draw(|frame| crate::ui::draw_background_window(frame, app, 1))
                 .unwrap();
             assert!(app.groups[target_group].code_area.is_none());
+            // The loop repaints the other windows after each paint. Colors
+            // this window requested for its own desk may have changed them.
+            app.tab_window_redraw_pending = false;
             terminal.backend().buffer().area
         };
 

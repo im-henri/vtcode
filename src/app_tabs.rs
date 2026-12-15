@@ -1096,25 +1096,40 @@ impl App {
             return;
         };
         let folded_viewport = folded_lines.map(std::sync::Arc::<[usize]>::from);
-        // Typing reparses a few lines; doing that now paints this frame with
-        // final colors instead of waiting a worker round trip and a repaint.
+        // Typing reparses a few lines, and a scroll or jump usually needs one
+        // screen from a nearby checkpoint. Doing that now paints this frame
+        // with colors instead of plain text and a repaint a frame later.
+        let mut previewed = false;
         let job = if inline {
             let (syntax_set, theme_set) = self.highlighter.shared_sets();
-            match job.run_inline_edit(&rope, &syntax_set, &theme_set) {
+            match job.run_inline(&rope, &syntax_set, &theme_set, screen_end) {
                 Ok(mut batch) => {
                     batch.folded_viewport = folded_viewport;
                     let outcome = self.highlighter.apply_batch_with_outcome(batch);
-                    // Callers after a paint must paint again.
-                    self.inline_highlight_changed |= outcome.visual_changes();
-                    self.tab_window_redraw_pending |=
-                        outcome.visual_changes() && self.has_detached_windows();
+                    self.note_inline_highlight(outcome);
                     if outcome.accepted() {
-                        // Schedule what is left, such as other folded runs.
+                        // Schedule what is left: rows below the screen, or
+                        // other folded runs.
                         self.refresh_current_editor_highlights(false);
                     }
                     return;
                 }
-                Err(job) => job,
+                // Far from any exact state: color the screen from a fresh one
+                // now, as the worker preview would a frame later.
+                Err(job) => {
+                    if self.provisional_highlight_key.is_none()
+                        && let Some(preview) = self.highlighter.prepare_provisional_job(&job, &rope)
+                        && let Ok(mut batch) =
+                            preview.run_inline(&rope, &syntax_set, &theme_set, screen_end)
+                    {
+                        batch.folded_viewport = folded_viewport.clone();
+                        let outcome = self.highlighter.apply_batch_with_outcome(batch);
+                        self.note_inline_highlight(outcome);
+                        self.provisional_highlight_key = Some(key.clone());
+                        previewed = true;
+                    }
+                    job
+                }
             }
         } else {
             job
@@ -1144,7 +1159,8 @@ impl App {
                 );
             })
         };
-        if self.provisional_highlight_key.is_none()
+        if !previewed
+            && self.provisional_highlight_key.is_none()
             && let Some(preview) = self.highlighter.prepare_provisional_job(&job, &rope)
         {
             self.provisional_highlight_key = Some(key);
@@ -1152,6 +1168,13 @@ impl App {
                 Some(submit(preview, rope.clone(), "Highlighting preview"));
         }
         self.visible_highlight_cancel_token = Some(submit(job, rope, "Highlighting"));
+    }
+
+    /// A pass that ran before painting changes what the next paint shows;
+    /// callers that run after a paint must paint again.
+    fn note_inline_highlight(&mut self, outcome: crate::highlight::HighlightApplyOutcome) {
+        self.inline_highlight_changed |= outcome.visual_changes();
+        self.tab_window_redraw_pending |= outcome.visual_changes() && self.has_detached_windows();
     }
 
     pub(crate) fn insert_tab_after_active(&mut self, tab: Tab) -> usize {
@@ -2756,19 +2779,9 @@ mod tests {
         app.tabs.push(Tab::new_file(editor));
         app.active_tab = 0;
 
+        // A short file is colored before painting; a slow machine may leave
+        // it to the worker.
         app.refresh_visible_highlights_async();
-        assert!(
-            app.highlighter
-                .highlighted_line_if_cached(
-                    "def greet(name):\n",
-                    0,
-                    Some(path.as_path()),
-                    None,
-                    app.syntax_theme.as_str(),
-                )
-                .is_none()
-        );
-
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while std::time::Instant::now() < deadline {
             app.poll_background_results();
@@ -2791,30 +2804,49 @@ mod tests {
     }
 
     #[test]
-    fn distant_viewport_schedules_one_provisional_pass_and_cancels_it_on_scroll() {
+    fn distant_viewport_previews_once_before_painting() {
         let mut app = App::test_new();
         let source = "int value = std::vector<int>{1, 2}.size(); // comment\n".repeat(20_000);
         let mut editor = Editor::test_with_text(&source);
-        editor.file_path = Some(PathBuf::from("large.cpp"));
+        let path = PathBuf::from("large.cpp");
+        editor.file_path = Some(path.clone());
         editor.scroll_offset = 10_000;
         editor.viewport_height = 50;
         app.tabs.push(Tab::new_file(editor));
         app.active_tab = 0;
+        let screen_colored = |app: &mut App, first: usize| {
+            let version = app.editor().unwrap().content_version;
+            let theme = app.syntax_theme.clone();
+            (first..first + 50).all(|line| {
+                app.highlighter
+                    .highlighted_line_by_index_if_cached(
+                        line,
+                        Some(path.as_path()),
+                        None,
+                        &theme,
+                        version,
+                    )
+                    .is_some()
+            })
+        };
 
+        // The exact state is far away: the screen is colored from a fresh
+        // state before this frame paints, with no worker preview.
         app.refresh_visible_highlights_async();
         let first_key = app.provisional_highlight_key.clone().unwrap();
-        let first_token = app.provisional_highlight_cancel_token.clone().unwrap();
-        assert!(!first_token.is_cancelled());
+        assert!(app.provisional_highlight_cancel_token.is_none());
+        assert!(std::mem::take(&mut app.inline_highlight_changed));
+        assert!(screen_colored(&mut app, 10_000));
 
-        // Repainting the same viewport must not enqueue or cancel it again.
+        // Repainting the same viewport must not preview it again.
         app.refresh_visible_highlights_async();
         assert_eq!(app.provisional_highlight_key.as_ref(), Some(&first_key));
-        assert!(!first_token.is_cancelled());
+        assert!(!app.inline_highlight_changed);
 
         app.editor_mut().unwrap().scroll_offset = 15_000;
         app.refresh_visible_highlights_async();
-        assert!(first_token.is_cancelled());
         assert_ne!(app.provisional_highlight_key.as_ref(), Some(&first_key));
+        assert!(screen_colored(&mut app, 15_000));
     }
 
     #[test]

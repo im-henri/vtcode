@@ -12,22 +12,26 @@ use crate::textmate::{Style, Theme, ThemeSet};
 use crate::textmate::{Syntax, SyntaxRegistry};
 
 /// Parser states are cheap enough to retain periodically and let an edit
-/// restart at the closest preceding checkpoint instead of line zero.
-const CHECKPOINT_INTERVAL: usize = 256;
+/// restart at the closest preceding checkpoint instead of line zero. They are
+/// dense enough that a jump into a parsed region, or an edit converging with
+/// its old state, reparses at most this many lines: one screen of colors can
+/// then be ready before the next paint (see `INLINE_PASS_LINES`).
+const CHECKPOINT_INTERVAL: usize = 64;
 /// A worker yields regularly even when it is chasing a viewport far into a
 /// large file. The next event-loop pass resumes from the checkpoint it returned.
 const MAX_LINES_PER_BATCH: usize = 8_192;
 const DEFAULT_WORK_BUDGET: Duration = Duration::from_millis(40);
-/// An edit usually reparses a few lines near a checkpoint, typically in well
-/// under a millisecond. Such passes run before painting, so a keystroke shows
-/// its final colors in one frame instead of waiting for a worker and a second
-/// frame. Larger or slower passes go to a worker as before.
-const INLINE_EDIT_LINES: usize = 400;
+/// An edit usually reparses a few lines near a checkpoint, and a scroll or a
+/// jump colors one screen from a nearby checkpoint or a fresh state, typically
+/// in about a millisecond. Such passes run before painting, so the frame shows
+/// colors instead of plain text that a worker colors a frame later. Larger or
+/// slower passes go to a worker as before.
+const INLINE_PASS_LINES: usize = 400;
 #[cfg(not(test))]
-const INLINE_EDIT_BUDGET: Duration = Duration::from_millis(2);
+const INLINE_PASS_BUDGET: Duration = Duration::from_millis(2);
 /// Unoptimized tests running in parallel would miss the deadline at random.
 #[cfg(test)]
-const INLINE_EDIT_BUDGET: Duration = Duration::from_millis(250);
+const INLINE_PASS_BUDGET: Duration = Duration::from_millis(250);
 /// If the nearest authoritative parser checkpoint is farther away than this,
 /// paint the viewport from a fresh TextMate state while the exact state catches
 /// up in the background. The provisional spans are replaced automatically.
@@ -686,25 +690,40 @@ impl HighlightJob {
         }
     }
 
-    /// Run a short pass after an edit on the calling thread. Returns the job
-    /// unchanged when it is not small, or when it did not finish in time.
+    /// Run a short pass on the calling thread, before painting. Returns the
+    /// job unchanged when it is not small, or when it did not finish in time.
+    /// Without edits only the screen must be ready: rows below `screen_end`
+    /// are left for the worker that the caller schedules next. An edit keeps
+    /// its whole request, so a keystroke needs no second frame.
     #[allow(clippy::result_large_err)] // moved once per frame, never stored
-    pub(crate) fn run_inline_edit(
+    pub(crate) fn run_inline(
         self,
         rope: &Rope,
         syntax_set: &SyntaxRegistry,
         theme_set: &ThemeSet,
+        screen_end: usize,
     ) -> Result<HighlightBatch, HighlightJob> {
-        let end = Self::hard_end(self.parse_start, &self.missing, self.line_count, false);
-        if self.provisional
-            || self.prefetch
-            || self.invalidated_through.is_none()
-            || end.saturating_sub(self.parse_start) > INLINE_EDIT_LINES
-        {
+        if self.prefetch {
             return Err(self);
         }
-        let deadline = Instant::now() + INLINE_EDIT_BUDGET;
-        let batch = self.clone().run_with_budget(
+        let mut job = self.clone();
+        if job.invalidated_through.is_none()
+            && job.missing.start < screen_end
+            && screen_end < job.missing.end
+        {
+            job.missing.end = screen_end;
+        }
+        let end = Self::hard_end(
+            job.parse_start,
+            &job.missing,
+            job.line_count,
+            job.provisional,
+        );
+        if end.saturating_sub(job.parse_start) > INLINE_PASS_LINES {
+            return Err(self);
+        }
+        let deadline = Instant::now() + INLINE_PASS_BUDGET;
+        let batch = job.run_with_budget(
             rope,
             syntax_set,
             theme_set,
@@ -3333,7 +3352,7 @@ mod tests {
                 "dark-plus",
             )
             .unwrap();
-        assert_eq!(incremental.parse_start, 256);
+        assert_eq!(incremental.parse_start, checkpoint_before(300));
 
         let (syntax_set, theme_set) = highlighter.shared_sets();
         let batch = incremental.run_with_budget(
@@ -3343,7 +3362,8 @@ mod tests {
             &mut || false,
             Duration::from_secs(10),
         );
-        assert_eq!(batch.converged_at, Some(513));
+        // The first old checkpoint after the edit, one line lower.
+        assert_eq!(batch.converged_at, Some(checkpoint_after(300) + 1));
         assert!(batch.parsed_to < edited.len_lines());
         assert!(highlighter.apply_batch(batch));
 
@@ -3354,6 +3374,14 @@ mod tests {
                 .highlighted_line_if_cached(&shifted_line, 651, Some(path), None, "dark-plus",)
                 .is_some()
         );
+    }
+
+    fn checkpoint_before(line: usize) -> usize {
+        line / CHECKPOINT_INTERVAL * CHECKPOINT_INTERVAL
+    }
+
+    fn checkpoint_after(line: usize) -> usize {
+        checkpoint_before(line) + CHECKPOINT_INTERVAL
     }
 
     #[test]
@@ -3383,7 +3411,7 @@ mod tests {
                 "dark-plus",
             )
             .unwrap();
-        assert_eq!(incremental.parse_start, 256);
+        assert_eq!(incremental.parse_start, checkpoint_before(300));
 
         let (syntax_set, theme_set) = highlighter.shared_sets();
         let batch = incremental.run_with_budget(
@@ -3393,7 +3421,7 @@ mod tests {
             &mut || false,
             Duration::from_secs(10),
         );
-        assert_eq!(batch.converged_at, Some(511));
+        assert_eq!(batch.converged_at, Some(checkpoint_after(300) - 1));
         assert!(batch.parsed_to < edited.len_lines());
         assert!(highlighter.apply_batch(batch));
     }
@@ -3433,7 +3461,7 @@ mod tests {
             &mut || false,
             Duration::from_secs(10),
         );
-        assert_eq!(first_batch.converged_at, Some(513));
+        assert_eq!(first_batch.converged_at, Some(checkpoint_after(300) + 1));
         assert!(highlighter.apply_batch(first_batch));
 
         let mut second_edit = first_edit.clone();
@@ -3457,7 +3485,7 @@ mod tests {
             &mut || false,
             Duration::from_secs(10),
         );
-        assert_eq!(second_batch.converged_at, Some(770));
+        assert_eq!(second_batch.converged_at, Some(checkpoint_after(600) + 2));
         assert!(second_batch.parsed_to < second_edit.len_lines());
         assert!(highlighter.apply_batch(second_batch));
     }

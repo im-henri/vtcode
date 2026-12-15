@@ -7057,6 +7057,10 @@ mod tests {
         editor.scroll_offset = 15_000;
         editor.viewport_height = 50;
         app.tabs.push(Tab::new_file(editor));
+        // The frame that shows this viewport colors it from a fresh state.
+        app.refresh_visible_highlights_async();
+        assert!(app.provisional_highlight_key.is_some());
+        app.inline_highlight_changed = false;
 
         let theme = app.syntax_theme.clone();
         let job = app

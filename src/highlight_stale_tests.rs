@@ -649,3 +649,161 @@ fn a_keystroke_paints_final_colors_without_waiting_for_a_worker() {
     }
     assert!(!driver.app.poll_background_results(), "repaint requested");
 }
+
+#[test]
+fn scrolls_and_jumps_paint_colors_in_their_own_frame() {
+    let text = c_source(3_000);
+    let first_frame_matches = |driver: &mut Driver, what: &str| {
+        // The frame right after the command: no background result was polled.
+        driver.draw();
+        let rope = driver.app.editor().unwrap().rope.clone();
+        let expected = reference(&rope, &driver.path, &driver.app.syntax_theme, &driver.app);
+        for (line, _, spans) in &driver.painted[0] {
+            assert_eq!(
+                spans.as_ref(),
+                Some(&expected[*line]),
+                "{what}: line {line}"
+            );
+        }
+    };
+    let mut driver = Driver::new("jumps.c", &text, false);
+    driver.settle();
+    for _ in 0..3 {
+        driver.app.editor_mut().unwrap().page_down();
+        first_frame_matches(&mut driver, "page down");
+        driver.settle();
+    }
+    // Checkpoints already cover the file after settling.
+    driver.app.editor_mut().unwrap().set_cursor(2_000, 0);
+    first_frame_matches(&mut driver, "jump");
+
+    // A file opened far down: the screen is colored from a fresh state. C
+    // source without multiline context shows final colors either way.
+    let mut far = Driver::new("far.c", "", false);
+    let editor = far.app.editor_mut().unwrap();
+    *editor = Editor::test_with_text(&text);
+    editor.file_path = Some(far.path.clone());
+    editor.viewport_height = VIEW;
+    editor.set_cursor(2_500, 0);
+    far.scheduled = editor.rope.clone();
+    first_frame_matches(&mut far, "far open");
+}
+
+/// Frame-by-frame timeline of opening a large file far from its top, as
+/// go-to-definition or a search result does. Manual:
+/// `cargo test far_open_timeline -- --ignored --nocapture`.
+#[test]
+#[ignore = "manual timing"]
+fn far_open_timeline() {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/app.rs")).unwrap();
+    for target in [6500, 3000, 600] {
+        let mut app = App::test_new();
+        let path = std::env::temp_dir().join("far_open.rs");
+        let mut editor = Editor::test_with_text(&text);
+        editor.file_path = Some(path.clone());
+        editor.viewport_height = VIEW;
+        editor.set_cursor(target, 0);
+        let scheduled = editor.rope.clone();
+        app.tabs = vec![Tab::new_file(editor)];
+        app.active_tab = 0;
+        let mut driver = Driver {
+            app,
+            path,
+            scheduled,
+            painted: [Vec::new(), Vec::new()],
+            log: Vec::new(),
+        };
+        let rope = driver.app.editor().unwrap().rope.clone();
+        let expected = reference(&rope, &driver.path, &driver.app.syntax_theme, &driver.app);
+        let started = Instant::now();
+        let mut frames = Vec::new();
+        let record = |driver: &Driver, frames: &mut Vec<String>| {
+            let painted = &driver.painted[0];
+            let plain = painted.iter().filter(|row| row.2.is_none()).count();
+            let wrong = painted
+                .iter()
+                .filter(|(line, _, spans)| spans.as_ref().is_some_and(|s| *s != expected[*line]))
+                .count();
+            frames.push(format!(
+                "{:>8.2?} rows {} plain {plain} wrong {wrong}",
+                started.elapsed(),
+                painted.len()
+            ));
+            plain == 0 && wrong == 0
+        };
+        driver.draw();
+        let mut done = record(&driver, &mut frames);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done && Instant::now() < deadline {
+            if driver.app.poll_background_results() {
+                driver.draw();
+                done = record(&driver, &mut frames);
+            } else {
+                std::thread::sleep(Duration::from_micros(100));
+            }
+        }
+        eprintln!("TIMELINE open at line {target}:");
+        for frame in frames {
+            eprintln!("TIMELINE   {frame}");
+        }
+    }
+}
+
+/// Plain rows in the first frame after each scroll step of a settled file.
+#[test]
+#[ignore = "manual timing"]
+fn scroll_first_frame_timeline() {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/app.rs")).unwrap();
+    let mut driver = Driver::new("scroll.rs", &text, false);
+    driver.settle();
+    for (name, step) in [
+        (
+            "page down",
+            (|e: &mut Editor| e.page_down()) as fn(&mut Editor),
+        ),
+        ("wheel 3", |e: &mut Editor| e.scroll_down(3)),
+        ("jump +1000", |e: &mut Editor| {
+            let line = (e.cursor_line + 1000).min(e.rope.len_lines() - 1);
+            e.set_cursor(line, 0)
+        }),
+    ] {
+        let mut firsts = Vec::new();
+        for _ in 0..6 {
+            step(driver.app.editor_mut().unwrap());
+            let started = Instant::now();
+            driver.app.refresh_visible_highlights_async();
+            let refresh = started.elapsed();
+            driver.draw();
+            let plain = driver.painted[0]
+                .iter()
+                .filter(|row| row.2.is_none())
+                .count();
+            let mut colored_after = None;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut current = plain;
+            while current > 0 && Instant::now() < deadline {
+                if driver.app.poll_background_results() {
+                    driver.draw();
+                    current = driver.painted[0]
+                        .iter()
+                        .filter(|row| row.2.is_none())
+                        .count();
+                } else {
+                    std::thread::sleep(Duration::from_micros(100));
+                }
+            }
+            if plain > 0 {
+                colored_after = Some(started.elapsed());
+            }
+            firsts.push(format!(
+                "{plain}{} [{refresh:.1?}]",
+                colored_after.map_or(String::new(), |t| format!("({t:.1?})"))
+            ));
+            driver.settle();
+        }
+        eprintln!(
+            "SCROLL {name:<10} plain rows in first frame: {}",
+            firsts.join(" ")
+        );
+    }
+}

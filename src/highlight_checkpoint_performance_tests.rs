@@ -477,7 +477,10 @@ fn job_preparation_shares_suffix_states_and_workers_keep_them_immutable() {
             "dark-plus",
         )
         .unwrap();
-    assert_eq!(job.parse_start, 256);
+    assert_eq!(
+        job.parse_start,
+        300 / CHECKPOINT_INTERVAL * CHECKPOINT_INTERVAL
+    );
     assert!(Arc::ptr_eq(job.start_state.as_ref().unwrap(), &original));
     assert!(!job.stale_checkpoints.is_empty());
     assert!(
@@ -503,7 +506,11 @@ fn job_preparation_shares_suffix_states_and_workers_keep_them_immutable() {
         &mut || false,
         Duration::from_secs(10),
     );
-    assert_eq!(batch.converged_at, Some(513));
+    // The first old checkpoint after the edit, one line lower.
+    assert_eq!(
+        batch.converged_at,
+        Some((300 / CHECKPOINT_INTERVAL + 1) * CHECKPOINT_INTERVAL + 1)
+    );
     assert_eq!(original.as_ref(), &original_state);
     assert!(highlighter.apply_batch(batch));
 }
