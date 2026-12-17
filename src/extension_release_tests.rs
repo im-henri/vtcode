@@ -378,3 +378,36 @@ fn published_extension_release_packages_install_from_real_github_without_reposit
         );
     }
 }
+
+#[test]
+fn language_settings_files_are_relative_and_need_workspace_files() {
+    let manifest = |files: serde_json::Value, workspace: bool| {
+        let value = serde_json::json!({"id":"cpp", "name":"C", "version":"1.0.0", "apiVersion":"3",
+            "main":"cpp.wasm", "languageServer": {"language":"cpp", "filePatterns":["*.cpp"],
+            "workspaceFiles": workspace, "configFiles": files}});
+        let manifest: crate::extension_manifest::ExtensionManifest =
+            serde_json::from_value(value).unwrap();
+        validate_local_manifest(&manifest)
+    };
+    let good = serde_json::json!([
+        "compile_commands.json",
+        "build/compile_commands.json",
+        ".vscode/c_cpp_properties.json"
+    ]);
+    assert_eq!(manifest(good.clone(), true), Ok(()));
+    assert!(manifest(good, false).is_err());
+    for bad in [
+        "../x.json",
+        "/abs.json",
+        "a//b",
+        "./x",
+        "*.json",
+        "C:/x",
+        "a\\b",
+        "a/b/c/d/e",
+    ] {
+        assert!(manifest(serde_json::json!([bad]), true).is_err(), "{bad}");
+    }
+    let many: Vec<String> = (0..17).map(|i| format!("f{i}.json")).collect();
+    assert!(manifest(serde_json::json!(many), true).is_err());
+}

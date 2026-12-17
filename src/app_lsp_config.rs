@@ -58,6 +58,7 @@ impl App {
                         extension_id: record.manifest.id.clone(),
                         workspace_files: server.workspace_files,
                         source_scope: server.source_scope.clone(),
+                        config_files: server.config_files.clone(),
                     },
                 );
                 configs.push(crate::lsp::LspServerConfig {

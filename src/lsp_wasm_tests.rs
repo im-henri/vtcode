@@ -1,0 +1,372 @@
+//! The Wasm language worker against small guests: trap recovery, pull
+//! diagnostics, settings files and the fuel import.
+use crate::{app::App, app::Tab, editor::Editor};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+fn wait(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+    let start = Instant::now();
+    while !done(app) {
+        app.lsp_manager.poll();
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "timeout waiting for {what}: {:?}",
+            app.lsp_manager.startup_errors
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn open(app: &mut App, path: &Path) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut ed = Editor::test_with_text(&text);
+    ed.file_path = Some(path.to_owned());
+    app.lsp_manager
+        .sync_document(path, ed.content_version, ed.rope.clone());
+    app.tabs.push(Tab::new_file(ed));
+    app.active_tab = app.tabs.len() - 1;
+}
+
+#[track_caller]
+fn hover(app: &mut App, path: &Path) -> Option<String> {
+    let start = Instant::now();
+    while !app.lsp_manager.request_hover(path, 0, 0) {
+        app.lsp_manager.poll();
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "hover never sent"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let start = Instant::now();
+    while app.lsp_manager.active_hover_id.is_some() && app.lsp_manager.hover_content.is_none() {
+        app.lsp_manager.poll();
+        assert!(
+            app.lsp_manager.startup_errors.is_empty(),
+            "{:?}",
+            app.lsp_manager.startup_errors
+        );
+        if start.elapsed() > Duration::from_secs(5) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    app.lsp_manager.hover_content.clone()
+}
+
+/// A guest that counts source and settings updates, answers hover with the
+/// counts, reports one diagnostic per document and traps on a hover in a file
+/// named `boom.x`.
+fn write_guest(dir: &Path) {
+    let quote = |s: &str| s.replace('"', r"\22");
+    let caps = r#"{"capabilities":{"hoverProvider":true,"diagnosticProvider":{"interFileDependencies":true,"workspaceDiagnostics":false}}}"#;
+    let hover = r#"{"contents":"u0c0"}"#;
+    let diag = r#"{"kind":"full","items":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"message":"from guest"}]}"#;
+    let u_digit = 320 + hover.find("u0").unwrap() + 1;
+    let c_digit = 320 + hover.find("c0").unwrap() + 1;
+    let ret = |at: usize, len: usize| {
+        format!("(return (i64.or (i64.shl (i64.const {at}) (i64.const 32)) (i64.const {len})))")
+    };
+    let wat = format!(
+        r#"(module
+  (import "vtcode" "language_fuel" (func $fuel (result i64)))
+  (memory (export "memory") 32)
+  (global $updates (mut i32) (i32.const 0))
+  (global $configs (mut i32) (i32.const 0))
+  (data (i32.const 0) "initialize")
+  (data (i32.const 16) "vtcode/update")
+  (data (i32.const 32) "textDocument/hover")
+  (data (i32.const 64) "boom")
+  (data (i32.const 80) "{config}")
+  (data (i32.const 96) "textDocument/diagnostic")
+  (data (i32.const 128) "{caps}")
+  (data (i32.const 320) "{hover}")
+  (data (i32.const 384) "{diag}")
+  (func (export "vtcode_activate") (result i32) (i32.const 0))
+  (func (export "vtcode_language_reserve") (param i32) (result i32) (i32.const 65536))
+  (func $has (param $p i32) (param $len i32) (param $n i32) (param $nlen i32) (result i32)
+    (local $i i32) (local $j i32)
+    (loop $outer
+      (if (i32.gt_s (i32.add (local.get $i) (local.get $nlen)) (local.get $len))
+        (then (return (i32.const 0))))
+      (local.set $j (i32.const 0))
+      (block $mismatch
+        (loop $inner
+          (if (i32.eq (local.get $j) (local.get $nlen)) (then (return (i32.const 1))))
+          (br_if $mismatch
+            (i32.ne
+              (i32.load8_u (i32.add (local.get $p) (i32.add (local.get $i) (local.get $j))))
+              (i32.load8_u (i32.add (local.get $n) (local.get $j)))))
+          (local.set $j (i32.add (local.get $j) (i32.const 1)))
+          (br $inner)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $outer))
+    (i32.const 0))
+  (func $digit (param $n i32) (result i32)
+    (i32.add (i32.const 48) (select (local.get $n) (i32.const 9) (i32.lt_u (local.get $n) (i32.const 10)))))
+  (func (export "vtcode_language_handle") (param $h i32) (result i64)
+    ;; Every call has a budget.
+    (if (i64.le_s (call $fuel) (i64.const 0)) (then unreachable))
+    (if (call $has (i32.const 65536) (local.get $h) (i32.const 16) (i32.const 13))
+      (then
+        (if (call $has (i32.const 65536) (local.get $h) (i32.const 80) (i32.const {config_len}))
+          (then (global.set $configs (i32.add (global.get $configs) (i32.const 1))))
+          (else (global.set $updates (i32.add (global.get $updates) (i32.const 1)))))
+        (return (i64.const 0))))
+    (if (call $has (i32.const 65536) (local.get $h) (i32.const 32) (i32.const 18))
+      (then
+        (if (call $has (i32.const 65536) (local.get $h) (i32.const 64) (i32.const 4)) (then unreachable))
+        (i32.store8 (i32.const {u_digit}) (call $digit (global.get $updates)))
+        (i32.store8 (i32.const {c_digit}) (call $digit (global.get $configs)))
+        {ret_hover}))
+    (if (call $has (i32.const 65536) (local.get $h) (i32.const 96) (i32.const 23))
+      (then {ret_diag}))
+    (if (call $has (i32.const 65536) (local.get $h) (i32.const 0) (i32.const 10))
+      (then {ret_caps}))
+    (i64.const 0)))"#,
+        config = quote(r#""config":true"#),
+        config_len = r#""config":true"#.len(),
+        caps = quote(caps),
+        hover = quote(hover),
+        diag = quote(diag),
+        ret_hover = ret(320, hover.len()),
+        ret_diag = ret(384, diag.len()),
+        ret_caps = ret(128, caps.len()),
+    );
+    std::fs::write(dir.join("lang.wat"), wat).unwrap();
+    let manifest = serde_json::json!({
+        "id": "lang-test", "name": "Lang", "version": "1.0.0", "apiVersion": "3",
+        "main": "lang.wat",
+        "languageServer": {
+            "language": "xlang", "filePatterns": ["*.x"], "workspaceFiles": true,
+            "configFiles": ["build/flags.txt"]
+        }
+    });
+    std::fs::write(dir.join("extension.json"), manifest.to_string()).unwrap();
+}
+
+fn start(root: &Path, ext: &Path) -> App {
+    let (found, notices) = crate::extension_manifest::discover_extensions(&[ext.to_owned()]);
+    assert_eq!(found.len(), 1, "{notices:?}");
+    let mut app = App::test_new();
+    app.tabs.clear();
+    app.explorer.root = root.to_owned();
+    let notices = app.extension_manager.sync_discovered(found, notices);
+    app.refresh_language_servers(false);
+    assert!(
+        app.lsp_manager.wasm_servers.contains_key("xlang"),
+        "{notices:?}"
+    );
+    app
+}
+
+#[test]
+fn wasm_worker_restarts_trapped_guest_publishes_diagnostics_and_watches_settings() {
+    let ext = tempfile::tempdir().unwrap();
+    write_guest(ext.path());
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    std::fs::create_dir(root.join("build")).unwrap();
+    // Settings may live in a build folder that the source scan skips.
+    std::fs::write(root.join("build/flags.txt"), "-DONE").unwrap();
+    std::fs::write(root.join("build/skipped.x"), "never indexed").unwrap();
+    let a: PathBuf = root.join("a.x");
+    let boom = root.join("boom.x");
+    std::fs::write(&a, "alpha").unwrap();
+    std::fs::write(&boom, "beta").unwrap();
+    std::fs::write(root.join("c.x"), "gamma").unwrap();
+    let mut app = start(root, ext.path());
+    open(&mut app, &a);
+    // a.x is sent open and from disk is skipped; boom.x and c.x from disk.
+    let first = hover(&mut app, &a).expect("hover");
+    assert!(first.contains("c1"), "settings file not supplied: {first}");
+    let updates = first.chars().nth(1).unwrap().to_digit(10).unwrap();
+    assert!(updates >= 3, "{first}");
+    // Pull diagnostics are published for the open document.
+    wait(&mut app, "diagnostics", |a_| {
+        a_.lsp_manager
+            .diagnostics
+            .get(&a)
+            .is_some_and(|d| d.iter().any(|d| d.message == "from guest"))
+    });
+    // A trap answers the request with an error and rebuilds the guest from
+    // the same sources. The provider keeps working.
+    open(&mut app, &boom);
+    assert_eq!(hover(&mut app, &boom), None);
+    assert!(app.lsp_manager.startup_errors.is_empty());
+    let after = hover(&mut app, &a).expect("hover after restart");
+    assert!(after.contains("c1"), "{after}");
+    let replayed = after.chars().nth(1).unwrap().to_digit(10).unwrap();
+    assert!(replayed >= 3, "sources not replayed: {first} then {after}");
+    // A changed settings file is sent again.
+    std::fs::write(root.join("build/flags.txt"), "-DTWO").unwrap();
+    let change = crate::background::WorkspacePathChange {
+        is_dir: false,
+        observed_at: Instant::now(),
+        path: root.join("build/flags.txt"),
+        exists: true,
+        modified: None,
+        len: Some(6),
+    };
+    assert!(app.lsp_manager.refresh_wasm_sources(&[change], false));
+    let start = Instant::now();
+    loop {
+        let text = hover(&mut app, &a).expect("hover");
+        if text.contains("c2") {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{text}");
+    }
+    // Repeated traps stop the provider instead of looping: two more restarts
+    // are allowed, the next trap is reported.
+    for _ in 0..2 {
+        assert_eq!(hover(&mut app, &boom), None);
+    }
+    assert!(app.lsp_manager.request_hover(&boom, 0, 0));
+    wait(&mut app, "the provider to stop", |a| {
+        !a.lsp_manager.startup_errors.is_empty()
+    });
+}
+
+/// Fuel and time of the C/C++ Navigator on a real project, request by request,
+/// through the same guest calls as the worker. Run with
+/// `VTCODE_CPP_DIR=<extension> VTCODE_CPP_PROJECT=<sources>`.
+#[test]
+#[ignore = "requires VTCODE_CPP_DIR and VTCODE_CPP_PROJECT"]
+fn cpp_wasm_fuel_on_real_project() {
+    use serde_json::json;
+    let dir = PathBuf::from(std::env::var_os("VTCODE_CPP_DIR").unwrap());
+    let project = PathBuf::from(std::env::var_os("VTCODE_CPP_PROJECT").unwrap());
+    let engine = crate::extensions::new_extension_engine();
+    let module = wasmtime::Module::from_file(&engine, dir.join("cpp.wasm")).unwrap();
+    let mut guest = super::Guest::new(&module, None).unwrap();
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}});
+    let caps = guest
+        .call(&serde_json::to_vec(&init).unwrap(), &[])
+        .unwrap();
+    assert!(caps["capabilities"]["diagnosticProvider"].is_object());
+    let patterns: Vec<String> = [
+        "c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "inl", "ipp",
+    ]
+    .iter()
+    .map(|e| format!("*.{e}"))
+    .collect();
+    let stopped = crate::background::CancellationToken::new();
+    let scan = super::projects::scan_folder(&project, &project, &patterns, &stopped).unwrap();
+    let mut total = 0usize;
+    let mut worst_update = (0u64, String::new());
+    let start = Instant::now();
+    let mut files = Vec::new();
+    for path in &scan.paths {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        if total + text.len() > super::MAX_INDEX || text.len() > super::MAX_SOURCE {
+            continue;
+        }
+        total += text.len();
+        let uri = url::Url::from_file_path(path).unwrap().to_string();
+        guest.update(&uri, None, None, &text).unwrap();
+        if guest.last_fuel > worst_update.0 {
+            worst_update = (guest.last_fuel, path.display().to_string());
+        }
+        files.push((path.clone(), uri, text));
+    }
+    println!(
+        "indexed {} files, {:.1} MiB in {:.2?}; worst update {:.0} M fuel {}",
+        files.len(),
+        total as f64 / (1 << 20) as f64,
+        start.elapsed(),
+        worst_update.0 as f64 / 1e6,
+        worst_update.1
+    );
+    files.sort_by_key(|f| std::cmp::Reverse(f.2.len()));
+    let mut stats: std::collections::BTreeMap<String, (usize, u64, Duration, String)> =
+        Default::default();
+    for (path, uri, text) in files
+        .iter()
+        .filter(|f| f.0.extension().is_some_and(|e| e != "h"))
+        .take(4)
+    {
+        guest.update(uri, Some(1), None, text).unwrap();
+        guest.pending_parse_bytes = text.len();
+        let mut positions = Vec::new();
+        for (line, s) in text.lines().enumerate() {
+            if let Some(col) = s.find(|c: char| c.is_ascii_alphabetic()) {
+                positions.push((line, s[..col].encode_utf16().count()));
+            }
+        }
+        let step = (positions.len() / 40).max(1);
+        let doc_methods = [
+            "textDocument/diagnostic",
+            "textDocument/semanticTokens/full",
+            "textDocument/documentSymbol",
+            "vtcode/sidebar",
+        ];
+        let pos_methods = [
+            "textDocument/hover",
+            "textDocument/completion",
+            "textDocument/definition",
+            "textDocument/references",
+            "vtcode/inspect",
+            "textDocument/prepareCallHierarchy",
+        ];
+        let mut requests = Vec::new();
+        for m in doc_methods {
+            requests.push((m, json!({"textDocument":{"uri":uri},"view":"outline"})));
+        }
+        for &(l, c) in positions.iter().step_by(step) {
+            for m in pos_methods {
+                let view = if m == "vtcode/inspect" {
+                    ["uses", "calls", "class"][l % 3]
+                } else {
+                    ""
+                };
+                requests.push((m, json!({"textDocument":{"uri":uri},"position":{"line":l,"character":c},"view":view,"context":{"includeDeclaration":true}})));
+            }
+        }
+        for (method, params) in requests {
+            let message = json!({"jsonrpc":"2.0","id":2,"method":method,"params":params});
+            let t = Instant::now();
+            let result = guest.call_with(
+                &serde_json::to_vec(&message).unwrap(),
+                &[],
+                super::request_fuel(method),
+            );
+            let elapsed = t.elapsed();
+            guest.pending_parse_bytes = 0;
+            let key = match params["view"].as_str() {
+                Some(v) if !v.is_empty() => format!("{method}:{v}"),
+                _ => method.to_string(),
+            };
+            let at = format!(
+                "{}:{}",
+                path.file_name().unwrap().to_string_lossy(),
+                params["position"]["line"].as_u64().map_or(0, |l| l + 1)
+            );
+            if let Err(error) = result {
+                panic!("{key} at {at} trapped after {elapsed:.2?}: {error:#}");
+            }
+            let entry = stats
+                .entry(key)
+                .or_insert((0, 0, Duration::ZERO, String::new()));
+            entry.0 += 1;
+            if guest.last_fuel > entry.1 {
+                entry.1 = guest.last_fuel;
+                entry.3 = at;
+            }
+            entry.2 = entry.2.max(elapsed);
+        }
+    }
+    println!(
+        "{:<40} {:>6} {:>12} {:>10}  where",
+        "method", "calls", "max M fuel", "max time"
+    );
+    for (key, (calls, fuel, time, at)) in stats {
+        let budget = super::request_fuel(key.split(':').next().unwrap()) as f64 / 1e6;
+        println!(
+            "{key:<40} {calls:>6} {:>12.0} {time:>10.2?}  {at}  (budget {budget:.0} M)",
+            fuel as f64 / 1e6
+        );
+    }
+}

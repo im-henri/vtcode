@@ -17,6 +17,11 @@ fn len_as_i32(len: usize) -> i32 {
 pub(crate) fn define_host_functions(linker: &mut Linker<HostState>) -> Result<(), String> {
     crate::extension_editor_host::define(linker)?;
     crate::extension_service_host::define(linker)?;
+    // Language providers read their remaining budget in the language worker.
+    // The UI instance of the same module is not metered per request.
+    linker
+        .func_wrap("vtcode", "language_fuel", || -> i64 { i64::MAX })
+        .map_err(|err| format!("Failed defining language_fuel: {err}"))?;
     linker
         .func_wrap(
             "vtcode",

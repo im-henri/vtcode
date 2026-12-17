@@ -10,6 +10,34 @@ pub struct Update {
     pub version: Option<i32>,
     /// None replaces the whole document.
     pub range: Option<[usize; 2]>,
+    /// A project settings file named by the manifest's `configFiles`, such as
+    /// `compile_commands.json`, rather than a source.
+    #[serde(default)]
+    pub config: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "vtcode")]
+unsafe extern "C" {
+    fn language_fuel() -> i64;
+}
+
+/// Fuel left for the current call. Each call is metered, roughly one unit per
+/// Wasm instruction. Ordinary queries and updates get 250 million plus 900
+/// per byte that may need parsing. Workspace queries (references, rename,
+/// hierarchies, implementation, workspace symbols, diagnostics and sidebar
+/// views) get 2.5 billion. A call that runs out traps and the host restarts
+/// the provider, so stop early and return partial results when this is low.
+/// Native builds, such as unit tests, are unmetered.
+pub fn fuel_remaining() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        unsafe { language_fuel() }.max(0) as u64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        u64::MAX
+    }
 }
 
 impl Update {

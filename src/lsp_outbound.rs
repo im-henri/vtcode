@@ -107,6 +107,36 @@ impl Receiver {
         }
         Ok(message)
     }
+
+    /// Wait at most `timeout` for a message. `Ok(None)` means the queue
+    /// stayed idle, which lets the worker run deferred work between edits.
+    pub(super) fn recv_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<Option<LspOutbound>, mpsc::RecvError> {
+        let state = self.0.state.lock().unwrap();
+        let (mut state, _) = self
+            .0
+            .ready
+            .wait_timeout_while(state, timeout, |s| s.messages.is_empty() && !s.closed)
+            .unwrap();
+        if state.messages.is_empty() {
+            return if state.closed {
+                Err(mpsc::RecvError)
+            } else {
+                Ok(None)
+            };
+        }
+        let message = state.messages.pop_front().ok_or(mpsc::RecvError)?;
+        if let LspOutbound::Json(json) = &message {
+            state.json_bytes -= json.len();
+        }
+        Ok(Some(message))
+    }
+
+    pub(super) fn is_idle(&self) -> bool {
+        self.0.state.lock().unwrap().messages.is_empty()
+    }
 }
 impl Drop for Receiver {
     fn drop(&mut self) {

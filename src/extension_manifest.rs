@@ -79,6 +79,11 @@ pub(crate) struct LanguageServer {
     /// Opt in to the sidebar's folder and source list selector.
     #[serde(default)]
     pub source_scope: Option<SourceScope>,
+    /// Project settings files, relative to the workspace and the selected
+    /// source folder, such as `build/compile_commands.json`. They reach the
+    /// guest as updates with `config: true` and are watched for changes.
+    #[serde(default)]
+    pub config_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]

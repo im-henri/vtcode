@@ -36,6 +36,7 @@ pub(crate) struct Provider {
     pub extension_id: String,
     pub workspace_files: bool,
     pub source_scope: Option<crate::extension_manifest::SourceScope>,
+    pub config_files: Vec<String>,
 }
 
 impl PartialEq for Provider {
@@ -44,6 +45,14 @@ impl PartialEq for Provider {
             && self.extension_id == other.extension_id
             && self.workspace_files == other.workspace_files
             && self.source_scope == other.source_scope
+            && self.config_files == other.config_files
+    }
+}
+
+impl Provider {
+    /// A watched change that may be one of the settings files.
+    fn is_config_change(&self, path: &Path) -> bool {
+        self.config_files.iter().any(|c| path.ends_with(c))
     }
 }
 
@@ -65,11 +74,40 @@ impl Exports {
     }
 }
 
+/// Fuel for an update or an ordinary query, plus 900 per byte it may parse.
+const BASE_FUEL: u64 = 250_000_000;
+/// Fuel for queries over the whole workspace: references, rename, hierarchies,
+/// diagnostics and sidebar views. Guests read what is left with the
+/// `vtcode.language_fuel` import and return partial results before it ends.
+const HEAVY_FUEL: u64 = 2_500_000_000;
+const MAX_FUEL: u64 = 4_000_000_000;
+/// A guest that traps on a query is rebuilt from the sources it was sent.
+const MAX_RESTARTS: u32 = 3;
+/// Diagnostics wait until edits pause for this long.
+const DIAGNOSTIC_DELAY: std::time::Duration = std::time::Duration::from_millis(350);
+
+fn request_fuel(method: &str) -> u64 {
+    match method {
+        "textDocument/references"
+        | "textDocument/rename"
+        | "textDocument/implementation"
+        | "textDocument/diagnostic"
+        | "workspace/symbol"
+        | "vtcode/sidebar"
+        | "vtcode/inspect" => HEAVY_FUEL,
+        m if m.starts_with("callHierarchy/") || m.starts_with("typeHierarchy/") => HEAVY_FUEL,
+        _ => BASE_FUEL,
+    }
+}
+
 struct Guest {
     remote: Option<Workspace>,
     store: Store<StoreLimits>,
     exports: Exports,
     pending_parse_bytes: usize,
+    /// Fuel used by the last call, for tests and tuning.
+    #[cfg_attr(not(test), allow(dead_code))]
+    last_fuel: u64,
 }
 
 impl Guest {
@@ -84,8 +122,18 @@ impl Guest {
         let mut store = Store::new(module.engine(), limits);
         store.limiter(|limits| limits);
         store.set_fuel(10_000_000)?;
-        // The extension's UI imports are never available to its language worker.
+        // The extension's UI imports are never available to its language
+        // worker. Only the remaining fuel of the current call is.
         let mut linker = Linker::new(module.engine());
+        linker.func_wrap(
+            "vtcode",
+            "language_fuel",
+            |caller: wasmtime::Caller<'_, StoreLimits>| -> i64 {
+                caller
+                    .get_fuel()
+                    .map_or(0, |f| f.min(i64::MAX as u64) as i64)
+            },
+        )?;
         linker.define_unknown_imports_as_traps(module)?;
         let instance = linker.instantiate(&mut store, module)?;
         let exports = Exports::bind(&mut store, &instance)?;
@@ -94,10 +142,15 @@ impl Guest {
             store,
             exports,
             pending_parse_bytes: 0,
+            last_fuel: 0,
         })
     }
 
     fn call(&mut self, header: &[u8], body: &[u8]) -> Result<Value> {
+        self.call_with(header, body, BASE_FUEL)
+    }
+
+    fn call_with(&mut self, header: &[u8], body: &[u8], base: u64) -> Result<Value> {
         ensure!(
             header.len() <= 4 << 20 && body.len() <= MAX_SOURCE,
             "language input exceeds size limit"
@@ -107,7 +160,8 @@ impl Guest {
         // An incremental edit can invalidate a large syntax tree. Permit one
         // bounded reparse in either update or the following lazy request.
         let work = body.len().max(self.pending_parse_bytes);
-        store.set_fuel((250_000_000 + 900 * work as u64).min(3_000_000_000))?;
+        let fuel = (base + 900 * work as u64).min(MAX_FUEL);
+        store.set_fuel(fuel)?;
         let ptr = self.exports.reserve.call(&mut *store, size as u32)? as usize;
         let memory = self.exports.memory;
         let dest = memory
@@ -117,6 +171,7 @@ impl Guest {
         dest[..header.len()].copy_from_slice(header);
         dest[header.len()..].copy_from_slice(body);
         let reply = self.exports.handle.call(&mut *store, header.len() as u32)?;
+        self.last_fuel = fuel - store.get_fuel().unwrap_or(0);
         let len = reply as u32 as usize;
         if len == 0 {
             return Ok(Value::Null);
@@ -144,6 +199,15 @@ impl Guest {
         self.call(&serde_json::to_vec(&header)?, text.as_bytes())?;
         Ok(())
     }
+
+    /// A project settings file named by the manifest's `configFiles`.
+    fn update_config(&mut self, uri: &str, text: &str) -> Result<()> {
+        let native = self.remote.as_ref().and_then(|r| r.lsp_uri(uri, true));
+        let uri = native.as_deref().unwrap_or(uri);
+        let header = json!({"method":"vtcode/update","params":{"uri":uri,"version":null,"range":null,"config":true}});
+        self.call(&serde_json::to_vec(&header)?, text.as_bytes())?;
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -160,6 +224,8 @@ struct Sources {
     focus: String,
     truncated: bool,
     skipped: HashSet<String>,
+    /// Settings files sent to the guest.
+    config: HashSet<String>,
 }
 
 impl Sources {
@@ -284,11 +350,10 @@ impl LspManager {
             let mut paths = Vec::new();
             if !rescan {
                 for change in changes {
-                    if !change.is_dir
-                        && matches_file_patterns(&client.file_patterns, &change.path)
+                    let source = matches_file_patterns(&client.file_patterns, &change.path)
                         && active.is_none_or(|info| info.contains(&change.path))
-                        && !client.is_file_open(&change.path)
-                    {
+                        && !client.is_file_open(&change.path);
+                    if !change.is_dir && (source || provider.is_config_change(&change.path)) {
                         paths.push(change.path.clone());
                         if paths.len() > 512 {
                             break;
@@ -332,6 +397,155 @@ impl Worker {
         let close = json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri}}});
         guest.call(&serde_json::to_vec(&close)?, &[])?;
         Ok(())
+    }
+
+    /// Settings files below the workspace root and the selected source folder.
+    fn config_paths(&self, sources: &Sources) -> Vec<PathBuf> {
+        let mut bases = vec![self.root.clone()];
+        if let Some(project) = &sources.project {
+            let dir = match &project.choice {
+                Choice::Folder(dir) => Some(dir.as_path()),
+                Choice::List(list) => list.parent(),
+            };
+            if let Some(dir) = dir.filter(|d| *d != self.root && d.starts_with(&self.root)) {
+                bases.push(dir.to_owned());
+            }
+        }
+        let mut paths = Vec::new();
+        for base in &bases {
+            for file in &self.provider.config_files {
+                let path = base.join(file);
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+        paths
+    }
+
+    /// Send the settings files that exist and withdraw those that went away.
+    fn send_config(&self, guest: &mut Guest, sources: &mut Sources) -> Result<()> {
+        if self.provider.config_files.is_empty() {
+            return Ok(());
+        }
+        let paths = self.config_paths(sources);
+        let names: Vec<String> = paths
+            .iter()
+            .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+            .collect();
+        let texts: Vec<Option<String>> = match &self.remote {
+            Some(remote) => remote
+                .language_sources(
+                    paths.iter().map(PathBuf::as_path),
+                    &names,
+                    MAX_SOURCE,
+                    &self.stopped,
+                )
+                .map(|sources| {
+                    sources
+                        .into_iter()
+                        .map(|s| match s {
+                            Source::Text(text) => Some(text),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            None => paths
+                .iter()
+                .map(|p| projects::read_source(&self.root, p, &names, MAX_SOURCE))
+                .collect(),
+        };
+        let mut sent = HashSet::new();
+        for (path, text) in paths.iter().zip(texts) {
+            let (Some(text), Ok(uri)) = (text, Url::from_file_path(path)) else {
+                continue;
+            };
+            guest.update_config(uri.as_str(), &text)?;
+            sent.insert(String::from(uri));
+        }
+        for uri in sources.config.difference(&sent) {
+            self.close(guest, uri)?;
+        }
+        sources.config = sent;
+        Ok(())
+    }
+
+    /// Rebuild a guest that trapped, from the sources it had been sent.
+    fn restart(&self, guest: &mut Guest, sources: &mut Sources, init: &[u8]) -> Result<()> {
+        *guest = Guest::new(&self.provider.module, self.remote.clone())?;
+        guest.call(init, &[])?;
+        sources.config.clear();
+        self.send_config(guest, sources)?;
+        for (uri, (version, text)) in &sources.open {
+            if sources.includes(uri) {
+                guest.update(uri, Some(*version), None, &text.to_string())?;
+            }
+        }
+        let disk: Vec<PathBuf> = sources
+            .disk
+            .keys()
+            .filter_map(|uri| Url::parse(uri).ok()?.to_file_path().ok())
+            .collect();
+        sources.disk.clear();
+        sources.bytes = 0;
+        self.refresh(guest, sources, &disk)
+    }
+
+    /// Pull diagnostics for edited documents while the queue is idle and
+    /// publish them. Stops early when new input arrives.
+    fn publish_diagnostics(
+        &self,
+        guest: &mut Guest,
+        sources: &Sources,
+        dirty: &mut Vec<String>,
+        published: &mut HashSet<String>,
+        rx: &outbound::Receiver,
+    ) -> Result<()> {
+        if let Some(i) = dirty.iter().position(|uri| *uri == sources.focus) {
+            let focus = dirty.remove(i);
+            dirty.insert(0, focus);
+        }
+        while !dirty.is_empty() && rx.is_idle() && !self.stopped.is_cancelled() {
+            let uri = dirty.remove(0);
+            let Some((version, _)) = sources.open.get(&uri) else {
+                continue;
+            };
+            if !sources.includes(&uri) {
+                continue;
+            }
+            let mut request =
+                json!({"method":"textDocument/diagnostic","params":{"textDocument":{"uri":uri}}});
+            if let Some(remote) = &self.remote {
+                remote.rewrite_lsp(&mut request, true);
+            }
+            let result = guest.call_with(&serde_json::to_vec(&request)?, &[], HEAVY_FUEL)?;
+            guest.pending_parse_bytes = 0;
+            let mut items = result["items"].as_array().cloned().unwrap_or_default();
+            items.truncate(1000);
+            if items.is_empty() && !published.remove(&uri) {
+                continue;
+            }
+            if !items.is_empty() {
+                published.insert(uri.clone());
+            }
+            let note = json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics",
+                "params":{"uri":uri,"version":version,"diagnostics":items}});
+            if let Some(event) = LspClient::parse_value(note, &self.pending) {
+                self.emit(event);
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_diagnostics(&self, uri: &str, published: &mut HashSet<String>) {
+        if published.remove(uri) {
+            let note = json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics",
+                "params":{"uri":uri,"diagnostics":[]}});
+            if let Some(event) = LspClient::parse_value(note, &self.pending) {
+                self.emit(event);
+            }
+        }
     }
 
     fn refresh(&self, guest: &mut Guest, sources: &mut Sources, paths: &[PathBuf]) -> Result<()> {
@@ -618,6 +832,8 @@ impl Worker {
         }
         let mut stale = std::mem::take(&mut sources.disk);
         sources.bytes = 0;
+        // Settings first, so the first parse of each source already uses them.
+        self.send_config(guest, sources)?;
         self.refresh(guest, sources, &paths)?;
         stale.retain(|uri, _| !sources.allowed(uri));
         for uri in stale.keys() {
@@ -636,7 +852,51 @@ impl Worker {
     fn run(&self, rx: outbound::Receiver) -> Result<()> {
         let mut guest = Guest::new(&self.provider.module, self.remote.clone())?;
         let mut sources = Sources::default();
-        while let Ok(message) = rx.recv() {
+        // The initialize request as the guest saw it, replayed on a restart.
+        let mut init: Option<Vec<u8>> = None;
+        let mut restarts = 0;
+        // Pull diagnostics: documents to check once input pauses.
+        let mut diagnostics = false;
+        let mut dirty: Vec<String> = Vec::new();
+        let mut published: HashSet<String> = HashSet::new();
+        let mark_all = |sources: &Sources, dirty: &mut Vec<String>| {
+            for uri in sources.open.keys() {
+                if sources.includes(uri) && !dirty.contains(uri) {
+                    dirty.push(uri.clone());
+                }
+            }
+        };
+        loop {
+            let message = if diagnostics && !dirty.is_empty() {
+                match rx.recv_timeout(DIAGNOSTIC_DELAY) {
+                    Ok(Some(message)) => message,
+                    Ok(None) => {
+                        let outcome = self.publish_diagnostics(
+                            &mut guest,
+                            &sources,
+                            &mut dirty,
+                            &mut published,
+                            &rx,
+                        );
+                        if let Err(error) = outcome {
+                            dirty.clear();
+                            restarts += 1;
+                            let init = init.as_deref().context("missing initialize")?;
+                            if restarts > MAX_RESTARTS {
+                                return Err(error);
+                            }
+                            self.restart(&mut guest, &mut sources, init)?;
+                        }
+                        continue;
+                    }
+                    Err(_) => break,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(message) => message,
+                    Err(_) => break,
+                }
+            };
             if self.stopped.is_cancelled() {
                 break;
             }
@@ -647,6 +907,9 @@ impl Worker {
                     ensure!(text.len_bytes() <= MAX_SOURCE, "document exceeds 8 MiB");
                     if sources.includes(&uri) {
                         guest.update(&uri, Some(version), None, &text.to_string())?;
+                        if !dirty.contains(&uri) {
+                            dirty.push(uri.clone());
+                        }
                     }
                     sources.open.insert(uri, (version, text));
                 }
@@ -668,11 +931,16 @@ impl Worker {
                         Some([old.char_to_byte(start), old.char_to_byte(end)]),
                         &change.text,
                     )?;
+                    if !dirty.contains(&uri) {
+                        dirty.push(uri.clone());
+                    }
                     sources.open.insert(uri, (version, text));
                 }
                 LspOutbound::DidClose { uri } => {
                     sources.open.remove(uri.as_str());
                     sources.selections.remove(uri.as_str());
+                    dirty.retain(|d| d != uri.as_str());
+                    self.clear_diagnostics(uri.as_str(), &mut published);
                     if !sources.includes(uri.as_str()) {
                         continue;
                     }
@@ -690,14 +958,23 @@ impl Worker {
                         true,
                         Some(selection),
                     )?;
+                    mark_all(&sources, &mut dirty);
                 }
                 LspOutbound::WorkspaceFiles(None) => {
                     let path = Url::parse(&sources.focus)
                         .ok()
                         .and_then(|u| u.to_file_path().ok());
                     self.index(&mut guest, &mut sources, path.as_deref(), true, None)?;
+                    mark_all(&sources, &mut dirty);
                 }
-                LspOutbound::WorkspaceFiles(Some(paths)) => {
+                LspOutbound::WorkspaceFiles(Some(mut paths)) => {
+                    let config = self.config_paths(&sources);
+                    let before = paths.len();
+                    paths.retain(|p| !config.contains(p));
+                    if paths.len() != before {
+                        self.send_config(&mut guest, &mut sources)?;
+                    }
+                    mark_all(&sources, &mut dirty);
                     let before = (sources.disk.len(), sources.skipped.len());
                     self.refresh(&mut guest, &mut sources, &paths)?;
                     if before != (sources.disk.len(), sources.skipped.len()) {
@@ -736,14 +1013,49 @@ impl Worker {
                     }
                     // The guest sees native file URIs for includes and copied
                     // paths. Navigation and membership use client view keys.
-                    let mut result = if let Some(remote) = &self.remote {
-                        let mut request = msg.clone();
-                        remote.rewrite_lsp(&mut request, true);
-                        let mut result = guest.call(&serde_json::to_vec(&request)?, &[])?;
-                        remote.rewrite_lsp(&mut result, false);
-                        result
-                    } else {
-                        guest.call(raw.as_bytes(), &[])?
+                    let request = match &self.remote {
+                        Some(remote) => {
+                            let mut request = msg.clone();
+                            remote.rewrite_lsp(&mut request, true);
+                            serde_json::to_vec(&request)?
+                        }
+                        None => raw.into_bytes(),
+                    };
+                    let outcome = guest.call_with(&request, &[], request_fuel(method));
+                    let mut result = match (outcome, init.as_deref()) {
+                        (Ok(mut result), _) => {
+                            if let Some(remote) = &self.remote {
+                                remote.rewrite_lsp(&mut result, false);
+                            }
+                            result
+                        }
+                        // A query that traps (out of fuel or memory, or a guest
+                        // panic) must not take the provider down with it.
+                        (Err(error), Some(init)) if restarts < MAX_RESTARTS => {
+                            restarts += 1;
+                            self.restart(&mut guest, &mut sources, init)?;
+                            mark_all(&sources, &mut dirty);
+                            let Some(id) = id else { continue };
+                            if matches!(method, "vtcode/sidebar" | "vtcode/inspect") {
+                                if self.pending.lock().unwrap().remove(&id).is_some() {
+                                    self.emit(LspEvent::Sidebar {
+                                        method: method.into(),
+                                        id,
+                                        rows: Vec::new(),
+                                    });
+                                }
+                            } else {
+                                let reply = json!({"id": id, "jsonrpc": "2.0", "error": {
+                                    "code": -32603,
+                                    "message": format!("{} stopped this request and restarted: {error}", self.provider.extension_id),
+                                }});
+                                if let Some(event) = LspClient::parse_value(reply, &self.pending) {
+                                    self.emit(event);
+                                }
+                            }
+                            continue;
+                        }
+                        (Err(error), _) => return Err(error),
                     };
                     if id.is_some() {
                         guest.pending_parse_bytes = 0;
@@ -754,6 +1066,9 @@ impl Worker {
                             result["capabilities"].is_object(),
                             "missing server capabilities"
                         );
+                        init = Some(request);
+                        let provider = &result["capabilities"]["diagnosticProvider"];
+                        diagnostics = provider.is_object() || provider == &Value::Bool(true);
                         if let Some(file) = self.initial_file.as_deref() {
                             self.index(&mut guest, &mut sources, Some(file), false, None)?;
                         }
@@ -864,3 +1179,7 @@ impl LspClient {
         Ok(client)
     }
 }
+
+#[cfg(test)]
+#[path = "lsp_wasm_tests.rs"]
+mod tests;

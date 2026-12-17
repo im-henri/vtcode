@@ -176,6 +176,19 @@ fn validate_manifest_source(
                     .into(),
             );
         }
+        if !server.config_files.is_empty()
+            && (!server.workspace_files
+                || server.config_files.len() > 16
+                || server
+                    .config_files
+                    .iter()
+                    .any(|path| !valid_config_path(path)))
+        {
+            return Err(
+                "Config files require workspaceFiles and at most 16 relative paths without wildcards"
+                    .into(),
+            );
+        }
         if manifest.lsp.is_some()
             || server.language.trim().is_empty()
             || server.file_patterns.is_empty()
@@ -539,6 +552,20 @@ fn validate_runtime(
         .instantiate_pre(&module)
         .map_err(|error| format!("Extension requires an incompatible host API: {error}"))?;
     Ok(())
+}
+
+/// A workspace-relative settings path such as `.vscode/c_cpp_properties.json`.
+fn valid_config_path(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    !path.is_empty()
+        && path.len() <= 128
+        && parts.len() <= 4
+        && !path
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\\' | '*' | '?' | ':'))
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && *part != "." && *part != "..")
 }
 
 #[cfg(test)]

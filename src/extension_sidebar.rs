@@ -2132,6 +2132,135 @@ mod tests {
         }
     }
 
+    /// The C/C++ Navigator's views, navigation, settings and diagnostics in
+    /// the real app. Set VTCODE_DUMP_VIEWS to print the rendered sidebar.
+    #[test]
+    #[ignore = "requires VTCODE_CPP_DIR with a built C/C++ Navigator"]
+    fn cpp_wasm_views() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let api = root.join("third/api/geo");
+        std::fs::create_dir_all(&api).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("build")).unwrap();
+        std::fs::write(
+            api.join("shape.h"),
+            "#pragma once\nnamespace geo {\nstruct Point { double x, y; };\nclass Shape {\npublic:\n    virtual ~Shape() = default;\n    virtual double area() const = 0;\n};\nclass Circle : public Shape {\npublic:\n    Circle(Point c, double r) : center(c), radius(r) {}\n    double area() const override;\n    Point center;\n    double radius;\n};\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/shape.cpp"),
+            "#include \"geo/shape.h\"\nnamespace geo {\ndouble Circle::area() const { return 3.14 * radius * radius; }\n}\n",
+        )
+        .unwrap();
+        let main = root.join("src/main.cpp");
+        let text = "#include \"geo/shape.h\"\n#include <memory>\n\nint main() {\n    auto circle = std::make_unique<geo::Circle>(geo::Point{1, 2}, 3.0);\n    double a = circle->area();\n    geo::Point p{0, 0};\n    p.z = 1;\n    return static_cast<int>(a + circle->radius);\n}\n";
+        std::fs::write(&main, text).unwrap();
+        let commands = serde_json::json!([{
+            "directory": root.join("build"),
+            "command": "c++ -std=c++20 -I../third/api -DGEO_FAST=1 -c ../src/main.cpp",
+            "file": "../src/main.cpp"
+        }]);
+        std::fs::write(
+            root.join("build/compile_commands.json"),
+            commands.to_string(),
+        )
+        .unwrap();
+        let dir = PathBuf::from(std::env::var_os("VTCODE_CPP_DIR").unwrap());
+        let (found, notices) = crate::extension_manifest::discover_extensions(&[dir]);
+        assert_eq!(found.len(), 1, "{notices:?}");
+        let mut app = App::test_new();
+        app.explorer.root = root.to_owned();
+        let notices = app.extension_manager.sync_discovered(found, notices);
+        app.refresh_palette_commands();
+        app.refresh_language_servers(false);
+        assert!(
+            app.lsp_manager.wasm_servers.contains_key("cpp"),
+            "{notices:?}"
+        );
+        app.explorer_area = Some(Rect::new(0, 0, 46, 22));
+        let mut ed = Editor::test_with_text(text);
+        ed.file_path = Some(main.clone());
+        ed.set_cursor(4, text.lines().nth(4).unwrap().find("circle").unwrap());
+        app.tabs = vec![Tab::new_file(ed)];
+        app.active_tab = 0;
+        let ed = &app.tabs[0].editor;
+        app.lsp_manager
+            .sync_document(&main, ed.content_version, ed.rope.clone());
+        let select = |app: &mut App, id: &str| {
+            let ix = app
+                .custom_sidebar
+                .views
+                .iter()
+                .position(|v| v.id == id)
+                .unwrap();
+            app.custom_sidebar.select_view(ix);
+            app.custom_sidebar.invalidate();
+            app.open_custom_views();
+            app.poll_custom_sidebar();
+            wait(app, |a| {
+                (!a.custom_sidebar.inspect.is_empty() || !a.custom_sidebar.outline.is_empty())
+                    && a.custom_sidebar.requests == [None; 2]
+            });
+        };
+        // The class of the object under the cursor, through unique_ptr.
+        select(&mut app, "class");
+        let rows = &app.custom_sidebar.inspect;
+        assert!(
+            rows.iter()
+                .any(|r| r.kind == "focus" && r.label == "geo::Circle"),
+            "{:?}",
+            rows.iter().map(|r| &r.label).collect::<Vec<_>>()
+        );
+        assert!(rows.iter().any(|r| r.label == "radius"));
+        capture(&mut app, "cpp-class");
+        // Follow the base class, then come back.
+        follow(&mut app, "geo::Shape");
+        assert!(
+            app.custom_sidebar
+                .inspect
+                .iter()
+                .any(|r| r.kind == "focus" && r.label == "geo::Shape")
+        );
+        assert!(
+            app.custom_sidebar
+                .inspect
+                .iter()
+                .any(|r| r.kind == "downstream" && r.label == "geo::Circle")
+        );
+        // Settings from build/compile_commands.json, outside the scanned tree.
+        select(&mut app, "files");
+        let rows: Vec<String> = app
+            .custom_sidebar
+            .outline
+            .iter()
+            .chain(app.custom_sidebar.inspect.iter())
+            .map(|r| r.label.clone())
+            .collect();
+        assert!(rows.iter().any(|l| l == "GEO_FAST=1"), "{rows:?}");
+        capture(&mut app, "cpp-files");
+        // Definition across files and pulled diagnostics.
+        let line = text.lines().nth(5).unwrap();
+        assert!(
+            app.lsp_manager
+                .request_definition(&main, 5, line.find("area").unwrap() as u32)
+        );
+        wait(&mut app, |a| !a.lsp_manager.definition_locations.is_empty());
+        assert!(
+            app.lsp_manager.definition_locations[0]
+                .uri
+                .as_str()
+                .ends_with("shape.cpp")
+        );
+        wait(&mut app, |a| {
+            a.lsp_manager
+                .diagnostics
+                .get(&main)
+                .is_some_and(|d| d.iter().any(|d| d.message.contains("No member named 'z'")))
+        });
+        println!("C/C++ Navigator views verified");
+    }
+
     #[test]
     #[ignore = "requires VTCODE_RTL_DIR and nr_vdsp"]
     fn rtl_cps_wasm_graph() {

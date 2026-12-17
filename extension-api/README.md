@@ -81,9 +81,9 @@ impl LanguageServer for Notes {
 ### Data flow and limits
 
 - The UI instance runs `vtcode_activate` as usual. The language instance reuses
-  compiled code but has separate memory and state. It has no host imports
-  available for use. Keep the index in the server struct. Do not call UI host
-  functions from this instance.
+  compiled code but has separate memory and state. Its only host import is
+  `language::fuel_remaining()`. Keep the index in the server struct. Do not
+  call UI host functions from this instance.
 - On `initialize`, return LSP capabilities for the methods you implement. The
   worker accepts request results and notifications in order. Return the result
   value only. Request IDs, cancellation and LSP decoding belong to VTCode.
@@ -103,6 +103,30 @@ impl LanguageServer for Notes {
   100,000 entries, depth 32, 8,192 files, 32 MiB total and 8 MiB per file.
   A worker has a 256 MiB memory limit and metered calls. Responses are limited
   to 2 MiB. Keep large results bounded.
+- Project settings such as `compile_commands.json` can be requested with
+  `"configFiles": ["compile_commands.json", "build/compile_commands.json"]`
+  in `languageServer`. Entries are paths relative to the workspace root and
+  to the selected source folder, at most 16, without wildcards or `..`.
+  They may be inside hidden or build folders. Existing files reach `update`
+  with `config: true` and no version, before the sources, and again when
+  they change. A deleted settings file receives `didClose`. Settings files
+  require `workspaceFiles`.
+- Every call is metered in fuel, roughly one unit per Wasm instruction.
+  Updates and ordinary queries get 250 million plus 900 per byte that may
+  need parsing. Workspace queries get 2.5 billion: references, rename,
+  implementation, call and type hierarchies, `workspace/symbol`,
+  `textDocument/diagnostic`, `vtcode/sidebar` and `vtcode/inspect`.
+  `language::fuel_remaining()` reads what is left of the current call.
+  Stop widening a search when it runs low and return partial results.
+  A query that traps, from running out of fuel or memory or from a panic,
+  is answered with an error. VTCode then rebuilds the provider from the
+  settings, open documents and workspace files it had sent, up to three
+  times per session. A trap during an update still stops the provider.
+- Return `"diagnosticProvider": {}` in the capabilities to publish
+  diagnostics. VTCode sends `textDocument/diagnostic` for each open document
+  after edits pause for 350 ms, the focused document first, and when sources
+  or settings change. Return `{"kind": "full", "items": [...]}` with LSP
+  diagnostics. Checking yields to new input, so keep it per document.
 - In remote workspaces the Wasm worker runs on the client. The headless
   service discovers and reads sources within the remote workspace. It resolves
   list entries with the host's path rules. The guest receives remote file URIs
