@@ -991,11 +991,19 @@ fn draw_explorer_impl(f: &mut Frame, app: &mut App, area: Rect, indexed_selectio
     let header_area = explorer_section_area(app, Rect::new(oe_area.x, oe_area.y, oe_area.width, 1));
     let mut remaining = usize::from(header_area.width).saturating_sub(title.width());
     if remaining >= 4 {
+        // Only this window's panes: other desks, closed desks and detached
+        // windows keep their tabs in `groups`, but none of them are listed here.
         let mut seen = FxHashSet::default();
         let unsaved = app
             .tabs
             .iter()
-            .chain(app.groups.iter().flat_map(|group| &group.tabs))
+            .chain(
+                app.groups
+                    .iter()
+                    .enumerate()
+                    .filter(|&(index, _)| app.group_in_current_desk(index))
+                    .flat_map(|(_, group)| &group.tabs),
+            )
             .filter(|tab| tab.has_unsaved_changes() && seen.insert(tab.editor.save_identity))
             .count();
         if unsaved > 0 {

@@ -126,6 +126,38 @@ fn open_editors_badge_counts_unsaved_documents_and_uses_theme_colors() {
 }
 
 #[test]
+fn open_editors_badge_ignores_terminals_and_other_desks() {
+    use crate::app::TabKind;
+
+    let area = Rect::new(5, 2, 40, 12);
+    let header_row = area.y + 1;
+    let badge = |app: &mut App| row_text(&draw(app, area), area, header_row).contains("unsaved");
+    let mut app = fixture(1);
+    app.tabs[0].editor.insert_char('x');
+    assert!(badge(&mut app));
+
+    // A desk with only a terminal: the edited file lives on in the first desk.
+    let main = app.desks.active;
+    app.new_desk("Terminals", false);
+    app.new_terminal_in_editor_tab();
+    let terminal = app
+        .tabs
+        .iter()
+        .position(|tab| tab.kind == TabKind::Terminal);
+    app.tabs.retain(|tab| tab.kind == TabKind::Terminal);
+    app.active_tab = 0;
+    assert!(terminal.is_some() && app.tabs.len() == 1);
+    assert!(!badge(&mut app), "only a terminal is open here");
+
+    // Closing the desk that holds the file keeps its views for reopening.
+    app.switch_desk(main);
+    assert!(badge(&mut app));
+    app.close_desk();
+    assert!(app.tabs.iter().all(|tab| tab.kind == TabKind::Terminal));
+    assert!(!badge(&mut app), "a closed desk's file is not open here");
+}
+
+#[test]
 fn tab_reveal_is_centered_in_the_tree_below_open_editors_and_find_controls() {
     for open_editors in [false, true] {
         for find in [false, true] {
