@@ -692,8 +692,11 @@ pub(crate) struct App {
     pub(crate) diff_selection: crate::diff_selection::DiffSelection,
     pub(crate) diff_scope_source: crate::diff_scope_source::DiffScopeSource,
     pub(crate) diff_tabs: crate::diff_tabs::DiffTabs,
-    pub(crate) selected_compare_path: Option<PathBuf>, // file chosen by Select for Compare
+    /// File or untitled editor chosen by Select for Compare.
+    pub(crate) selected_compare: Option<crate::app_ui_state::CompareSource>,
     pub compare_base_path: Option<PathBuf>, // live base file for compare views that should refresh from disk/tab state
+    /// Live base editor of a compare whose base has no path (an untitled buffer).
+    pub(crate) compare_base_view: Option<u64>,
     pub compare_base_content: Option<std::sync::Arc<str>>, // shared snapshot of the compare base
     /// Rope snapshot used only until an unsaved compare base is flattened by a worker.
     pub(crate) pending_compare_base_rope: Option<ropey::Rope>,
@@ -704,6 +707,8 @@ pub(crate) struct App {
     pub diff_tab_label: Option<String>, // e.g. "file1.txt ↔ file2.txt"
     pub(crate) diff_labels: Option<DiffLabels>, // sources shown above the base and target
     pub diff_target_path: Option<PathBuf>, // file currently shown as diff target
+    /// Editor shown as the diff target when it has no path (an untitled buffer).
+    pub(crate) diff_target_view: Option<u64>,
     /// File waiting to enter compare-with-HEAD mode. Large files remain here
     /// until their asynchronous file load has completed.
     pub(crate) pending_git_compare_path: Option<PathBuf>,
@@ -1794,8 +1799,9 @@ impl App {
             diff_selection: crate::diff_selection::DiffSelection::default(),
             diff_scope_source: crate::diff_scope_source::DiffScopeSource::default(),
             diff_tabs: crate::diff_tabs::DiffTabs::default(),
-            selected_compare_path: None,
+            selected_compare: None,
             compare_base_path: None,
+            compare_base_view: None,
             compare_base_content: None,
             pending_compare_base_rope: None,
             compare_diff_lines: Vec::new(),
@@ -1805,6 +1811,7 @@ impl App {
             diff_tab_label: None,
             diff_labels: None,
             diff_target_path: None,
+            diff_target_view: None,
             pending_git_compare_path: None,
             git_compare_generation: 0,
             bg_git_compare_running: false,

@@ -544,18 +544,7 @@ pub(crate) fn handle_right_button_down(app: &mut App, col: u16, row: u16) {
     if let Some(tab_area) = app.tab_bar_area {
         if tab_area.contains((col, row).into()) {
             if let Some(tab_idx) = crate::mouse::find_tab_at_col(app, col, tab_area) {
-                app.terminal_rename.context_target = app
-                    .tabs
-                    .get(tab_idx)
-                    .filter(|tab| tab.kind == crate::app::TabKind::Terminal)
-                    .and_then(|tab| tab.terminal_idx);
-                app.tab_context_active = true;
-                app.tab_context_pos = (col, row + 1);
-                app.tab_context_inner = None;
-                app.tab_context_tab = tab_idx;
-                app.tab_context_selected = 0;
-                app.tab_context_scroll = 0;
-                app.tab_context_color_target = None;
+                app.open_tab_context_menu(tab_idx, col, row + 1);
             }
             return;
         }
@@ -579,7 +568,21 @@ pub(crate) fn handle_right_button_down(app: &mut App, col: u16, row: u16) {
             && row >= exp_area.y
             && row < exp_area.y + exp_area.height
         {
-            let (_, tree_area) = crate::ui_chrome::explorer_sections(app, exp_area);
+            // Open Editors rows are tabs: they get the tab bar's menu.
+            let (oe_area, tree_area) = crate::ui_chrome::explorer_sections(app, exp_area);
+            if !oe_area.is_empty() && row == oe_area.y {
+                return;
+            }
+            let oe_list_area = crate::ui_chrome::open_editors_list_area(app, exp_area);
+            if app.show_open_editors && oe_list_area.contains((col, row).into()) {
+                let visible = oe_area.height.saturating_sub(1) as usize;
+                let tab_idx = crate::ui_chrome::open_editors_offset(app, visible)
+                    + (row - oe_area.y - 1) as usize;
+                if tab_idx < app.tabs.len() {
+                    app.open_tab_context_menu(tab_idx, col, row + 1);
+                }
+                return;
+            }
             if tree_area.is_empty() {
                 return;
             }

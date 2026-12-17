@@ -656,3 +656,35 @@ fn explorer_open_editors_scrollbar_disappears_when_collapsed_or_all_tabs_fit() {
         assert!((area.y..area.bottom()).all(|y| buffer[(x, y)].symbol() != "▐"));
     }
 }
+
+#[test]
+fn open_editors_right_click_opens_the_tab_menu_for_that_row() {
+    let area = Rect::new(5, 2, 40, 12);
+    let mut app = fixture(18);
+    app.active_tab = 17;
+    let buffer = draw(&mut app, area);
+    // The list is scrolled to the active tab: hit testing must follow it.
+    let row = row_for(&buffer, area, "open-16.rs");
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Right),
+        area.x + 8,
+        row,
+    );
+    assert!(app.tab_context_active);
+    assert!(!app.explorer_context_active);
+    assert_eq!(app.tab_context_tab, 16);
+    assert_eq!(app.tab_context_pos, (area.x + 8, row + 1));
+    assert!(!app.tab_context_command_disabled("tab_select_compare"));
+
+    app.close_tab_context_menu();
+    let tree_row = row_for(&buffer, area, "tree-00.rs");
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Right),
+        area.x + 8,
+        tree_row,
+    );
+    assert!(!app.tab_context_active);
+    assert!(app.explorer_context_active);
+}

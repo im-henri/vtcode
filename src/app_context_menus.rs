@@ -11,6 +11,26 @@ impl App {
             .and_then(|tab| tab.editor.file_path.as_deref())
     }
 
+    /// Open the tab menu for a tab of the active group, from the tab bar or
+    /// from its Open Editors row.
+    pub(crate) fn open_tab_context_menu(&mut self, tab: usize, x: u16, y: u16) {
+        if tab >= self.tabs.len() {
+            return;
+        }
+        self.terminal_rename.context_target = self
+            .tabs
+            .get(tab)
+            .filter(|tab| tab.kind == crate::app::TabKind::Terminal)
+            .and_then(|tab| tab.terminal_idx);
+        self.tab_context_active = true;
+        self.tab_context_pos = (x, y);
+        self.tab_context_inner = None;
+        self.tab_context_tab = tab;
+        self.tab_context_selected = 0;
+        self.tab_context_scroll = 0;
+        self.tab_context_color_target = None;
+    }
+
     pub(crate) fn tab_context_command_disabled(&self, command: &str) -> bool {
         match command {
             "tab_rename_terminal" | "tab_find_terminal" => self
@@ -33,13 +53,13 @@ impl App {
             }
             "tab_text_color" => self.tabs.get(self.tab_context_tab).is_none(),
             "tab_new_window" | "tab_move_window" => self.tabs.get(self.tab_context_tab).is_none(),
-            "tab_select_compare" => self.file_tab_path(self.tab_context_tab).is_none(),
+            "tab_select_compare" => self.compare_source_for_tab(self.tab_context_tab).is_none(),
             "tab_file_history" => {
                 !self.source_control_enabled || self.file_tab_path(self.tab_context_tab).is_none()
             }
             "tab_compare_selected" => self
-                .file_tab_path(self.tab_context_tab)
-                .is_none_or(|path| !self.can_compare_with_selected(path)),
+                .compare_source_for_tab(self.tab_context_tab)
+                .is_none_or(|source| !self.can_compare_with_selected(&source)),
             _ => false,
         }
     }
@@ -110,12 +130,12 @@ impl App {
     }
 
     pub(crate) fn execute_tab_compare_command(&mut self, tab: usize, command: &str) {
-        let Some(path) = self.file_tab_path(tab).map(std::path::Path::to_path_buf) else {
+        let Some(source) = self.compare_source_for_tab(tab) else {
             return;
         };
         match command {
-            "tab_select_compare" => self.select_file_for_compare(path),
-            "tab_compare_selected" => self.compare_file_with_selected(path),
+            "tab_select_compare" => self.select_for_compare(source),
+            "tab_compare_selected" => self.compare_with_selected(source),
             _ => {}
         }
     }

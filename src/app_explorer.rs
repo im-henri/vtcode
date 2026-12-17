@@ -1042,7 +1042,10 @@ mod tests {
                 app.compare_diff_lines,
                 crate::app::compute_file_diff("left\n", expected)
             );
-            assert_eq!(app.selected_compare_path.as_ref(), Some(&base));
+            assert_eq!(
+                app.selected_compare,
+                Some(crate::app_ui_state::CompareSource::Path(base.clone()))
+            );
         }
     }
 

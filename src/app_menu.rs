@@ -2428,7 +2428,9 @@ impl App {
         items.extend_from_slice(&["─", "Copy File", "Cut File", "Paste File"]);
         if let Some(target) = file {
             items.extend_from_slice(&["─", "Select for Compare"]);
-            if self.can_compare_with_selected(target) {
+            if self.can_compare_with_selected(&crate::app_ui_state::CompareSource::Path(
+                target.to_path_buf(),
+            )) {
                 items.push("Compare with Selected");
             }
             if self.source_control_enabled {

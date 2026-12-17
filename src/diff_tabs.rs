@@ -432,6 +432,7 @@ impl DiffTabs {
 pub(crate) struct DiffViewState {
     mode: DiffMode,
     base_path: Option<std::path::PathBuf>,
+    base_view: Option<u64>,
     base: Option<Arc<str>>,
     base_rope: Option<ropey::Rope>,
     lines: Vec<(char, String)>,
@@ -441,6 +442,7 @@ pub(crate) struct DiffViewState {
     label: Option<String>,
     labels: Option<DiffLabels>,
     target: Option<std::path::PathBuf>,
+    target_view: Option<u64>,
     left_scroll: usize,
     split_area: Option<ratatui::layout::Rect>,
     left_code_area: Option<ratatui::layout::Rect>,
@@ -546,6 +548,7 @@ impl DiffViewState {
         Self {
             mode: std::mem::replace(&mut app.diff_mode, DiffMode::Off),
             base_path: app.compare_base_path.take(),
+            base_view: app.compare_base_view.take(),
             base: app.compare_base_content.take(),
             base_rope: app.pending_compare_base_rope.take(),
             lines: std::mem::take(&mut app.compare_diff_lines),
@@ -555,6 +558,7 @@ impl DiffViewState {
             label: app.diff_tab_label.take(),
             labels: app.diff_labels.take(),
             target: app.diff_target_path.take(),
+            target_view: app.diff_target_view.take(),
             left_scroll: std::mem::take(&mut app.diff_left_horizontal_scroll),
             split_area: app.diff_split_area.take(),
             left_code_area: app.diff_left_code_area.take(),
@@ -569,6 +573,7 @@ impl DiffViewState {
     fn install(self, app: &mut App) {
         app.diff_mode = self.mode;
         app.compare_base_path = self.base_path;
+        app.compare_base_view = self.base_view;
         app.compare_base_content = self.base;
         app.pending_compare_base_rope = self.base_rope;
         app.compare_diff_lines = self.lines;
@@ -578,6 +583,7 @@ impl DiffViewState {
         app.diff_tab_label = self.label;
         app.diff_labels = self.labels;
         app.diff_target_path = self.target;
+        app.diff_target_view = self.target_view;
         app.diff_left_horizontal_scroll = self.left_scroll;
         app.diff_split_area = self.split_area;
         app.diff_left_code_area = self.left_code_area;
@@ -1317,6 +1323,7 @@ impl App {
                         let view = DiffViewState {
                             mode,
                             base_path: None,
+                            base_view: None,
                             base: Some(diff.base_content),
                             base_rope: None,
                             lines: diff.diff_lines,
@@ -1330,6 +1337,7 @@ impl App {
                                 DiffLabels::new("Index (staged)", "Working Tree")
                             }),
                             target: path,
+                            target_view: None,
                             left_scroll: 0,
                             split_area: None,
                             left_code_area: None,
@@ -1468,6 +1476,7 @@ impl App {
                 .data
                 .file_mode(file, self.preferred_diff_mode),
             base_path: None,
+            base_view: None,
             base: Some(snapshot.prepared.base_content),
             base_rope: None,
             lines: snapshot.prepared.diff_lines,
@@ -1477,6 +1486,7 @@ impl App {
             label: None,
             labels: Some(snapshot.labels),
             target: Some(snapshot.path),
+            target_view: None,
             left_scroll: 0,
             split_area: None,
             left_code_area: None,
@@ -2058,6 +2068,7 @@ impl App {
                 .preferred_diff_mode
                 .for_file(history.previous_revision.is_none()),
             base_path: None,
+            base_view: None,
             base: Some(history.diff.base_content),
             base_rope: None,
             lines: history.diff.diff_lines,
@@ -2071,6 +2082,7 @@ impl App {
             )),
             labels: Some(DiffLabels::new(history.before_label, history.after_label)),
             target: Some(history.file_path),
+            target_view: None,
             left_scroll: 0,
             split_area: None,
             left_code_area: None,

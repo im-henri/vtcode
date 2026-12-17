@@ -397,3 +397,119 @@ fn duplicate_tab_preserves_clean_buffers_and_rejects_nontext_or_loading_tabs() {
         assert_eq!(app.tabs.len(), 3);
     }
 }
+
+#[test]
+fn tab_compare_accepts_untitled_editors_and_skips_tabs_without_text() {
+    use crate::app::TabKind;
+    use crate::app_ui_state::CompareSource;
+
+    fn choose(app: &mut App, tab: usize, command: &str) {
+        app.tab_context_tab = tab;
+        app.tab_context_active = true;
+        app.tab_context_selected = App::tab_context_items()
+            .iter()
+            .position(|item| item.1 == command)
+            .unwrap();
+        crate::input_dialogs::handle_tab_context_key(
+            app,
+            event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(!app.tab_context_active);
+    }
+    fn untitled(text: &str) -> Tab {
+        let mut editor = Editor::new();
+        editor.rope = ropey::Rope::from_str(text);
+        editor.modified = true;
+        editor.content_version = 1;
+        Tab::new_file(editor)
+    }
+    fn wait_for(app: &mut App, base: &str, target: &str) {
+        let expected = crate::app::compute_file_diff(base, target);
+        app.wait_for_background(std::time::Duration::from_secs(5), |app| {
+            !app.bg_diff_refresh_running && app.compare_diff_lines == expected
+        });
+        assert_eq!(app.compare_diff_lines, expected);
+        assert!(app.should_render_diff_for_active_editor());
+    }
+
+    let workspace = tempfile::tempdir().unwrap();
+    let saved = workspace.path().join("saved.txt");
+    std::fs::write(&saved, "a\nb\n").unwrap();
+    let mut app = App::test_new();
+    app.explorer.root = workspace.path().to_path_buf();
+    let mut file = Tab::new_file(Editor::new());
+    file.editor.file_path = Some(saved.clone());
+    file.editor.rope = ropey::Rope::from_str("a\nb\n");
+    let mut terminal = Tab::new_file(Editor::new());
+    terminal.kind = TabKind::Terminal;
+    let mut diff = Tab::new_file(Editor::new());
+    diff.kind = TabKind::Diff(7);
+    let mut binary = Tab::new_file(Editor::new());
+    binary.editor.file_path = Some(workspace.path().join("image.png"));
+    binary.editor.encoding = "Binary".into();
+    let mut preview = Tab::new_file(Editor::new());
+    preview.kind = TabKind::MarkdownPreview;
+    app.tabs = vec![
+        untitled("a\nB\n"),
+        file,
+        untitled("x\n"),
+        terminal,
+        diff,
+        binary,
+        preview,
+    ];
+    app.active_tab = 3;
+    let base_view = app.tabs[0].editor.navigation_id;
+    let target_view = app.tabs[2].editor.navigation_id;
+
+    for tab in 3..app.tabs.len() {
+        app.tab_context_tab = tab;
+        assert!(app.tab_context_command_disabled("tab_select_compare"));
+        assert!(app.tab_context_command_disabled("tab_compare_selected"));
+    }
+    app.tab_context_tab = 0;
+    assert!(!app.tab_context_command_disabled("tab_select_compare"));
+    assert!(app.tab_context_command_disabled("tab_compare_selected"));
+
+    choose(&mut app, 0, "tab_select_compare");
+    assert_eq!(app.selected_compare, Some(CompareSource::Buffer(base_view)));
+    assert_eq!(app.active_tab, 3, "selecting must not move focus");
+    app.tab_context_tab = 0;
+    assert!(app.tab_context_command_disabled("tab_compare_selected"));
+    for tab in [1, 2] {
+        app.tab_context_tab = tab;
+        assert!(!app.tab_context_command_disabled("tab_compare_selected"));
+    }
+    // Explorer files compare with the untitled selection too.
+    assert!(app.can_compare_with_selected(&CompareSource::Path(saved.clone())));
+
+    // Untitled base, saved file target: the base follows its editor.
+    choose(&mut app, 1, "tab_compare_selected");
+    assert_eq!(app.active_tab, 1);
+    wait_for(&mut app, "a\nB\n", "a\nb\n");
+    assert_eq!(app.compare_base_view, Some(base_view));
+    app.tabs[0].editor.rope = ropey::Rope::from_str("a\nC\n");
+    app.tabs[0].editor.content_version += 1;
+    app.refresh_compare_diff();
+    wait_for(&mut app, "a\nC\n", "a\nb\n");
+
+    // Untitled target: only its own editor shows the diff.
+    choose(&mut app, 2, "tab_compare_selected");
+    assert_eq!(app.active_tab, 2);
+    assert_eq!(app.diff_target_view, Some(target_view));
+    assert_eq!(app.diff_target_path, None);
+    wait_for(&mut app, "a\nC\n", "x\n");
+    app.tabs[2].editor.rope = ropey::Rope::from_str("y\n");
+    app.tabs[2].editor.content_version += 1;
+    app.refresh_compare_diff();
+    wait_for(&mut app, "a\nC\n", "y\n");
+    crate::vim::app_host::activate_tab(&mut app, 1);
+    assert!(!app.should_render_diff_for_active_editor());
+
+    // A closed untitled selection cannot be compared any more.
+    app.tabs.remove(0);
+    app.active_tab = 0;
+    app.tab_context_tab = 0;
+    assert!(app.tab_context_command_disabled("tab_compare_selected"));
+    assert!(!app.can_compare_with_selected(&CompareSource::Path(saved)));
+}

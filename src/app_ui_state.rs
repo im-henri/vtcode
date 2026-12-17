@@ -28,6 +28,15 @@ mod syntax_reload_tests;
 #[path = "app_workbench_search_performance_tests.rs"]
 mod workbench_search_performance_tests;
 
+/// One side of Select for Compare / Compare with Selected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CompareSource {
+    /// A file; its open editor, saved or not, wins over the disk copy.
+    Path(std::path::PathBuf),
+    /// An untitled editor, by navigation id: it has no path to look up.
+    Buffer(u64),
+}
+
 enum CompareBaseSnapshot {
     Text(std::sync::Arc<str>),
     Rope(ropey::Rope),
@@ -964,33 +973,104 @@ impl App {
     // ── Diff state ─────────────────────────────────────────────────────
 
     pub(crate) fn select_file_for_compare(&mut self, path: std::path::PathBuf) {
-        if path.is_dir() {
+        self.select_for_compare(CompareSource::Path(path));
+    }
+
+    pub(crate) fn select_for_compare(&mut self, source: CompareSource) {
+        if let CompareSource::Path(path) = &source
+            && path.is_dir()
+        {
             self.notify("Select a file to compare");
             return;
         }
-        self.selected_compare_path = Some(path);
+        self.selected_compare = Some(source);
     }
 
-    pub(crate) fn can_compare_with_selected(&self, path: &Path) -> bool {
-        self.selected_compare_path
-            .as_deref()
-            .is_some_and(|base| !Self::same_open_path(base, path))
+    /// What a tab offers to Select for Compare / Compare with Selected: text
+    /// editors only, saved or not. Terminals, diffs, previews, revisions,
+    /// extension views and binary files have nothing to compare.
+    pub(crate) fn compare_source_for_tab(&self, tab: usize) -> Option<CompareSource> {
+        let tab = self
+            .tabs
+            .get(tab)
+            .filter(|tab| tab.kind == crate::app::TabKind::File)
+            .filter(|tab| tab.editor.encoding != "Binary")?;
+        Some(tab.editor.file_path.clone().map_or(
+            CompareSource::Buffer(tab.editor.navigation_id),
+            CompareSource::Path,
+        ))
+    }
+
+    fn compare_view_tab(&self, view: u64) -> Option<&crate::app::Tab> {
+        let (group, index) = self.tab_location(view)?;
+        if group == self.active_group {
+            self.tabs.get(index)
+        } else {
+            self.groups.get(group)?.tabs.get(index)
+        }
+    }
+
+    /// The file behind a source; an untitled buffer gains one once saved.
+    fn compare_source_path<'a>(&'a self, source: &'a CompareSource) -> Option<&'a Path> {
+        match source {
+            CompareSource::Path(path) => Some(path),
+            CompareSource::Buffer(view) => self
+                .compare_view_tab(*view)
+                .and_then(|tab| tab.editor.file_path.as_deref()),
+        }
+    }
+
+    fn same_compare_source(&self, a: &CompareSource, b: &CompareSource) -> bool {
+        if let (CompareSource::Buffer(a), CompareSource::Buffer(b)) = (a, b) {
+            return a == b;
+        }
+        match (self.compare_source_path(a), self.compare_source_path(b)) {
+            (Some(a), Some(b)) => Self::same_open_path(a, b),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn can_compare_with_selected(&self, target: &CompareSource) -> bool {
+        let Some(base) = self.selected_compare.as_ref() else {
+            return false;
+        };
+        if let CompareSource::Buffer(view) = base
+            && self.tab_location(*view).is_none()
+        {
+            return false;
+        }
+        !self.same_compare_source(base, target)
     }
 
     pub(crate) fn compare_file_with_selected(&mut self, target: std::path::PathBuf) {
-        let Some(base) = self.selected_compare_path.clone() else {
+        self.compare_with_selected(CompareSource::Path(target));
+    }
+
+    pub(crate) fn compare_with_selected(&mut self, target: CompareSource) {
+        let Some(base) = self.selected_compare.clone() else {
             self.notify("No file selected for compare. Use 'Select for Compare' first.");
             return;
         };
-        if Self::same_open_path(&base, &target) {
+        if let CompareSource::Buffer(view) = base
+            && self.tab_location(view).is_none()
+        {
+            self.selected_compare = None;
+            self.notify(
+                "The editor selected for compare was closed. Use 'Select for Compare' again.",
+            );
+            return;
+        }
+        if self.same_compare_source(&base, &target) {
             self.notify("Select a different file to compare with the selected file");
             return;
         }
-        if target.is_dir() {
+        if let CompareSource::Path(path) = &target
+            && path.is_dir()
+        {
             self.notify("Select a file to compare");
             return;
         }
-        self.begin_path_compare(base, target);
+        self.begin_compare(base, target);
     }
 
     pub(crate) fn refresh_compare_diff(&mut self) {
@@ -1058,7 +1138,20 @@ impl App {
         };
         let target_rope = editor.rope.clone();
 
-        let base_snapshot = if let Some(base_path) = self.compare_base_path.clone() {
+        let base_snapshot = if let Some(view) = self.compare_base_view {
+            // An untitled base follows its editor while it is open and keeps
+            // the last compared text once it is closed.
+            self.compare_view_tab(view).map_or_else(
+                || {
+                    CompareBaseSnapshot::Text(
+                        self.compare_base_content
+                            .clone()
+                            .unwrap_or_else(|| std::sync::Arc::<str>::from("")),
+                    )
+                },
+                |tab| CompareBaseSnapshot::Rope(tab.editor.rope.clone()),
+            )
+        } else if let Some(base_path) = self.compare_base_path.clone() {
             let open_rope = self
                 .tabs
                 .iter()
@@ -1142,39 +1235,73 @@ impl App {
     /// Start a file-to-file compare without reading or diffing either file on
     /// the terminal event loop. Large target files naturally wait for their
     /// existing asynchronous open to complete.
+    #[cfg(test)]
     pub(crate) fn begin_path_compare(
         &mut self,
         base_path: std::path::PathBuf,
         target_path: std::path::PathBuf,
     ) {
-        let base_name = crate::remote::workspace::display_name(&base_path).unwrap_or_else(|| {
-            base_path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("base")
-                .to_string()
-        });
-        let target_name =
-            crate::remote::workspace::display_name(&target_path).unwrap_or_else(|| {
-                target_path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("target")
-                    .to_string()
-            });
-        self.open_file(&target_path);
+        self.begin_compare(
+            CompareSource::Path(base_path),
+            CompareSource::Path(target_path),
+        );
+    }
+
+    /// Compare two files or editors, saved or not. The target's editor shows
+    /// the diff and both sides refresh as they are edited.
+    pub(crate) fn begin_compare(&mut self, base: CompareSource, target: CompareSource) {
+        let base_name = self.compare_source_name(&base, "base");
+        let target_name = self.compare_source_name(&target, "target");
+        let base_label = self.compare_path_label(self.compare_source_path(&base), &base_name);
+        let target_label = self.compare_path_label(self.compare_source_path(&target), &target_name);
+        let (target_path, target_view) = match target {
+            CompareSource::Path(path) => {
+                self.open_file(&path);
+                (Some(path), None)
+            }
+            CompareSource::Buffer(view) => {
+                let Some((group, index)) = self.tab_location(view) else {
+                    self.notify("The editor to compare was closed");
+                    return;
+                };
+                if group != self.active_group {
+                    self.switch_group(group);
+                }
+                crate::vim::app_host::activate_tab(self, index);
+                (None, Some(view))
+            }
+        };
+        let (base_path, base_view) = match base {
+            CompareSource::Path(path) => (Some(path), None),
+            CompareSource::Buffer(view) => (None, Some(view)),
+        };
         self.clear_diff_state();
-        self.diff_labels = Some(crate::app::DiffLabels::new(
-            self.compare_path_label(Some(&base_path), &base_name),
-            self.compare_path_label(Some(&target_path), &target_name),
-        ));
-        self.compare_base_path = Some(base_path);
+        self.diff_labels = Some(crate::app::DiffLabels::new(base_label, target_label));
+        self.compare_base_path = base_path;
+        self.compare_base_view = base_view;
         self.compare_base_content = Some(std::sync::Arc::<str>::from(""));
         self.diff_tab_label = Some(format!("{base_name} ↔ {target_name}"));
-        self.diff_target_path = Some(target_path);
+        self.diff_target_path = target_path;
+        self.diff_target_view = target_view;
         self.diff_mode = self.preferred_diff_mode;
         self.status_message = format!("Preparing diff: {base_name} ↔ {target_name}...");
         self.refresh_compare_diff();
+    }
+
+    fn compare_source_name(&self, source: &CompareSource, fallback: &str) -> String {
+        match source {
+            CompareSource::Path(path) => crate::remote::workspace::display_name(path)
+                .unwrap_or_else(|| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or(fallback)
+                        .to_string()
+                }),
+            CompareSource::Buffer(view) => self.compare_view_tab(*view).map_or_else(
+                || fallback.to_string(),
+                |tab| tab.editor.display_name().into_owned(),
+            ),
+        }
     }
 
     /// Compare the active editor with another tab. Rope cloning is O(1); any
@@ -1264,6 +1391,20 @@ impl App {
     }
 
     pub(crate) fn compare_base_revision(&self) -> crate::app::DiffBaseRevision {
+        if let Some(view) = self.compare_base_view {
+            // A closed untitled base keeps the revision it was last diffed at.
+            return self.compare_view_tab(view).map_or_else(
+                || {
+                    self.compare_diff_base_revision
+                        .unwrap_or(crate::app::DiffBaseRevision::Snapshot)
+                },
+                |tab| crate::app::DiffBaseRevision::OpenEditor {
+                    content_version: tab.editor.content_version,
+                    line_count: tab.editor.rope.len_lines(),
+                    last_disk_modified: tab.editor.last_disk_modified,
+                },
+            );
+        }
         let Some(path) = self.compare_base_path.as_deref() else {
             return crate::app::DiffBaseRevision::Snapshot;
         };
@@ -1305,7 +1446,11 @@ impl App {
             return false;
         }
         let Some(target_path) = self.diff_target_path.as_ref() else {
-            return true;
+            // An untitled target has no path: only its own editor matches.
+            return self.diff_target_view.is_none_or(|view| {
+                self.editor()
+                    .is_some_and(|editor| editor.navigation_id == view)
+            });
         };
         self.editor()
             .and_then(|e| e.file_path.as_ref())
@@ -1410,7 +1555,9 @@ impl App {
         self.diff_tab_label = None;
         self.diff_labels = None;
         self.diff_target_path = None;
+        let diff_target_view = self.diff_target_view.take();
         self.compare_base_path = None;
+        self.compare_base_view = None;
         self.compare_base_content = None;
         self.pending_compare_base_rope = None;
         self.compare_diff_lines.clear();
@@ -1425,18 +1572,22 @@ impl App {
         self.diff_inline_scroll = crate::inline_diff::InlineDiffScroll::default();
         self.resizing_diff_split = false;
         self.dragging_diff_left_h_scrollbar = false;
-        if let Some(diff_target_path) = diff_target_path {
-            for tab in &mut self.tabs {
-                if tab.editor.file_path.as_deref() == Some(diff_target_path.as_path()) {
-                    tab.editor.clear_git_line_status();
-                }
-            }
-            for group in &mut self.groups {
-                for tab in &mut group.tabs {
-                    if tab.editor.file_path.as_deref() == Some(diff_target_path.as_path()) {
-                        tab.editor.clear_git_line_status();
-                    }
-                }
+        if diff_target_path.is_none() && diff_target_view.is_none() {
+            return;
+        }
+        let is_target = |editor: &crate::editor::Editor| {
+            diff_target_path
+                .as_deref()
+                .is_some_and(|path| editor.file_path.as_deref() == Some(path))
+                || diff_target_view == Some(editor.navigation_id)
+        };
+        for tab in self.tabs.iter_mut().chain(
+            self.groups
+                .iter_mut()
+                .flat_map(|group| group.tabs.iter_mut()),
+        ) {
+            if is_target(&tab.editor) {
+                tab.editor.clear_git_line_status();
             }
         }
     }
@@ -2615,7 +2766,7 @@ mod tests {
         app.preferred_diff_mode = DiffMode::Inline;
         app.diff_tab_label = Some("diff-label".to_string());
         app.diff_labels = Some(crate::app::DiffLabels::new("base", "target"));
-        app.selected_compare_path = Some(PathBuf::from("selected.rs"));
+        app.selected_compare = Some(CompareSource::Path(PathBuf::from("selected.rs")));
         app.compare_base_path = Some(PathBuf::from("base.rs"));
         app.diff_target_path = Some(PathBuf::from("target.rs"));
         app.compare_base_content = Some("base content".to_string().into());
@@ -2629,8 +2780,8 @@ mod tests {
         assert_eq!(app.diff_target_path, None);
         assert_eq!(app.compare_base_path, None);
         assert_eq!(
-            app.selected_compare_path,
-            Some(PathBuf::from("selected.rs"))
+            app.selected_compare,
+            Some(CompareSource::Path(PathBuf::from("selected.rs")))
         );
         assert_eq!(app.compare_base_content, None);
         assert!(app.compare_diff_lines.is_empty());

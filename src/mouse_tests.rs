@@ -336,7 +336,10 @@ fn tab_compare_actions_work_with_mouse_and_keyboard_on_unsaved_files() {
             app.active_tab, 1,
             "selecting an inactive tab must keep focus"
         );
-        assert_eq!(app.selected_compare_path.as_ref(), Some(&base));
+        assert_eq!(
+            app.selected_compare,
+            Some(crate::app_ui_state::CompareSource::Path(base.clone()))
+        );
         assert_eq!(app.compare_base_path, None);
         choose(&mut app, 1, "tab_compare_selected", keyboard);
         app.wait_for_background(std::time::Duration::from_secs(5), |app| {
@@ -358,11 +361,17 @@ fn tab_compare_actions_work_with_mouse_and_keyboard_on_unsaved_files() {
 
         // Selecting the next comparison must not change the one being displayed.
         choose(&mut app, 1, "tab_select_compare", keyboard);
-        assert_eq!(app.selected_compare_path.as_ref(), Some(&target));
+        assert_eq!(
+            app.selected_compare,
+            Some(crate::app_ui_state::CompareSource::Path(target.clone()))
+        );
         assert_eq!(app.compare_base_path.as_ref(), Some(&base));
         assert_eq!(app.compare_base_content.as_deref(), Some("unsaved left\n"));
         app.clear_diff_state();
-        assert_eq!(app.selected_compare_path.as_ref(), Some(&target));
+        assert_eq!(
+            app.selected_compare,
+            Some(crate::app_ui_state::CompareSource::Path(target.clone()))
+        );
         assert_eq!(app.compare_base_path, None);
     }
 }
