@@ -404,3 +404,137 @@ fn vim_write_quit_in_a_staged_diff_writes_the_index_not_the_file() {
     assert_eq!(f.staged_text(0), "vstaged\n");
     assert_eq!(f.read(0), "worktree\n");
 }
+
+/// Draw the window and return where `text` first appears on screen.
+fn draw_and_find(app: &mut App, text: &str) -> (u16, u16) {
+    // A hover tooltip from an earlier step could cover the text.
+    app.mouse_position_known = false;
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 20)).unwrap();
+    terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let code = app.code_area.unwrap();
+    for y in code.y..code.bottom() {
+        let row: Vec<&str> = (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect();
+        for x in code.x..buffer.area.width {
+            let tail = row[x as usize..].concat();
+            if tail.starts_with(text) {
+                return (x, y);
+            }
+        }
+    }
+    let screen = (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    panic!("{text} is not on screen (code area {code:?}):\n{screen}");
+}
+
+fn hover(app: &mut App, (x, y): (u16, u16)) {
+    app.mouse_position_known = true;
+    (app.mouse_col, app.mouse_row) = (x, y);
+}
+
+#[test]
+fn inline_diff_edits_target_lines_and_keeps_deleted_lines_read_only() {
+    let mut f = Fixture::new(false);
+    let (diff_tab, _) = f.open(0, false);
+    f.app.diff_mode = DiffMode::Inline;
+    f.app.sync_duplicate_file_tabs();
+
+    let at = draw_and_find(&mut f.app, "worktree");
+    click(&mut f.app, at.0 + 4, at.1);
+    assert!(!f.app.diff_selection_owns_cursor());
+    type_text(&mut f.app, "_");
+    assert_eq!(f.app.active_tab, diff_tab);
+    let file = file_tabs(&f.app, &f.paths[0])[0];
+    f.app.tabs[file].editor.refresh_document();
+    assert_eq!(f.app.tabs[file].editor.rope.to_string(), "work_tree\n");
+    f.compared();
+    assert!(shows(&f.app, '+', "work_tree"));
+
+    // Deleted text has no place in the buffer.
+    let at = draw_and_find(&mut f.app, "original");
+    click(&mut f.app, at.0 + 2, at.1);
+    assert!(f.app.diff_selection_owns_cursor());
+    type_text(&mut f.app, "x");
+    f.app.tabs[file].editor.refresh_document();
+    assert_eq!(f.app.tabs[file].editor.rope.to_string(), "work_tree\n");
+}
+
+#[test]
+fn block_buttons_revert_and_stage_blocks_in_both_layouts() {
+    for mode in [DiffMode::SideBySide, DiffMode::Inline] {
+        let mut f = Fixture::new(false);
+        f.stage(0, "one\ntwo\nthree\n");
+        f.write(0, "one\nTWO\nthree\nfour\n");
+        f.open(0, false);
+        f.app.diff_mode = mode;
+        f.app.sync_duplicate_file_tabs();
+
+        // Buttons show only while a block is hovered.
+        let at = draw_and_find(&mut f.app, "three");
+        hover(&mut f.app, at);
+        assert_eq!(f.app.diff_block_button(BlockAction::Revert), None);
+        let at = draw_and_find(&mut f.app, "TWO");
+        hover(&mut f.app, at);
+        let revert = f.app.diff_block_button(BlockAction::Revert).unwrap();
+        let stage = f.app.diff_block_button(BlockAction::Stage).unwrap();
+        // The pointer can travel to either button without losing them.
+        hover(&mut f.app, stage);
+        assert_eq!(f.app.diff_block_button(BlockAction::Revert), Some(revert));
+
+        click(&mut f.app, revert.0, revert.1);
+        f.app.sync_duplicate_file_tabs();
+        let file = file_tabs(&f.app, &f.paths[0])[0];
+        f.app.tabs[file].editor.refresh_document();
+        assert_eq!(
+            f.app.tabs[file].editor.rope.to_string(),
+            "one\ntwo\nthree\nfour\n",
+            "inline: {}",
+            mode == DiffMode::Inline
+        );
+        // Undo is one step.
+        key(&mut f.app, KeyCode::Char('z'), KeyModifiers::CONTROL);
+        f.app.tabs[file].editor.refresh_document();
+        assert_eq!(
+            f.app.tabs[file].editor.rope.to_string(),
+            "one\nTWO\nthree\nfour\n"
+        );
+
+        // Stage the appended line from the unsaved buffer.
+        f.compared();
+        let at = draw_and_find(&mut f.app, "four");
+        hover(&mut f.app, at);
+        let stage = f.app.diff_block_button(BlockAction::Stage).unwrap();
+        click(&mut f.app, stage.0, stage.1);
+        f.saved_index();
+        assert_eq!(
+            f.staged_text(0),
+            "one\ntwo\nthree\nfour\n",
+            "inline: {}",
+            mode == DiffMode::Inline
+        );
+        assert_eq!(f.read(0), "one\nTWO\nthree\nfour\n");
+    }
+}
+
+#[test]
+fn unstage_block_writes_head_text_into_the_index() {
+    let mut f = Fixture::new(false);
+    f.stage(0, "staged\n");
+    f.open(0, true);
+    f.app.sync_duplicate_file_tabs();
+    let at = draw_and_find(&mut f.app, "staged");
+    hover(&mut f.app, at);
+    let unstage = f.app.diff_block_button(BlockAction::Unstage).unwrap();
+    click(&mut f.app, unstage.0, unstage.1);
+    f.saved_index();
+    assert_eq!(f.staged_text(0), "original\n");
+    assert_eq!(f.read(0), "worktree\n");
+}

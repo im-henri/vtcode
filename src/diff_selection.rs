@@ -230,6 +230,20 @@ impl DiffSelection {
         self.native_cursor = Self::editor_cursor(app);
     }
 
+    /// Whether the comparison, not the editor, holds the caret. Inline rows
+    /// of the target text are the editor's own lines, as in VS Code: only a
+    /// caret or selection touching deleted text stays read-only.
+    fn owns_cursor(&self, cache: &DiffRenderCache) -> bool {
+        match self.focus {
+            Some(Domain::Original) => true,
+            Some(Domain::Inline) => [self.cursor.row, self.anchor.row].into_iter().any(|row| {
+                self.line(cache, Domain::Inline, row)
+                    .is_none_or(|line| line.original)
+            }),
+            _ => false,
+        }
+    }
+
     fn geometry(&self, domain: Domain) -> Geometry {
         match domain {
             Domain::Original => self.original,
@@ -397,9 +411,10 @@ impl DiffSelection {
         let Some(line) = cursor.source else {
             return;
         };
-        let anchor = (domain == Domain::Target)
+        let anchor = (domain != Domain::Original)
             .then(|| self.line(cache, domain, self.anchor.row))
             .flatten()
+            .filter(|anchor| !anchor.original)
             .and_then(|anchor| anchor.source.map(|line| (line, self.anchor.column)));
         if let Some(editor) = app.editor_mut() {
             editor.cursor_line = line.min(editor.line_count().saturating_sub(1));
@@ -1073,11 +1088,7 @@ impl App {
     }
 
     pub(crate) fn diff_selection_owns_cursor(&self) -> bool {
-        self.diff_selection.fresh(self)
-            && matches!(
-                self.diff_selection.focus,
-                Some(Domain::Original | Domain::Inline)
-            )
+        self.diff_selection.fresh(self) && self.diff_selection.owns_cursor(&self.diff_render_cache)
     }
 
     pub(crate) fn diff_selected_search_text(&self) -> Option<String> {
@@ -1310,7 +1321,8 @@ impl App {
         }
         let ctrl = modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER);
         let shift = modifiers.contains(KeyModifiers::SHIFT);
-        if matches!(state.focus, Some(Domain::Original | Domain::Inline))
+        let owns_cursor = state.owns_cursor(&self.diff_render_cache);
+        if owns_cursor
             && (matches!(
                 key,
                 KeyCode::Enter
@@ -1371,7 +1383,7 @@ impl App {
             self.diff_selection = state;
             return false;
         };
-        if domain == Domain::Target {
+        if domain == Domain::Target || !owns_cursor {
             state.focus = None;
             state.dragging = false;
             self.diff_selection = state;
@@ -1574,7 +1586,8 @@ pub(crate) fn draw(
             }
         }
     }
-    if matches!(state.focus, Some(Domain::Original | Domain::Inline))
+    // An editable inline caret is the editor's, painted with the native one.
+    if state.owns_cursor(cache)
         && show_cursor
         && !app.rendering_inactive_editor
         && !app.status_details.open

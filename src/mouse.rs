@@ -187,7 +187,9 @@ fn handle_mouse_workbench(app: &mut App, mouse: event::MouseEvent) {
             || diff_divider_hit(app, previous.x, previous.y)
                 != diff_divider_hit(app, app.mouse_col, app.mouse_row)
             || app.diff_move_at(previous.x, previous.y)
-                != app.diff_move_at(app.mouse_col, app.mouse_row);
+                != app.diff_move_at(app.mouse_col, app.mouse_row)
+            || app.diff_block_buttons_at(previous.x, previous.y)
+                != app.diff_block_buttons_at(app.mouse_col, app.mouse_row);
     }
     if matches!(mouse.kind, MouseEventKind::Down(_) | MouseEventKind::Up(_)) {
         app.update_sidebar_auto_hide(mouse);
@@ -1681,6 +1683,10 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                 return;
             }
             if crate::ui_source_control::click_header(app, col, row) {
+                return;
+            }
+
+            if app.click_diff_block_button(col, row) {
                 return;
             }
 

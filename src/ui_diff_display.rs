@@ -171,6 +171,12 @@ fn draw_diff_header(f: &mut Frame, app: &App, area: Rect, label: &str, unsaved: 
 }
 
 pub(crate) fn draw_side_by_side_diff(f: &mut Frame, app: &mut App, area: Rect) {
+    draw_side_by_side_diff_body(f, app, area);
+    // After the body, so frames replayed from the animation cache have them too.
+    crate::diff_tabs::draw_block_buttons(f, app);
+}
+
+fn draw_side_by_side_diff_body(f: &mut Frame, app: &mut App, area: Rect) {
     if crate::ui_animation_frame::begin_diff(f, app, area, true) {
         return;
     }
@@ -1739,6 +1745,11 @@ fn draw_inline_scrollbar(
 }
 
 pub(crate) fn draw_inline_diff(f: &mut Frame, app: &mut App, area: Rect) {
+    draw_inline_diff_body(f, app, area);
+    crate::diff_tabs::draw_block_buttons(f, app);
+}
+
+fn draw_inline_diff_body(f: &mut Frame, app: &mut App, area: Rect) {
     if crate::ui_animation_frame::begin_diff(f, app, area, false) {
         return;
     }

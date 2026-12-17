@@ -625,6 +625,12 @@ pub enum BackgroundResult {
         path: PathBuf,
         result: Result<(), String>,
     },
+    /// A diff block was staged by writing the file's index entry.
+    BlockStaged {
+        diff: u64,
+        path: PathBuf,
+        result: Result<(), String>,
+    },
     /// Local and remote branches collected without blocking the picker open.
     GitBranchesLoaded(Result<Vec<crate::app::GitBranchPickerItem>, String>),
     /// Potentially recursive Explorer mutation completed off-thread.

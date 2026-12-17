@@ -20,6 +20,12 @@ mod recent;
 #[path = "diff_edit.rs"]
 mod edit;
 
+#[path = "diff_block_actions.rs"]
+mod block_actions;
+pub(crate) use block_actions::{draw_block_buttons, draw_block_tooltip};
+#[cfg(test)]
+pub(crate) use block_actions::BlockAction;
+
 // Ordinary diff tabs allocate IDs starting at one. The single commit browsing
 // tab owns zero so it shares the same cache, input and split-group lifecycle.
 pub(crate) const COMMIT_DIFF_ID: u64 = 0;
