@@ -111,8 +111,47 @@ pub(crate) fn allowed_path(root: &Path, path: &Path) -> bool {
     source_path_problem(root, path).is_none()
 }
 
+/// Folders found free of links that leave the workspace while one pass of
+/// sources is read, and the workspace's canonical path. Thousands of sources
+/// share a few hundred folders: each folder is checked once per pass. The file
+/// itself is checked on every read.
+#[derive(Default)]
+pub(crate) struct SourceChecks {
+    root: PathBuf,
+    canonical_root: Option<Option<PathBuf>>,
+    folders: HashSet<PathBuf>,
+}
+
+impl SourceChecks {
+    /// Forget what was checked: links may have changed since.
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// What was checked holds for one workspace root only.
+    fn use_root(&mut self, root: &Path) {
+        if self.root != root {
+            *self = Self {
+                root: root.to_owned(),
+                ..Self::default()
+            };
+        }
+    }
+
+    fn canonical_root(&mut self) -> Option<&PathBuf> {
+        let root = &self.root;
+        self.canonical_root
+            .get_or_insert_with(|| root.canonicalize().ok())
+            .as_ref()
+    }
+}
+
 /// Why `path` cannot be a source of the workspace at `root`, for the picker.
 pub(crate) fn source_path_problem(root: &Path, path: &Path) -> Option<String> {
+    source_path_problem_with(root, path, &mut SourceChecks::default())
+}
+
+fn source_path_problem_with(root: &Path, path: &Path, checks: &mut SourceChecks) -> Option<String> {
     let Ok(relative) = path.strip_prefix(root) else {
         return Some("Choose a path inside the current workspace.".into());
     };
@@ -120,8 +159,9 @@ pub(crate) fn source_path_problem(root: &Path, path: &Path) -> Option<String> {
     if remote && !crate::remote::workspace::is_workspace_key(root, path) {
         return Some("Choose a path inside the remote workspace.".into());
     }
+    checks.use_root(root);
     let mut current = root.to_path_buf();
-    let mut canonical_root = None;
+    let count = relative.components().count();
     for (depth, part) in relative.components().enumerate() {
         let Component::Normal(name) = part else {
             return Some("Source paths cannot contain “..”.".into());
@@ -130,12 +170,16 @@ pub(crate) fn source_path_problem(root: &Path, path: &Path) -> Option<String> {
             return Some("Sources can be at most 32 folders deep in the workspace.".into());
         }
         current.push(name);
+        let folder = depth + 1 < count;
+        if folder && checks.folders.contains(&current) {
+            continue;
+        }
         // A remote view key is opaque to the UI. The host checks every link on
         // its native path before any read.
         if !remote && current.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
-            let root = canonical_root.get_or_insert_with(|| root.canonicalize().ok());
-            let inside = root
-                .as_ref()
+            let inside = checks
+                .canonical_root()
+                .cloned()
                 .is_some_and(|root| current.canonicalize().is_ok_and(|t| t.starts_with(root)));
             if !inside {
                 return Some(format!(
@@ -143,6 +187,9 @@ pub(crate) fn source_path_problem(root: &Path, path: &Path) -> Option<String> {
                     name.to_string_lossy()
                 ));
             }
+        }
+        if folder {
+            checks.folders.insert(current.clone());
         }
     }
     None
@@ -217,15 +264,27 @@ pub(crate) fn read_source(
     patterns: &[String],
     budget: usize,
 ) -> Option<String> {
+    read_source_with(root, path, patterns, budget, &mut SourceChecks::default())
+}
+
+/// `read_source` for one of many files, reusing the folder checks of the
+/// others.
+pub(crate) fn read_source_with(
+    root: &Path,
+    path: &Path,
+    patterns: &[String],
+    budget: usize,
+    checks: &mut SourceChecks,
+) -> Option<String> {
     if !root.is_absolute()
-        || !allowed_path(root, path)
+        || source_path_problem_with(root, path, checks).is_some()
         || !source_name_allowed(path)
         || !matches_file_patterns(patterns, path)
         || !path.is_file()
         || !path
             .canonicalize()
             .ok()?
-            .starts_with(root.canonicalize().ok()?)
+            .starts_with(checks.canonical_root()?)
     {
         return None;
     }
@@ -550,6 +609,19 @@ mod tests {
         let problem = source_path_problem(&root, &root.join("escape")).unwrap();
         assert!(problem.contains("“escape”"), "{problem}");
         assert!(read_source(&root, &root.join("escape/b.sv"), &patterns, 99).is_none());
+        // One pass shares its folder checks: a checked folder never vouches
+        // for a link out of the workspace, before or after it.
+        let mut checks = SourceChecks::default();
+        for _ in 0..2 {
+            for (file, readable) in [
+                ("rtl/a.sv", true),
+                ("escape/b.sv", false),
+                ("ip/rtl/a.sv", true),
+            ] {
+                let read = read_source_with(&root, &root.join(file), &patterns, 99, &mut checks);
+                assert_eq!(read.is_some(), readable, "{file}");
+            }
+        }
     }
 
     #[test]

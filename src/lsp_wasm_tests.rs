@@ -177,11 +177,18 @@ fn wasm_worker_restarts_trapped_guest_publishes_diagnostics_and_watches_settings
     std::fs::write(root.join("c.x"), "gamma").unwrap();
     let mut app = start(root, ext.path());
     open(&mut app, &a);
-    // a.x is sent open and from disk is skipped; boom.x and c.x from disk.
-    let first = hover(&mut app, &a).expect("hover");
-    assert!(first.contains("c1"), "settings file not supplied: {first}");
-    let updates = first.chars().nth(1).unwrap().to_digit(10).unwrap();
-    assert!(updates >= 3, "{first}");
+    // a.x is sent open and from disk is skipped; boom.x and c.x from disk,
+    // between requests. Settings come before any source.
+    let started = Instant::now();
+    let first = loop {
+        let text = hover(&mut app, &a).expect("hover");
+        assert!(text.contains("c1"), "settings file not supplied: {text}");
+        let updates = text.chars().nth(1).unwrap().to_digit(10).unwrap();
+        if updates >= 3 {
+            break text;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{text}");
+    };
     // Pull diagnostics are published for the open document.
     wait(&mut app, "diagnostics", |a_| {
         a_.lsp_manager
@@ -194,10 +201,21 @@ fn wasm_worker_restarts_trapped_guest_publishes_diagnostics_and_watches_settings
     open(&mut app, &boom);
     assert_eq!(hover(&mut app, &boom), None);
     assert!(app.lsp_manager.startup_errors.is_empty());
-    let after = hover(&mut app, &a).expect("hover after restart");
-    assert!(after.contains("c1"), "{after}");
-    let replayed = after.chars().nth(1).unwrap().to_digit(10).unwrap();
-    assert!(replayed >= 3, "sources not replayed: {first} then {after}");
+    // The rebuilt guest gets the open documents at once and the workspace
+    // files between requests.
+    let started = Instant::now();
+    loop {
+        let after = hover(&mut app, &a).expect("hover after restart");
+        assert!(after.contains("c1"), "{after}");
+        let replayed = after.chars().nth(1).unwrap().to_digit(10).unwrap();
+        if replayed >= 3 {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "sources not replayed: {first} then {after}"
+        );
+    }
     // A changed settings file is sent again.
     std::fs::write(root.join("build/flags.txt"), "-DTWO").unwrap();
     let change = crate::background::WorkspacePathChange {
@@ -371,4 +389,74 @@ fn cpp_wasm_fuel_on_real_project() {
             fuel as f64 / 1e6
         );
     }
+}
+
+/// How soon an opened file of a large workspace is answered, through the real
+/// worker: its own requests come before the rest of the workspace is read,
+/// and a workspace-wide request waits for all of it. Run with
+/// `VTCODE_CPP_DIR=<extension> VTCODE_CPP_PROJECT=<folder> VTCODE_CPP_FILE=<file in it>`.
+#[test]
+#[ignore = "requires VTCODE_CPP_DIR, VTCODE_CPP_PROJECT and VTCODE_CPP_FILE"]
+fn cpp_wasm_open_file_first() {
+    let dir = PathBuf::from(std::env::var_os("VTCODE_CPP_DIR").unwrap());
+    let root = PathBuf::from(std::env::var_os("VTCODE_CPP_PROJECT").unwrap());
+    let file = PathBuf::from(std::env::var_os("VTCODE_CPP_FILE").unwrap());
+    let (found, notices) = crate::extension_manifest::discover_extensions(&[dir]);
+    assert_eq!(found.len(), 1, "{notices:?}");
+    let mut app = App::test_new();
+    app.tabs.clear();
+    app.explorer.root = root.clone();
+    let notices = app.extension_manager.sync_discovered(found, notices);
+    app.refresh_language_servers(false);
+    assert!(
+        app.lsp_manager.wasm_servers.contains_key("cpp"),
+        "{notices:?}"
+    );
+    // The first identifier of the first line that is code.
+    let text = std::fs::read_to_string(&file).unwrap();
+    let (line, col) = text
+        .lines()
+        .enumerate()
+        .find_map(|(i, l)| {
+            let t = l.trim_start();
+            if t.is_empty() || t.starts_with(['#', '/', '*']) {
+                return None;
+            }
+            let col = l.find(|c: char| c.is_ascii_alphabetic() || c == '_')?;
+            Some((i as u32, col as u32))
+        })
+        .unwrap();
+    let opened = Instant::now();
+    open(&mut app, &file);
+    let start = Instant::now();
+    while !app.lsp_manager.request_hover(&file, line, col) {
+        app.lsp_manager.poll();
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "hover never sent"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    wait(&mut app, "hover", |a| {
+        a.lsp_manager.active_hover_id.is_none()
+    });
+    let hovered = opened.elapsed();
+    assert!(app.lsp_manager.request_references(&file, line, col));
+    let start = Instant::now();
+    while !app.lsp_manager.references_dirty {
+        app.lsp_manager.poll();
+        assert!(
+            start.elapsed() < Duration::from_secs(300),
+            "references never answered"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let referenced = opened.elapsed();
+    println!(
+        "{}:{}:{}: hover after {hovered:.2?}, references (whole workspace read) after {referenced:.2?}, {} references",
+        file.display(),
+        line + 1,
+        col + 1,
+        app.lsp_manager.reference_locations.len()
+    );
 }

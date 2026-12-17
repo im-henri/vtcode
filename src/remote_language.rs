@@ -117,26 +117,28 @@ pub(super) fn execute(root: &Path, query: Query, cancel: &CancellationToken) -> 
             }
             let mut remaining = budget.min(MAX_INDEX);
             let mut files = Vec::new();
+            let mut checks = projects::SourceChecks::default();
             for path in paths {
                 check()?;
                 let path = relative(&path, root)?;
-                let source =
-                    if let Some(text) = projects::read_source(root, &path, &patterns, remaining) {
-                        // Even worst-case JSON escaping must fit a single frame.
-                        // Leave a file that would straddle pages for the next call.
-                        if budget.min(MAX_INDEX) - remaining + text.len() > MAX_SOURCE {
-                            break;
-                        }
-                        remaining -= text.len();
-                        Source::Text(text)
-                    } else if projects::allowed_path(root, &path)
-                        && projects::source_name_allowed(&path)
-                        && path.exists()
-                    {
-                        Source::Skipped
-                    } else {
-                        Source::Missing
-                    };
+                let read =
+                    projects::read_source_with(root, &path, &patterns, remaining, &mut checks);
+                let source = if let Some(text) = read {
+                    // Even worst-case JSON escaping must fit a single frame.
+                    // Leave a file that would straddle pages for the next call.
+                    if budget.min(MAX_INDEX) - remaining + text.len() > MAX_SOURCE {
+                        break;
+                    }
+                    remaining -= text.len();
+                    Source::Text(text)
+                } else if projects::allowed_path(root, &path)
+                    && projects::source_name_allowed(&path)
+                    && path.exists()
+                {
+                    Source::Skipped
+                } else {
+                    Source::Missing
+                };
                 files.push(source);
             }
             return Ok(Reply::Sources(files));

@@ -16,6 +16,9 @@ pub(crate) mod projects;
 use projects::Project;
 pub(crate) use projects::{Choice, ScopeInfo};
 pub(crate) use projects::{allowed_path, source_path_problem, workspace_spelling};
+#[path = "lsp_wasm_queue.rs"]
+mod queue;
+use queue::IndexQueue;
 
 #[derive(Clone)]
 pub(crate) struct Selection {
@@ -249,6 +252,46 @@ struct Sources {
     skipped: HashSet<String>,
     /// Settings files sent to the guest.
     config: HashSet<String>,
+    /// Workspace files still to read, between requests.
+    queue: IndexQueue,
+    /// File and skip counts in the last scope report.
+    reported: (usize, usize),
+    /// Folders checked for links during the current indexing pass.
+    checks: projects::SourceChecks,
+}
+
+/// How long one turn of background indexing may hold the worker while no
+/// request waits.
+const INDEX_SLICE: std::time::Duration = std::time::Duration::from_millis(12);
+
+/// How far `read_queued` reads.
+#[derive(Clone, Copy)]
+enum Until {
+    /// The files the focused document includes.
+    Urgent,
+    Empty,
+    Slice,
+}
+
+/// Requests whose answers span the workspace wait until every file is read:
+/// a partial index would miss references, definitions in other files or
+/// derived classes, and report missing includes that are only unread.
+fn needs_whole_index(method: &str) -> bool {
+    matches!(
+        method,
+        "textDocument/references"
+            | "textDocument/rename"
+            | "textDocument/definition"
+            | "textDocument/declaration"
+            | "textDocument/typeDefinition"
+            | "textDocument/implementation"
+            | "textDocument/codeAction"
+            | "textDocument/diagnostic"
+            | "workspace/symbol"
+            | "vtcode/sidebar"
+            | "vtcode/inspect"
+    ) || method.starts_with("callHierarchy/")
+        || method.starts_with("typeHierarchy/")
 }
 
 impl Sources {
@@ -512,7 +555,10 @@ impl Worker {
             .collect();
         sources.disk.clear();
         sources.bytes = 0;
-        self.refresh(guest, sources, &disk)
+        // The new guest holds none of the old contents.
+        sources.queue.previous.clear();
+        self.enqueue(sources, disk);
+        Ok(())
     }
 
     /// Pull diagnostics for edited documents while the queue is idle and
@@ -572,90 +618,176 @@ impl Worker {
         }
     }
 
-    fn refresh(&self, guest: &mut Guest, sources: &mut Sources, paths: &[PathBuf]) -> Result<()> {
-        if !self.provider.workspace_files {
+    /// Queue workspace files to read between requests.
+    fn enqueue(&self, sources: &mut Sources, paths: Vec<PathBuf>) {
+        if self.provider.workspace_files {
+            sources.queue.push(paths);
+        }
+    }
+
+    /// Point the queue at the focused document and what it includes.
+    fn focus_queue(&self, sources: &mut Sources, file: Option<&Path>) {
+        let Some(path) = file else { return };
+        let text = sources
+            .open
+            .get(sources.focus.as_str())
+            .map(|(_, text)| text.to_string());
+        sources.queue.set_focus(path, text.as_deref());
+    }
+
+    /// Read queued workspace files into the guest, as far as `until` says.
+    fn read_queued(&self, guest: &mut Guest, sources: &mut Sources, until: Until) -> Result<()> {
+        let started = std::time::Instant::now();
+        loop {
+            if self.stopped.is_cancelled() {
+                return Ok(());
+            }
+            let more = match until {
+                Until::Urgent => sources.queue.has_urgent(),
+                Until::Empty => !sources.queue.is_empty(),
+                Until::Slice => !sources.queue.is_empty() && started.elapsed() < INDEX_SLICE,
+            };
+            if !more {
+                return Ok(());
+            }
+            // Open buffers win. Release the old sizes before calculating the
+            // read budget so an edit or deletion is still processed at the
+            // index limit. A remote workspace reads a batch per round trip.
+            let batch = if self.remote.is_some() { 64 } else { 1 };
+            let mut items = Vec::new();
+            while items.len() < batch
+                && let Some((path, chained)) = sources.queue.pop()
+            {
+                if !path.starts_with(&self.root)
+                    || (self.remote.is_some()
+                        && !crate::remote::workspace::is_workspace_key(&self.root, &path))
+                {
+                    continue;
+                }
+                let Ok(uri) = Url::from_file_path(&path) else {
+                    continue;
+                };
+                let uri = String::from(uri);
+                let held = sources.queue.previous.remove(&uri);
+                if !sources.includes(&uri) || sources.open.contains_key(&uri) {
+                    if held && !sources.open.contains_key(&uri) {
+                        self.close(guest, &uri)?;
+                    }
+                    continue;
+                }
+                let previous = sources.disk.remove(&uri);
+                sources.bytes -= previous.unwrap_or_default();
+                items.push((path, uri, held || previous.is_some(), chained));
+            }
+            // A remote reply may stop early to fit one frame: ask again from
+            // the first file it left out.
+            let mut fetched = Vec::new().into_iter();
+            for i in 0..items.len() {
+                let budget = MAX_INDEX - sources.bytes;
+                let source = if sources.disk.len() == MAX_FILES || budget == 0 {
+                    sources.truncated = true;
+                    Source::Skipped
+                } else if let Some(remote) = &self.remote {
+                    if fetched.len() == 0 {
+                        fetched = remote
+                            .language_sources(
+                                items[i..].iter().map(|item| item.0.as_path()),
+                                &self.patterns,
+                                budget,
+                                &self.stopped,
+                            )?
+                            .into_iter();
+                    }
+                    fetched.next().context("missing remote language source")?
+                } else {
+                    let path = &items[i].0;
+                    let read = projects::read_source_with(
+                        &self.root,
+                        path,
+                        &self.patterns,
+                        budget,
+                        &mut sources.checks,
+                    );
+                    match read {
+                        Some(text) => Source::Text(text),
+                        None if path.exists() => Source::Skipped,
+                        None => Source::Missing,
+                    }
+                };
+                let (path, uri, previous, chained) = &items[i];
+                self.apply_source(
+                    guest,
+                    sources,
+                    path,
+                    uri.clone(),
+                    *previous,
+                    *chained,
+                    source,
+                )?;
+            }
+        }
+    }
+
+    /// Send one workspace file's contents, or withdraw a file that went away.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_source(
+        &self,
+        guest: &mut Guest,
+        sources: &mut Sources,
+        path: &Path,
+        uri: String,
+        previous: bool,
+        chained: bool,
+        source: Source,
+    ) -> Result<()> {
+        if let Source::Text(text) = source {
+            ensure!(
+                text.len() <= MAX_SOURCE && text.len() <= MAX_INDEX - sources.bytes,
+                "language source exceeds size limit"
+            );
+            guest.update(&uri, None, None, &text)?;
+            sources.queue.read(path, chained, &text);
+            sources.skipped.remove(&uri);
+            sources.bytes += text.len();
+            sources.disk.insert(uri, text.len());
             return Ok(());
         }
-        // Open buffers win. Release the old sizes before calculating the read
-        // budget so an edit or deletion is still processed at the index limit.
-        let mut pending = Vec::new();
-        let mut seen = HashSet::new();
-        for path in paths {
-            if self.stopped.is_cancelled() {
-                return Ok(());
-            }
-            if !path.starts_with(&self.root)
-                || (self.remote.is_some()
-                    && !crate::remote::workspace::is_workspace_key(&self.root, path))
-                || !seen.insert(path)
-            {
-                continue;
-            }
-            let Ok(uri) = Url::from_file_path(path) else {
-                continue;
-            };
-            if !sources.includes(uri.as_str()) || sources.open.contains_key(uri.as_str()) {
-                continue;
-            }
-            let previous = sources.disk.remove(uri.as_str());
-            sources.bytes -= previous.unwrap_or_default();
-            pending.push((path.as_path(), String::from(uri), previous.is_some()));
+        if previous {
+            self.close(guest, &uri)?;
         }
-        let mut batch = Vec::new().into_iter();
-        for (i, &(path, ref uri, previous)) in pending.iter().enumerate() {
-            if self.stopped.is_cancelled() {
-                return Ok(());
+        let listed = matches!(
+            sources.project.as_ref().map(|p| &p.choice),
+            Some(Choice::List(_))
+        );
+        if matches!(source, Source::Skipped) || listed {
+            if sources.skipped.len() < MAX_FILES {
+                sources.skipped.insert(uri);
             }
-            let budget = MAX_INDEX - sources.bytes;
-            let source = if sources.disk.len() == MAX_FILES || budget == 0 {
-                sources.truncated = true;
-                Source::Skipped
-            } else if let Some(remote) = &self.remote {
-                if batch.len() == 0 {
-                    batch = remote
-                        .language_sources(
-                            pending[i..].iter().map(|item| item.0),
-                            &self.patterns,
-                            budget,
-                            &self.stopped,
-                        )?
-                        .into_iter();
-                }
-                batch.next().context("missing remote language source")?
-            } else {
-                match projects::read_source(&self.root, path, &self.patterns, budget) {
-                    Some(text) => Source::Text(text),
-                    None if path.exists() => Source::Skipped,
-                    None => Source::Missing,
-                }
-            };
-            if let Source::Text(text) = source {
-                ensure!(
-                    text.len() <= MAX_SOURCE && text.len() <= budget,
-                    "language source exceeds size limit"
-                );
-                guest.update(uri, None, None, &text)?;
-                sources.skipped.remove(uri);
-                sources.bytes += text.len();
-                sources.disk.insert(uri.clone(), text.len());
-                continue;
-            }
-            if previous {
-                self.close(guest, uri)?;
-            }
-            let listed = matches!(
-                sources.project.as_ref().map(|p| &p.choice),
-                Some(Choice::List(_))
-            );
-            if matches!(source, Source::Skipped) || listed {
-                if sources.skipped.len() < MAX_FILES {
-                    sources.skipped.insert(uri.clone());
-                }
-            } else {
-                sources.skipped.remove(uri);
-            }
+        } else {
+            sources.skipped.remove(&uri);
         }
         Ok(())
+    }
+
+    /// Every queued file is read: report the final counts, and recolour a
+    /// document that was coloured before its workspace was complete.
+    fn indexed(&self, sources: &mut Sources) {
+        sources.checks.clear();
+        let counts = (sources.disk.len(), sources.skipped.len());
+        if counts != sources.reported {
+            sources.reported = counts;
+            let file = Url::parse(&sources.focus)
+                .ok()
+                .and_then(|u| u.to_file_path().ok());
+            self.report_scope(sources, file.as_deref(), None);
+        }
+        if std::mem::take(&mut sources.queue.served_early) {
+            self.emit(LspEvent::ServerRequest {
+                request_id: Value::from(-1),
+                method: "workspace/semanticTokens/refresh".into(),
+                params: Value::Null,
+            });
+        }
     }
 
     fn report_scope(&self, sources: &Sources, file: Option<&Path>, warning: Option<&'static str>) {
@@ -701,6 +833,7 @@ impl Worker {
         let uri = file.and_then(|path| Url::from_file_path(path).ok());
         let first = sources.focus.is_empty();
         sources.focus = uri.map(String::from).unwrap_or_default();
+        self.focus_queue(sources, file);
         let focus = sources.focus.as_str();
         let mut warning = None;
         let mut project = if let Some(config) = &self.provider.source_scope {
@@ -859,15 +992,32 @@ impl Worker {
                 _ => {}
             }
         }
-        let mut stale = std::mem::take(&mut sources.disk);
+        let mut stale: HashSet<String> = std::mem::take(&mut sources.disk).into_keys().collect();
+        stale.extend(std::mem::take(&mut sources.queue.previous));
         sources.bytes = 0;
+        sources.queue.clear();
+        sources.checks.clear();
         // Settings first, so the first parse of each source already uses them.
         self.send_config(guest, sources)?;
-        self.refresh(guest, sources, &paths)?;
-        stale.retain(|uri, _| !sources.allowed(uri));
-        for uri in stale.keys() {
-            self.close(guest, uri)?;
+        // Files listed again keep their old contents until they are read;
+        // the rest go now.
+        let listed: HashSet<String> = paths
+            .iter()
+            .filter_map(|p| Url::from_file_path(p).ok().map(String::from))
+            .collect();
+        for uri in stale {
+            if sources.open.contains_key(&uri) && sources.includes(&uri) {
+                continue;
+            }
+            if listed.contains(&uri) && sources.includes(&uri) {
+                sources.queue.previous.insert(uri);
+            } else {
+                self.close(guest, &uri)?;
+            }
         }
+        self.enqueue(sources, paths);
+        self.focus_queue(sources, file);
+        sources.reported = (sources.disk.len(), sources.skipped.len());
         self.report_scope(sources, file, warning);
         Ok(())
     }
@@ -895,8 +1045,25 @@ impl Worker {
                 }
             }
         };
+        let mut last_slice = std::time::Instant::now();
         loop {
-            let message = if diagnostics && !dirty.is_empty() {
+            // Workspace files are read between requests. A steady stream of
+            // requests still leaves a turn for them now and then.
+            if !sources.queue.is_empty() && (rx.is_idle() || last_slice.elapsed() > 4 * INDEX_SLICE)
+            {
+                self.read_queued(&mut guest, &mut sources, Until::Slice)?;
+                last_slice = std::time::Instant::now();
+                if sources.queue.is_empty() {
+                    self.indexed(&mut sources);
+                }
+                if self.stopped.is_cancelled() {
+                    break;
+                }
+                continue;
+            }
+            // Diagnostics wait for the whole index: an unread header would
+            // look like a missing include.
+            let message = if diagnostics && !dirty.is_empty() && sources.queue.is_empty() {
                 match rx.recv_timeout(DIAGNOSTIC_DELAY) {
                     Ok(Some(message)) => message,
                     Ok(None) => {
@@ -934,11 +1101,19 @@ impl Worker {
                     uri, version, text, ..
                 } => {
                     ensure!(text.len_bytes() <= MAX_SOURCE, "document exceeds 8 MiB");
+                    let contents = text.to_string();
                     if sources.includes(&uri) {
-                        guest.update(&uri, Some(version), None, &text.to_string())?;
+                        guest.update(&uri, Some(version), None, &contents)?;
                         if !dirty.contains(&uri) {
                             dirty.push(uri.clone());
                         }
+                    }
+                    // What the focused document includes is read first.
+                    if uri == sources.focus
+                        && let Some(path) =
+                            Url::parse(&uri).ok().and_then(|u| u.to_file_path().ok())
+                    {
+                        sources.queue.set_focus(&path, Some(&contents));
                     }
                     sources.open.insert(uri, (version, text));
                 }
@@ -975,8 +1150,9 @@ impl Worker {
                     }
                     sources.bytes -= sources.disk.remove(uri.as_str()).unwrap_or_default();
                     self.close(&mut guest, uri.as_str())?;
+                    // The saved file replaces the closed buffer.
                     if let Ok(path) = uri.to_file_path() {
-                        self.refresh(&mut guest, &mut sources, &[path])?;
+                        self.enqueue(&mut sources, vec![path]);
                     }
                 }
                 LspOutbound::WorkspaceScope(file, selection) => {
@@ -1004,14 +1180,8 @@ impl Worker {
                         self.send_config(&mut guest, &mut sources)?;
                     }
                     mark_all(&sources, &mut dirty);
-                    let before = (sources.disk.len(), sources.skipped.len());
-                    self.refresh(&mut guest, &mut sources, &paths)?;
-                    if before != (sources.disk.len(), sources.skipped.len()) {
-                        let file = Url::parse(&sources.focus)
-                            .ok()
-                            .and_then(|u| u.to_file_path().ok());
-                        self.report_scope(&sources, file.as_deref(), None);
-                    }
+                    // Read between requests; counts are reported once done.
+                    self.enqueue(&mut sources, paths);
                 }
                 LspOutbound::SyncKind(_) => {}
                 LspOutbound::Json(raw) => {
@@ -1039,6 +1209,28 @@ impl Worker {
                         && let Some(path) = Url::parse(uri).ok().and_then(|u| u.to_file_path().ok())
                     {
                         self.index(&mut guest, &mut sources, Some(&path), false, None)?;
+                    }
+                    // A document's own requests need only what it includes;
+                    // workspace-wide answers need every file.
+                    if id.is_some() && !sources.queue.is_empty() {
+                        if needs_whole_index(method) {
+                            self.read_queued(&mut guest, &mut sources, Until::Empty)?;
+                            if sources.queue.is_empty() {
+                                self.indexed(&mut sources);
+                            }
+                        } else if msg["params"]["textDocument"]["uri"].is_string() {
+                            self.read_queued(&mut guest, &mut sources, Until::Urgent)?;
+                            if !sources.queue.is_empty()
+                                && matches!(
+                                    method,
+                                    "textDocument/semanticTokens/full"
+                                        | "textDocument/semanticTokens/full/delta"
+                                        | "textDocument/semanticTokens/range"
+                                )
+                            {
+                                sources.queue.served_early = true;
+                            }
+                        }
                     }
                     // The guest sees native file URIs for includes and copied
                     // paths. Navigation and membership use client view keys.
