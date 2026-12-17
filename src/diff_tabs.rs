@@ -17,6 +17,9 @@ mod refresh_tests;
 #[path = "diff_recent.rs"]
 mod recent;
 
+#[path = "diff_edit.rs"]
+mod edit;
+
 // Ordinary diff tabs allocate IDs starting at one. The single commit browsing
 // tab owns zero so it shares the same cache, input and split-group lifecycle.
 pub(crate) const COMMIT_DIFF_ID: u64 = 0;
@@ -64,6 +67,8 @@ pub(crate) struct DiffTabs {
     pub(crate) refresh_running: bool,
     dirty: rustc_hash::FxHashSet<u64>,
     recent: recent::Cache,
+    // Unstaged views that share their file tab's document (see diff_edit.rs).
+    linked: rustc_hash::FxHashSet<u64>,
 }
 
 struct SourceControlIdentity {
@@ -112,6 +117,9 @@ struct DiffRefreshRequest {
     dirty: Dirty,
     cache_current: bool,
     algorithm: crate::diff_algorithm::DiffAlgorithm,
+    // The editor's buffer is the working tree: compare it, never the disk.
+    live: bool,
+    version: u64,
 }
 
 pub(crate) struct SourceControlDiffUpdate {
@@ -126,6 +134,8 @@ struct SourceControlDiffContent {
     target_changed: bool,
     missing: bool,
     diff: Option<crate::background::PreparedDiffRefresh>,
+    live: bool,
+    version: u64,
 }
 
 fn prepare_refresh(
@@ -156,7 +166,7 @@ fn prepare_refresh(
     };
     let (base, mut target, revisions, mut target_read) = refresh_sources(&request, sources);
     let mut missing = request.missing;
-    if !request.staged && request.dirty.worktree {
+    if !request.staged && !request.live && request.dirty.worktree {
         if std::fs::metadata(&request.path).is_ok_and(|meta| meta.len() > size_limit) {
             return Err(
                 "Diff is paused for this large file; adjust the large-file threshold to enable it"
@@ -216,7 +226,7 @@ fn prepare_remote_refresh(
     };
     let (base, mut target, revisions, mut target_read) = refresh_sources(&request, sources);
     let mut missing = request.missing;
-    if !request.staged && request.dirty.worktree {
+    if !request.staged && !request.live && request.dirty.worktree {
         let baseline = request.target.remote_checkpoint.as_ref().map(|checkpoint| {
             crate::remote::workspace::Baseline {
                 checkpoint: checkpoint.clone(),
@@ -330,6 +340,8 @@ fn finish_refresh(
             target_changed,
             missing,
             diff: None,
+            live: request.live,
+            version: request.version,
         });
     }
     let diff = crate::background::PreparedDiffRefresh::new(
@@ -344,6 +356,8 @@ fn finish_refresh(
         target_changed,
         missing,
         diff: Some(diff),
+        live: request.live,
+        version: request.version,
     })
 }
 
@@ -990,6 +1004,9 @@ impl App {
                     cache_current: version == Some(tab.editor.content_version)
                         && algorithm == self.diff_algorithm,
                     algorithm: self.diff_algorithm,
+                    live: !origin.staged
+                        && (self.diff_tabs.linked.contains(&id) || tab.editor.modified),
+                    version: tab.editor.content_version,
                 });
             }
         };
@@ -1189,6 +1206,27 @@ impl App {
             let was_cached = origin.validating_cached.take().is_some();
             match update.result {
                 Ok(prepared) => {
+                    // An edit made while this comparison was prepared supersedes
+                    // it, and edited text is never replaced by a worktree read.
+                    // Retry before recording revisions whose base is not shown.
+                    let superseded = !initial_preview
+                        && self
+                            .tabs
+                            .iter()
+                            .chain(self.groups.iter().flat_map(|group| &group.tabs))
+                            .find(|tab| tab.kind == TabKind::Diff(id))
+                            .is_some_and(|tab| {
+                                tab.editor.content_version != prepared.version
+                                    || prepared.target_changed
+                                        && (self.diff_tabs.linked.contains(&id)
+                                            || tab.editor.modified)
+                            });
+                    if superseded {
+                        origin.dirty.git |= inflight.git;
+                        origin.dirty.worktree |= inflight.worktree;
+                        self.diff_tabs.dirty.insert(id);
+                        continue;
+                    }
                     let added = prepared.revisions.base.is_none();
                     let mode = self.preferred_diff_mode.for_file(added);
                     // Staging or unstaging an addition can change whether the
@@ -1240,12 +1278,15 @@ impl App {
                         editor.scroll_offset = scroll.min(editor.line_count().saturating_sub(1));
                         editor.horizontal_scroll = horizontal;
                     }
-                    editor.last_disk_modified = prepared.target.last_disk_modified;
-                    editor.remote_checkpoint = prepared.target.remote_checkpoint;
-                    editor.encoding = prepared.target.encoding;
-                    changed |= editor.disk_unavailable != prepared.missing;
-                    editor.disk_unavailable = prepared.missing;
-                    editor.file_size = prepared.target.file_size;
+                    if !prepared.live {
+                        // A live buffer's file state belongs to its document.
+                        editor.last_disk_modified = prepared.target.last_disk_modified;
+                        editor.remote_checkpoint = prepared.target.remote_checkpoint;
+                        editor.encoding = prepared.target.encoding;
+                        changed |= editor.disk_unavailable != prepared.missing;
+                        editor.disk_unavailable = prepared.missing;
+                        editor.file_size = prepared.target.file_size;
+                    }
                     let Some(diff) = prepared.diff else {
                         continue;
                     };
@@ -1604,6 +1645,7 @@ impl App {
             .commit_snapshots
             .retain(|id| live.contains(id));
         self.diff_tabs.dirty.retain(|id| live.contains(id));
+        self.diff_tabs.linked.retain(|id| live.contains(id));
         self.diff_tabs
             .blame_revisions
             .retain(|id, _| live.contains(id));

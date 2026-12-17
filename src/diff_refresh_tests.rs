@@ -6,6 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "diff_edit_tests.rs"]
+mod edit_tests;
+
 struct Fixture {
     app: App,
     paths: [PathBuf; 2],
@@ -1274,12 +1277,19 @@ fn remote_diffs_of_open_files_reuse_the_editor_snapshot_and_cached_index_blob() 
         "diff of an open file downloaded {downloaded} bytes"
     );
 
-    // Unsaved edits are never the diff target: the worktree is read instead.
+    // An edited editor's snapshot is not the worktree, so it is not reused as
+    // one; the editable diff then shares that buffer (see diff_edit_tests.rs).
     f.app.open_file(&f.paths[1]);
     f.app.wait_for_background(Duration::from_secs(5), |app| {
         !app.editor().unwrap().bg_loading
     });
     f.app.editor_mut().unwrap().insert_char('!');
+    let before = f.received.load(Ordering::Relaxed);
     f.open(1, false);
-    assert_eq!(f.app.editor().unwrap().rope.to_string(), large);
+    assert!(f.received.load(Ordering::Relaxed) - before >= 4_096);
+    f.app.sync_duplicate_file_tabs();
+    assert_eq!(
+        f.app.editor().unwrap().rope.to_string(),
+        format!("!{large}")
+    );
 }

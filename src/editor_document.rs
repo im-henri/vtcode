@@ -418,6 +418,16 @@ impl Editor {
         self.refresh_document();
         self.set_prepared_git_line_status(source.prepared_git_line_status());
     }
+    pub(crate) fn same_document(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.document.shared, &other.document.shared)
+    }
+    /// Stop sharing text and history with other views. The caller installs
+    /// this view's own contents afterwards.
+    pub(crate) fn detach_document(&mut self) {
+        self.document = DocumentView::default();
+        self.undo_stack = Default::default();
+        self.redo_stack = Default::default();
+    }
     #[cfg(test)]
     pub(crate) fn shares_document(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.document.shared, &other.document.shared)

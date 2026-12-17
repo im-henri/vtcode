@@ -187,7 +187,9 @@ impl App {
         // A re-opened snapshot may close again before its validation finishes.
         // Keep its original expiry while no newer event invalidated the view.
         let cached_at = origin.validating_cached.filter(|_| origin.epoch == 0);
+        // Unsaved edits are not the working tree this cache stands for.
         if tab.editor.bg_loading
+            || tab.editor.modified
             || tab.editor.load_failed
             || tab.editor.large_file_mode
             || (cached_at.is_none()

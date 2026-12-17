@@ -5993,6 +5993,7 @@ impl App {
     /// document, not whichever desk happens to be visible, owns text/history.
     pub(crate) fn sync_duplicate_file_tabs(&mut self) {
         self.sync_document_views(true);
+        self.sync_editable_diff_tabs();
     }
     pub(crate) fn sync_document_views(&mut self, attach_matching_paths: bool) {
         let tab_count = self.tabs.len();

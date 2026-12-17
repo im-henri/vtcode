@@ -1181,7 +1181,7 @@ impl App {
         self.insert_tab_at(self.active_tab.saturating_add(1), tab)
     }
 
-    fn insert_tab_at(&mut self, index: usize, tab: Tab) -> usize {
+    pub(crate) fn insert_tab_at(&mut self, index: usize, tab: Tab) -> usize {
         let index = index.min(self.tabs.len());
         // Inserting between two members must keep the named group contiguous.
         if let Some(group) = index
@@ -1515,7 +1515,20 @@ impl App {
         self.sync_duplicate_file_tabs();
         self.tabs[index].editor.break_undo_group();
         let tab = &self.tabs[index];
-        let source = &tab.editor;
+        let editor = self.duplicate_editor(&tab.editor);
+        let mut duplicate = Tab::new_file(editor);
+        duplicate.kind = tab.kind;
+        self.tabs.push(duplicate);
+        self.clear_transient_editor_state();
+        self.active_tab = self.tabs.len() - 1;
+        self.active_pane = ActivePane::Editor;
+        self.touch_tab_mru(self.active_tab);
+        self.validate_diff_state_for_active_tab();
+        self.ensure_active_tab_visible();
+    }
+
+    /// Another view of `source`'s document, sharing its text and history.
+    pub(crate) fn duplicate_editor(&self, source: &crate::editor::Editor) -> crate::editor::Editor {
         let mut editor = self.new_editor();
         editor.rope = source.rope.clone();
         editor.saved_rope = source.saved_rope.clone();
@@ -1543,15 +1556,7 @@ impl App {
         editor.tab_size = source.tab_size;
         editor.use_tabs = source.use_tabs;
         editor.copy_document_from(source);
-        let mut duplicate = Tab::new_file(editor);
-        duplicate.kind = tab.kind;
-        self.tabs.push(duplicate);
-        self.clear_transient_editor_state();
-        self.active_tab = self.tabs.len() - 1;
-        self.active_pane = ActivePane::Editor;
-        self.touch_tab_mru(self.active_tab);
-        self.validate_diff_state_for_active_tab();
-        self.ensure_active_tab_visible();
+        editor
     }
 
     /// Open settings as a tab, reusing an existing Settings tab in any pane.

@@ -2312,6 +2312,17 @@ impl App {
         // A different pane may have saved/edited this shared document since
         // this view last received input.
         let _ = self.editor_mut();
+        // An unstaged diff edits its file's document; save that file's tab.
+        if let Some(path) = self.editable_diff_save_path() {
+            if !self.editor().is_some_and(|editor| editor.modified) {
+                return;
+            }
+            if let Err(err) = self.save_open_file_by_path(&path) {
+                self.notify_error(format!("Error: {err}"));
+                self.status_message = format!("Error saving: {err}");
+            }
+            return;
+        }
         if self
             .tabs
             .get(self.active_tab)
