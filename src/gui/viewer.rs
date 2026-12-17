@@ -736,12 +736,10 @@ impl ApplicationHandler<()> for Viewer {
             }
             // The private X screen has one font DPI. Let applications render
             // at that density before their first windows are created.
-            if let Some(monitor) = el
+            let monitor = el
                 .primary_monitor()
-                .or_else(|| el.available_monitors().next())
-            {
-                self.send(Input::Dpi((96.0 * monitor.scale_factor()).round() as u16));
-            }
+                .or_else(|| el.available_monitors().next());
+            self.init_display_scale(monitor.map(|m| m.scale_factor()));
         }
     }
     fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {

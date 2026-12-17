@@ -12,6 +12,11 @@ pub fn factor(percent: u16) -> f32 {
     f32::from(percent.clamp(MIN, MAX)) / 100.
 }
 
+/// The font DPI for a display scale, where 100% is 96 DPI.
+pub fn dpi(percent: u16) -> u16 {
+    ((96 * u32::from(percent) + 50) / 100) as u16
+}
+
 pub fn percent(zoom: f32) -> u16 {
     (zoom * 100.).round() as u16
 }
@@ -119,6 +124,10 @@ fn remote_gui_zoom_sizes_round_trip_and_respect_limits() {
     assert_eq!(factor(10), 0.5);
     assert_eq!(factor(1000), 4.);
     assert_eq!(percent(factor(175)), 175);
+    assert_eq!(
+        [50, 100, 125, 150, 175, 200, 400].map(dpi),
+        [48, 96, 120, 144, 168, 192, 384]
+    );
 }
 
 #[test]

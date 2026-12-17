@@ -95,7 +95,23 @@ x11rb::atom_manager! {
         CLIPBOARD, TARGETS, VTCODE_CLIPBOARD, WM_CHANGE_STATE, _NET_SUPPORTING_WM_CHECK,
         _NET_WM_MOVERESIZE, _NET_WM_STATE, _NET_WM_STATE_FULLSCREEN,
         _NET_WM_STATE_MAXIMIZED_HORZ, _NET_WM_STATE_MAXIMIZED_VERT,
+        _XSETTINGS_S0, _XSETTINGS_SETTINGS, MANAGER,
     }
+}
+
+// The XSETTINGS property with only the font DPI, in 1/1024ths.
+fn xsettings(serial: u32, dpi: u16) -> Vec<u8> {
+    let name = b"Xft/DPI";
+    let mut out = vec![0; 4]; // LSBFirst
+    out.extend(serial.to_le_bytes());
+    out.extend(1u32.to_le_bytes());
+    out.extend([0, 0]); // An integer.
+    out.extend((name.len() as u16).to_le_bytes());
+    out.extend(name);
+    out.resize(out.len().next_multiple_of(4), 0);
+    out.extend(serial.to_le_bytes());
+    out.extend((i32::from(dpi) * 1024).to_le_bytes());
+    out
 }
 
 // Fewer X requests across a row without reducing the vertical range of
@@ -745,6 +761,8 @@ struct Desktop {
     icons: icons::Icons,
     cursors: Option<Vec<wire::Cursor>>,
     window_actions: bool,
+    // The window owning the XSETTINGS selection, and its serial.
+    xsettings: Option<(u32, u32)>,
     focus: u32,
     clipboard: Option<Transfer>,
     keymap: Vec<u32>,
@@ -814,6 +832,7 @@ impl Desktop {
             icons: Default::default(),
             cursors: None,
             window_actions: false,
+            xsettings: None,
             focus: 0,
             clipboard: None,
             held: Default::default(),
@@ -1408,8 +1427,72 @@ impl Desktop {
             {
                 self.finish_clipboard()?;
             }
+            // A settings daemon started on this display takes over.
+            Event::SelectionClear(e)
+                if self.xsettings.is_some_and(|(window, _)| e.owner == window) =>
+            {
+                self.xsettings = None;
+                self.c.destroy_window(e.owner)?;
+            }
             _ => {}
         }
+        Ok(())
+    }
+
+    // Running GTK apps, and those built on it like Firefox, follow the DPI
+    // in XSETTINGS. Become its manager unless a settings daemon already is.
+    fn publish_dpi(&mut self, dpi: u16) -> Result<()> {
+        let selection = self.atoms._XSETTINGS_S0;
+        let (window, serial) = match self.xsettings {
+            Some((window, serial)) => (window, serial + 1),
+            None => {
+                if self.c.get_selection_owner(selection)?.reply()?.owner != NONE {
+                    return Ok(());
+                }
+                let window = self.c.generate_id()?;
+                self.c.create_window(
+                    0,
+                    window,
+                    self.root,
+                    -1,
+                    -1,
+                    1,
+                    1,
+                    0,
+                    x::WindowClass::INPUT_ONLY,
+                    0,
+                    &x::CreateWindowAux::new().override_redirect(1),
+                )?;
+                self.c
+                    .set_selection_owner(window, selection, CURRENT_TIME)?;
+                if self.c.get_selection_owner(selection)?.reply()?.owner != window {
+                    self.c.destroy_window(window)?;
+                    return Ok(());
+                }
+                (window, 1)
+            }
+        };
+        self.c.change_property8(
+            x::PropMode::REPLACE,
+            window,
+            self.atoms._XSETTINGS_SETTINGS,
+            self.atoms._XSETTINGS_SETTINGS,
+            &xsettings(serial, dpi),
+        )?;
+        if self.xsettings.replace((window, serial)).is_none() {
+            self.c.send_event(
+                false,
+                self.root,
+                x::EventMask::STRUCTURE_NOTIFY,
+                x::ClientMessageEvent::new(
+                    32,
+                    self.root,
+                    self.atoms.MANAGER,
+                    [CURRENT_TIME, selection, window, 0, 0],
+                ),
+            )?;
+        }
+        self.c.flush()?;
         Ok(())
     }
 
@@ -1632,6 +1715,7 @@ impl Desktop {
                         )?;
                     }
                 }
+                self.publish_dpi(dpi)?;
             }
             Input::Ack(seq) | Input::Receipt(seq) => {
                 // Frames are applied in order. A receipt covers all earlier
@@ -1764,4 +1848,16 @@ impl Desktop {
         }
         Ok(())
     }
+}
+
+#[test]
+fn remote_gui_xsettings_carry_the_font_dpi_in_the_documented_layout() {
+    let data = xsettings(7, 144);
+    // Byte order, serial and a single setting.
+    assert_eq!(data[..12], [0, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0]);
+    // An integer named Xft/DPI, padded to four bytes.
+    assert_eq!(data[12..16], [0, 0, 7, 0]);
+    assert_eq!(&data[16..24], b"Xft/DPI\0");
+    assert_eq!(data[24..28], 7u32.to_le_bytes());
+    assert_eq!(data[28..], (144 * 1024i32).to_le_bytes());
 }

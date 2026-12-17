@@ -25,8 +25,8 @@ struct Menu {
     stage: Stage,
     hover: Option<Item>,
     pressed: Option<Item>,
-    // Digits typed into the output scale field. Keys go to the menu.
-    editing: Option<String>,
+    // Digits typed into a scale field. Keys go to the menu.
+    editing: Option<(Scale, String)>,
 }
 
 impl Menu {
@@ -48,6 +48,8 @@ struct Preferences {
     shown_title_bars: BTreeSet<String>,
     // Output scale in percent for apps not shown at 100%.
     zoom: BTreeMap<String, u16>,
+    // Display scale in percent when it differs from the local monitor's.
+    display_scale: Option<u16>,
 }
 
 impl Preferences {
@@ -83,6 +85,10 @@ impl Preferences {
                 p.shown_title_bars.remove(app);
             }
         })
+    }
+
+    fn save_display_scale(&mut self, path: &Path, percent: Option<u16>) -> io::Result<()> {
+        self.save(path, |p| p.display_scale = percent)
     }
 
     fn save_zoom(&mut self, path: &Path, app: &str, percent: u16) -> io::Result<()> {
@@ -121,6 +127,9 @@ pub(super) struct Controls {
     local: BTreeSet<MouseButton>,
     // Keys typed into the menu. Their releases must not reach the app.
     typed: BTreeSet<PhysicalKey>,
+    // The display scale in use, and the one that follows the local monitor.
+    display: u16,
+    auto_display: u16,
     pub cursor: Option<CustomCursor>,
     // This window shows a local pointer shape instead of the remote one.
     pub local_cursor: Option<(u32, CursorIcon)>,
@@ -259,6 +268,7 @@ impl Viewer {
                 maximized: w.window.is_maximized(),
                 clipboard: self.share_clipboard,
                 dark: w.window.theme() != Some(Theme::Light),
+                display: self.controls.display,
                 zoom: zoom::percent(w.zoom),
                 editing: m.editing.clone(),
                 hover: m.hover,
@@ -274,8 +284,8 @@ impl Viewer {
             .menu
             .as_mut()
             .and_then(|m| Some((m.window, m.editing.take()?)));
-        if let Some((id, text)) = typed {
-            self.commit_zoom(id, &text);
+        if let Some((id, (setting, text))) = typed {
+            self.commit_scale(id, setting, &text);
         }
         for id in [&self.controls.menu, &menu]
             .into_iter()
@@ -424,15 +434,16 @@ impl Viewer {
                         let mut typed = None;
                         if let Some(m) = &mut self.controls.menu {
                             m.pressed = item;
+                            let editing = m.editing.as_ref().map(|(s, _)| *s);
                             match item {
-                                Some(Item::ZoomField) => {}
+                                Some(Item::Field(s)) if editing == Some(s) => {}
                                 // A preset replaces whatever was typed.
-                                Some(Item::Zoom(_)) => m.editing = None,
+                                Some(Item::Preset(s, _)) if editing == Some(s) => m.editing = None,
                                 _ => typed = m.editing.take(),
                             }
                         }
-                        if let Some(text) = typed {
-                            self.commit_zoom(id, &text);
+                        if let Some((setting, text)) = typed {
+                            self.commit_scale(id, setting, &text);
                         }
                         return true;
                     }
@@ -489,7 +500,7 @@ impl Viewer {
                     .is_some_and(|m| m.window == id && m.editing.is_some()) =>
             {
                 self.controls.typed.insert(event.physical_key);
-                self.edit_zoom(id, event);
+                self.edit_scale(id, event);
                 true
             }
             WindowEvent::KeyboardInput { event, .. }
@@ -539,15 +550,20 @@ impl Viewer {
         };
         match item {
             Item::Drag => return,
-            Item::ZoomField => {
+            Item::Field(setting) => {
                 if let Some(m) = &mut self.controls.menu {
-                    m.editing.get_or_insert_default();
+                    m.editing.get_or_insert_with(|| (setting, String::new()));
                 }
                 w.window.request_redraw();
                 return;
             }
-            Item::Zoom(percent) => {
+            Item::Preset(Scale::Output, percent) => {
                 self.set_zoom(id, percent);
+                return;
+            }
+            Item::Preset(Scale::Display, percent) => {
+                w.window.request_redraw();
+                self.set_display_scale(percent);
                 return;
             }
             Item::OnTop => {
@@ -630,18 +646,18 @@ impl Viewer {
         self.controls.preferences.zoom(info)
     }
 
-    fn edit_zoom(&mut self, id: u32, event: &winit::event::KeyEvent) {
+    fn edit_scale(&mut self, id: u32, event: &winit::event::KeyEvent) {
         let Some(m) = &mut self.controls.menu else {
             return;
         };
-        let Some(text) = &mut m.editing else {
+        let Some((setting, text)) = &mut m.editing else {
             return;
         };
         match &event.logical_key {
             Key::Named(NamedKey::Enter) => {
-                let text = std::mem::take(text);
+                let (setting, text) = (*setting, std::mem::take(text));
                 m.editing = None;
-                self.commit_zoom(id, &text);
+                self.commit_scale(id, setting, &text);
             }
             Key::Named(NamedKey::Escape) => m.editing = None,
             Key::Named(NamedKey::Backspace) => {
@@ -662,9 +678,44 @@ impl Viewer {
     }
 
     // Nothing typed leaves the scale as it was.
-    fn commit_zoom(&mut self, id: u32, text: &str) {
-        if let Ok(percent) = text.parse::<u16>() {
-            self.set_zoom(id, percent);
+    fn commit_scale(&mut self, id: u32, setting: Scale, text: &str) {
+        let Ok(percent) = text.parse::<u16>() else {
+            return;
+        };
+        match setting {
+            Scale::Display => self.set_display_scale(percent),
+            Scale::Output => self.set_zoom(id, percent),
+        }
+    }
+
+    /// Start every connection at the saved display scale, or at the local
+    /// monitor's. The remote display has one DPI for all its apps.
+    pub(super) fn init_display_scale(&mut self, monitor: Option<f64>) {
+        let auto = monitor.map(|scale| (scale * 100.).round() as u16);
+        self.controls.auto_display = auto.unwrap_or(100);
+        let saved = self.controls.preferences.display_scale;
+        let Some(percent) = saved.or(auto) else {
+            self.controls.display = 100;
+            return;
+        };
+        self.controls.display = percent.clamp(zoom::MIN, zoom::MAX);
+        self.send(Input::Dpi(zoom::dpi(self.controls.display)));
+    }
+
+    /// Apps that follow XSETTINGS redraw at the new size right away. Others
+    /// pick it up when they start.
+    fn set_display_scale(&mut self, percent: u16) {
+        let percent = percent.clamp(zoom::MIN, zoom::MAX);
+        if percent != self.controls.display {
+            self.controls.display = percent;
+            self.send(Input::Dpi(zoom::dpi(percent)));
+        }
+        let saved = (percent != self.controls.auto_display).then_some(percent);
+        let Controls {
+            preferences, path, ..
+        } = &mut self.controls;
+        if preferences.display_scale != saved {
+            let _ = preferences.save_display_scale(path, saved);
         }
     }
 
@@ -913,4 +964,12 @@ fn remote_gui_output_scale_is_kept_per_app_alongside_title_bars() {
     assert!(!Preferences::load(&path).zoom.contains_key("code-oss"));
     std::fs::write(&path, r#"{"zoom": {"code-oss": 5000}}"#).unwrap();
     assert_eq!(Preferences::load(&path).zoom(&window(Some("code-oss"))), 4.);
+    // The display scale is one value for the whole display.
+    first.save_display_scale(&path, Some(150)).unwrap();
+    second.save_zoom(&path, "firefox", 125).unwrap();
+    let saved = Preferences::load(&path);
+    assert_eq!(saved.display_scale, Some(150));
+    assert_eq!(saved.zoom(&window(Some("firefox"))), 1.25);
+    first.save_display_scale(&path, None).unwrap();
+    assert_eq!(Preferences::load(&path).display_scale, None);
 }

@@ -16,9 +16,17 @@ pub enum Item {
     Fullscreen,
     Clipboard,
     Screenshot,
-    // The output scale: a field for any value, and preset percentages.
-    ZoomField,
-    Zoom(u16),
+    // A scale setting: a field for any value, and preset percentages.
+    Field(Scale),
+    Preset(Scale, u16),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scale {
+    // The DPI that remote apps draw at, like the system scale setting.
+    Display,
+    // Remote pixels shown larger or smaller.
+    Output,
 }
 
 /// Everything the menu displays, apart from the pointer.
@@ -31,12 +39,22 @@ pub struct View {
     // None when the connection was started without clipboard shortcuts.
     pub clipboard: Option<bool>,
     pub dark: bool,
-    // Output scale in percent, and the digits typed so far while editing.
+    // Both scales in percent, and the digits typed so far while editing.
+    pub display: u16,
     pub zoom: u16,
-    pub editing: Option<String>,
+    pub editing: Option<(Scale, String)>,
     pub hover: Option<Item>,
     // Only the grip is shown until the pointer rests on the edge.
     pub open: bool,
+}
+
+impl View {
+    fn value(&self, setting: Scale) -> u16 {
+        match setting {
+            Scale::Display => self.display,
+            Scale::Output => self.zoom,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,7 +105,7 @@ pub struct Layout {
 impl Layout {
     /// None if the window has no room for the whole menu.
     pub fn new(size: (u32, u32), scale: f32, clipboard: bool) -> Option<Self> {
-        let rows = 6 + u32::from(clipboard);
+        let rows = 8 + u32::from(clipboard);
         let w = (WIDTH * scale).round();
         let h = ((HEADER + 2. * PAD + 2. * GAP + ROW * rows as f32) * scale).round();
         let margin = 12. * scale;
@@ -101,7 +119,7 @@ impl Layout {
             h,
         };
         let header = HEADER * scale;
-        let mut items = Vec::with_capacity(16);
+        let mut items = Vec::with_capacity(24);
         let button = 38. * scale;
         for (i, item) in [Item::Close, Item::Maximize, Item::Minimize]
             .into_iter()
@@ -139,23 +157,25 @@ impl Layout {
         }
         gaps[0] = y + GAP * scale / 2.;
         y += GAP * scale;
-        items.push((Item::ZoomField, row(y)));
-        y += ROW * scale;
-        let presets = row(y);
-        let space = 4. * scale;
-        let n = zoom::PRESETS.len() as f32;
-        let chip = (presets.w - space * (n - 1.)) / n;
-        for (i, percent) in zoom::PRESETS.into_iter().enumerate() {
-            items.push((
-                Item::Zoom(percent),
-                Rect {
-                    x: presets.x + i as f32 * (chip + space),
-                    w: chip,
-                    ..presets
-                },
-            ));
+        for setting in [Scale::Display, Scale::Output] {
+            items.push((Item::Field(setting), row(y)));
+            y += ROW * scale;
+            let presets = row(y);
+            let space = 4. * scale;
+            let n = zoom::PRESETS.len() as f32;
+            let chip = (presets.w - space * (n - 1.)) / n;
+            for (i, percent) in zoom::PRESETS.into_iter().enumerate() {
+                items.push((
+                    Item::Preset(setting, percent),
+                    Rect {
+                        x: presets.x + i as f32 * (chip + space),
+                        w: chip,
+                        ..presets
+                    },
+                ));
+            }
+            y += ROW * scale;
         }
-        y += ROW * scale;
         gaps[1] = y + GAP * scale / 2.;
         y += GAP * scale;
         let tools = [Item::Clipboard, Item::Screenshot];
@@ -489,21 +509,56 @@ pub fn paint(pixels: &mut [u32], size: (u32, u32), scale: f32, view: &View) {
                 }
                 continue;
             }
-            Item::ZoomField => {
-                let editing = view.editing.is_some();
+            Item::Field(setting) => {
+                let typed = view
+                    .editing
+                    .as_ref()
+                    .filter(|(s, _)| *s == setting)
+                    .map(|(_, t)| t);
+                let editing = typed.is_some();
                 if hover && !editing {
                     c.round_rect(r, 4. * scale, p.hover);
                 }
-                // A magnifier in the column where the others have checks.
-                let glass = (r.x + 14. * scale, middle - 1.5 * scale);
-                c.ring(glass, 4. * scale, stroke, p.text);
-                c.line(
-                    (glass.0 + 3. * scale, glass.1 + 3. * scale),
-                    (glass.0 + 6.5 * scale, glass.1 + 6.5 * scale),
-                    1.6 * scale,
-                    p.text,
-                );
-                c.text("Output scale", r.x + 30. * scale, middle, size, p.text);
+                // An icon in the column where the others have checks.
+                let label = match setting {
+                    Scale::Display => {
+                        // A monitor on its stand.
+                        let (l, t) = (r.x + 7.5 * scale, middle - 6. * scale);
+                        let (rt, b) = (l + 13. * scale, t + 9. * scale);
+                        for (from, to) in [
+                            ((l, t), (rt, t)),
+                            ((rt, t), (rt, b)),
+                            ((rt, b), (l, b)),
+                            ((l, b), (l, t)),
+                        ] {
+                            c.line(from, to, stroke, p.text);
+                        }
+                        let mid = (l + rt) / 2.;
+                        c.line((mid, b), (mid, b + 3. * scale), stroke, p.text);
+                        let foot = b + 3.5 * scale;
+                        c.line(
+                            (mid - 3.5 * scale, foot),
+                            (mid + 3.5 * scale, foot),
+                            stroke,
+                            p.text,
+                        );
+                        "Display scale"
+                    }
+                    Scale::Output => {
+                        // A magnifier.
+                        let glass = (r.x + 14. * scale, middle - 1.5 * scale);
+                        c.ring(glass, 4. * scale, stroke, p.text);
+                        c.line(
+                            (glass.0 + 3. * scale, glass.1 + 3. * scale),
+                            (glass.0 + 6.5 * scale, glass.1 + 6.5 * scale),
+                            1.6 * scale,
+                            p.text,
+                        );
+                        "Output scale"
+                    }
+                };
+                let value = view.value(setting);
+                c.text(label, r.x + 30. * scale, middle, size, p.text);
                 let field = Rect {
                     x: r.x + r.w - 66. * scale,
                     y: r.y + 4. * scale,
@@ -515,12 +570,12 @@ pub fn paint(pixels: &mut [u32], size: (u32, u32), scale: f32, view: &View) {
                 c.round_rect(field.inset(edge), 4. * scale - edge, p.background);
                 // Until something is typed, the current value is a hint
                 // after the caret.
-                let (digits, color) = match &view.editing {
+                let (digits, color) = match typed {
                     Some(typed) if !typed.is_empty() => (typed.clone(), p.text),
-                    Some(_) => (view.zoom.to_string(), p.muted),
-                    None => (view.zoom.to_string(), p.text),
+                    Some(_) => (value.to_string(), p.muted),
+                    None => (value.to_string(), p.text),
                 };
-                let hint = view.editing.as_ref().is_some_and(String::is_empty);
+                let hint = typed.is_some_and(String::is_empty);
                 let caret = if editing { 3. * scale } else { 0. };
                 let total = width_of(&digits, size) + caret + width_of("%", size);
                 let mut x = field.x + (field.w - total) / 2.;
@@ -547,13 +602,13 @@ pub fn paint(pixels: &mut [u32], size: (u32, u32), scale: f32, view: &View) {
                 }
                 continue;
             }
-            Item::Zoom(percent) => {
+            Item::Preset(setting, percent) => {
                 let chip = Rect {
                     y: r.y + 2. * scale,
                     h: r.h - 4. * scale,
                     ..r
                 };
-                let chosen = view.zoom == percent;
+                let chosen = view.value(setting) == percent;
                 if chosen {
                     c.round_rect(chip, 4. * scale, p.accent);
                     let fill = if hover { p.hover } else { p.background };
@@ -606,7 +661,7 @@ fn remote_gui_menu_layout_covers_every_item_once_and_needs_room() {
     for scale in [1., 1.25, 1.5, 2.] {
         for clipboard in [false, true] {
             let layout = Layout::new((1200, 800), scale, clipboard).unwrap();
-            assert_eq!(layout.items.len(), 14 + usize::from(clipboard));
+            assert_eq!(layout.items.len(), 20 + usize::from(clipboard));
             for (i, (item, r)) in layout.items.iter().enumerate() {
                 let (x, y) = (r.x + r.w / 2., r.y + r.h / 2.);
                 assert_eq!(layout.hit(x, y), Some(*item));
@@ -635,7 +690,7 @@ fn remote_gui_menu_zone_is_a_thin_strip_at_the_top_middle() {
 
 #[test]
 fn remote_gui_menu_paints_inside_the_window_and_shortens_titles() {
-    let (w, h) = (400u32, 300u32);
+    let (w, h) = (400u32, 380u32);
     let before = vec![0x808080; (w * h) as usize];
     for open in [false, true] {
         let mut pixels = before.clone();
@@ -647,15 +702,16 @@ fn remote_gui_menu_paints_inside_the_window_and_shortens_titles() {
             maximized: true,
             clipboard: Some(true),
             dark: true,
+            display: 125,
             zoom: 150,
-            editing: open.then(|| "12".into()),
+            editing: open.then(|| (Scale::Display, "12".into())),
             hover: Some(Item::Close),
             open,
         };
         paint(&mut pixels, (w, h), 1., &view);
         assert_ne!(pixels, before);
         // The rest of the window stays untouched.
-        assert_eq!(pixels[(290 * w) as usize..], before[(290 * w) as usize..]);
+        assert_eq!(pixels[(360 * w) as usize..], before[(360 * w) as usize..]);
         assert_eq!(pixels[(100 * w) as usize], before[0]);
     }
     let short = fit("A very long window title", 13., 60.);
