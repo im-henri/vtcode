@@ -78,9 +78,9 @@ fn finish_theme(
     apply_imported_annotation_colors(&mut theme_file.colors, &effective_colors);
     theme_file.textmate_theme = Some(build_textmate_theme(&name, &theme_file.colors, &resolved)?);
     theme_file.semantic_color_rules = if resolved.semantic_highlighting == Some(false) {
-        Map::new()
+        Map::new().into()
     } else {
-        resolved.semantic_colors
+        resolved.semantic_colors.into()
     };
     theme_file.semantic_colors = (resolved.semantic_highlighting != Some(false)).then(|| {
         crate::semantic_theme::SemanticTheme::new(
@@ -89,8 +89,8 @@ fn finish_theme(
             &theme_file.colors.bg_editor,
         )
     });
-    theme_file.workbench_colors = resolved.colors;
-    theme_file.token_colors = resolved.token_rules;
+    theme_file.workbench_colors = resolved.colors.into();
+    theme_file.token_colors = resolved.token_rules.into();
     Ok(theme_file)
 }
 
@@ -331,7 +331,8 @@ pub(crate) fn customized_theme(
 ) -> ThemeFile {
     let mut selected = theme.clone();
     selected.workbench_colors =
-        crate::theme_customizations::resolve(&theme.workbench_colors, overrides, &theme.name);
+        crate::theme_customizations::resolve(&theme.workbench_colors, overrides, &theme.name)
+            .into();
     let effective_colors = if theme.textmate_theme.is_some() {
         std::borrow::Cow::Owned(crate::vscode_color_registry::resolve(
             &selected.workbench_colors,
@@ -339,7 +340,7 @@ pub(crate) fn customized_theme(
             selected.high_contrast,
         ))
     } else {
-        std::borrow::Cow::Borrowed(&selected.workbench_colors)
+        std::borrow::Cow::Borrowed(&*selected.workbench_colors)
     };
     if theme.textmate_theme.is_some() {
         // Imported VS Code themes (including bundled themes) use registered

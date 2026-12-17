@@ -6212,10 +6212,14 @@ impl App {
 
 #[cfg(test)]
 impl App {
-    /// Create an App for testing with the current directory as root.
+    /// Create an App for testing, rooted at an empty folder shared by every
+    /// such test. Rooting it at the checkout scanned the repository for each
+    /// of thousands of apps and let tests write into it.
     #[inline(always)]
     pub(crate) fn test_new() -> Self {
-        App::new(std::env::current_dir().expect("test requires current directory"))
+        static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+        let root = ROOT.get_or_init(|| tempfile::tempdir().expect("test root folder"));
+        App::new(root.path().to_path_buf())
     }
 
     #[track_caller]

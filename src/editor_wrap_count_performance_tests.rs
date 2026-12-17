@@ -132,12 +132,13 @@ fn original_range_map(text: &str, width: usize) -> Vec<(usize, usize)> {
 
 #[test]
 fn streamed_range_maps_match_frozen_segmentation_across_rope_chunks() {
+    // A few kilobytes span several rope chunks; longer lines add nothing.
     let mut cases = vec![
-        "word/path, next; value- ".repeat(800),
-        "väärtus界界,\u{2003} next/界;\t".repeat(800),
-        "界".repeat(8_000),
-        " \t".repeat(8_000),
-        "\u{2003}".repeat(8_000),
+        "word/path, next; value- ".repeat(200),
+        "väärtus界界,\u{2003} next/界;\t".repeat(200),
+        "界".repeat(2_000),
+        " \t".repeat(2_000),
+        "\u{2003}".repeat(2_000),
         String::new(),
     ];
     let alphabet = [

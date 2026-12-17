@@ -1504,6 +1504,18 @@ impl Highlighter {
         }))
     }
 
+    /// Every bundled syntax theme, built once and shared. Adding a theme to
+    /// one highlighter copies the set first (see `register_theme`).
+    fn bundled_theme_set() -> Arc<ThemeSet> {
+        static THEMES: std::sync::OnceLock<Arc<ThemeSet>> = std::sync::OnceLock::new();
+        Arc::clone(THEMES.get_or_init(|| {
+            let mut themes = ThemeSet::new();
+            themes.themes = Self::startup_theme_set().themes.clone();
+            install_bundled_themes(&mut themes);
+            Arc::new(themes)
+        }))
+    }
+
     #[cfg(test)]
     pub(crate) fn for_startup_syntax_folder(folder: &Path) -> Self {
         let mut highlighter = Self::new_deferred();
@@ -1515,10 +1527,7 @@ impl Highlighter {
         let theme_set = if bootstrap {
             Self::startup_theme_set()
         } else {
-            let mut themes = ThemeSet::new();
-            themes.themes = Self::startup_theme_set().themes.clone();
-            install_bundled_themes(&mut themes);
-            Arc::new(themes)
+            Self::bundled_theme_set()
         };
         let installed_folder = if bootstrap {
             None
@@ -2415,9 +2424,12 @@ fn rgb(r: u8, g: u8, b: u8) -> Color {
 
 /// Use the same original VS Code asset as the workbench and imported themes.
 fn install_bundled_themes(theme_set: &mut ThemeSet) {
-    for theme in crate::app_theme_loader::load_builtin_themes() {
-        if let Some(syntax) = theme.textmate_theme {
-            theme_set.themes.insert(theme.syntax_theme, syntax);
+    for entry in &crate::builtin_themes::THEMES {
+        let theme = entry.theme();
+        if let Some(syntax) = &theme.textmate_theme {
+            theme_set
+                .themes
+                .insert(theme.syntax_theme.clone(), syntax.clone());
         }
     }
 }

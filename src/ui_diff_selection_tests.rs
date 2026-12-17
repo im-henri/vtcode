@@ -309,7 +309,9 @@ fn diff_vertical_selection_preserves_screen_column_on_both_sides() {
                     crate::input::handle_editor_key(&mut app, key, KeyModifiers::SHIFT);
                     render(&mut app, 140, 20);
                     assert_eq!(app.diff_scope_cursor(), Some((original, cursor)));
-                    let selected = if mode == DiffMode::SideBySide && !original {
+                    // The target side is the editor in both layouts; only the
+                    // original side keeps a read-only diff selection.
+                    let selected = if !original {
                         app.editor().unwrap().selected_text()
                     } else if app.has_diff_selection() {
                         app.diff_selected_text()

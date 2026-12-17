@@ -933,6 +933,8 @@ fn word_index_matches_full_scan_through_edits_and_limits() {
         "let spare_value = other_value + 1;\n".repeat(130_000),
     ];
     let indexable = documents.len() - 1;
+    // Enough requests to fill the largest index and then use it.
+    const STEPS: usize = 6;
     let mut checked = 0;
     let mut indexed_per_document = Vec::new();
     for (document_index, text) in documents.iter().enumerate() {
@@ -946,7 +948,7 @@ fn word_index_matches_full_scan_through_edits_and_limits() {
             seed ^= seed << 5;
             seed as usize
         };
-        for step in 0..12 {
+        for step in 0..STEPS {
             // Edit between requests so the cached index follows changes.
             if step > 0 {
                 let at = next() % (rope.len_chars() + 1);
@@ -975,14 +977,14 @@ fn word_index_matches_full_scan_through_edits_and_limits() {
         }
         indexed_per_document.push(INDEXED.get());
     }
-    assert_eq!(checked, documents.len() * 12 * 4);
+    assert_eq!(checked, documents.len() * STEPS * 4);
     // Every request on an indexable document used the index once its lines
     // were filled in, including those that reached the byte budget; the
     // oversized one always scans.
     let expected: Vec<usize> = documents
         .iter()
         .take(indexable)
-        .map(|text| 12 * 4 - text.len().div_ceil(word_index::FILL_BYTES_PER_REQUEST) + 1)
+        .map(|text| STEPS * 4 - text.len().div_ceil(word_index::FILL_BYTES_PER_REQUEST) + 1)
         .chain([0])
         .collect();
     assert_eq!(indexed_per_document, expected);

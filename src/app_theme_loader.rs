@@ -282,6 +282,55 @@ pub(crate) struct ThemeColorsFile {
     pub bg_search_match: Option<String>,
 }
 
+/// A theme's large color tables, shared between copies of the theme until
+/// one of them changes. The app keeps a copy of every bundled theme, and
+/// copying these tables made up most of the cost of creating it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Shared<T>(std::sync::Arc<T>);
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<T: PartialEq> PartialEq<T> for Shared<T> {
+    fn eq(&self, other: &T) -> bool {
+        *self.0 == *other
+    }
+}
+
+impl<T> From<T> for Shared<T> {
+    fn from(value: T) -> Self {
+        Self(std::sync::Arc::new(value))
+    }
+}
+
+impl<T> Shared<Vec<T>> {
+    fn is_empty_vec(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl<T: Serialize> Serialize for Shared<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Shared<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        T::deserialize(deserializer).map(Self::from)
+    }
+}
+
 /// Complete JSON-serializable theme definition
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub(crate) struct ThemeFile {
@@ -297,16 +346,20 @@ pub(crate) struct ThemeFile {
     pub syntax_theme: String,
     pub colors: ThemeColorsFile,
     pub gradients: Option<ThemeGradientsFile>,
-    #[serde(default, rename = "tokenColors", skip_serializing_if = "Vec::is_empty")]
-    pub token_colors: Vec<serde_json::Value>,
+    #[serde(
+        default,
+        rename = "tokenColors",
+        skip_serializing_if = "Shared::is_empty_vec"
+    )]
+    pub token_colors: Shared<Vec<serde_json::Value>>,
     #[serde(skip)]
     pub textmate_theme: Option<crate::textmate::Theme>,
     #[serde(skip)]
     pub semantic_colors: Option<crate::semantic_theme::SemanticTheme>,
     #[serde(skip)]
-    pub semantic_color_rules: serde_json::Map<String, serde_json::Value>,
+    pub semantic_color_rules: Shared<serde_json::Map<String, serde_json::Value>>,
     #[serde(skip)]
-    pub workbench_colors: serde_json::Map<String, serde_json::Value>,
+    pub workbench_colors: Shared<serde_json::Map<String, serde_json::Value>>,
 }
 
 impl ThemeFile {
@@ -702,7 +755,7 @@ impl ThemeFile {
                 self.high_contrast,
             ))
         } else {
-            std::borrow::Cow::Borrowed(&self.workbench_colors)
+            std::borrow::Cow::Borrowed(&*self.workbench_colors)
         };
         if self.textmate_theme.is_none()
             && !self.workbench_colors.contains_key("input.border")
