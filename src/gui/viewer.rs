@@ -680,13 +680,24 @@ impl Viewer {
             }
             Update::Present(seq) => {
                 let mut opened = None;
+                let mut raise = None;
                 for w in self.windows.values_mut().filter(|w| !w.dirty.is_empty()) {
                     if !w.shown {
                         w.window.set_visible(true);
                         w.shown = true;
                         opened = Some(w.info.id);
+                        if !w.info.popup {
+                            raise = Some(w.window.clone());
+                        }
                     }
                     w.window.request_redraw();
+                }
+                // Apps usually start from the editor's terminal, so the
+                // viewer is not the foreground process and Windows would
+                // leave a new window behind the terminal. Take the
+                // foreground for windows the user has not seen yet.
+                if let Some(window) = raise {
+                    window.focus_window();
                 }
                 if let Some(id) = opened {
                     self.remind_menu(id);
