@@ -2289,17 +2289,18 @@ fn current_revision_file_action(remote_mode: bool) {
 }
 
 #[test]
-fn blame_previous_change_skips_hundreds_of_unrelated_commits_and_detects_deletion_only_edits() {
+fn blame_previous_change_skips_unrelated_commits_and_detects_deletion_only_edits() {
     let root = tempfile::tempdir().unwrap();
     let repo = git2::Repository::init(root.path()).unwrap();
     unrelated_commit(&repo, 0);
     let first = commit(&repo, SOURCE, "Alex Morgan", "Introduce the file");
-    for index in 1..=256 {
+    // History walks have no batch size; a few unrelated commits show the skip.
+    for index in 1..=8 {
         unrelated_commit(&repo, index);
     }
     let second_text = SOURCE.replace("    int sum = 0;\n", "");
     let second = commit(&repo, &second_text, "Jamie Lee", "Remove a line");
-    for index in 257..=512 {
+    for index in 9..=16 {
         unrelated_commit(&repo, index);
     }
     let unchanged = repo.head().unwrap().peel_to_commit().unwrap();

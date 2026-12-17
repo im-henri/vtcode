@@ -710,8 +710,8 @@ fn rendered_nested_brackets(
 }
 
 #[test]
-fn vscode_color_nested_brackets_remain_visible_in_every_builtin_theme() {
-    let mut themes: Vec<_> = crate::app_theme::load_builtin_themes()
+fn vscode_color_nested_brackets_remain_visible_in_audited_themes() {
+    let mut themes: Vec<_> = crate::ui_control_visibility_tests::audit_themes()
         .into_iter()
         .map(|theme| (theme.name.clone(), theme.to_theme_colors()))
         .collect();

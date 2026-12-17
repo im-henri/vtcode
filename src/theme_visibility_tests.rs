@@ -623,7 +623,7 @@ fn theme_visibility_preserves_already_readable_theme_colors() {
 
 #[test]
 fn native_source_control_actions_follow_hover_with_readable_colors() {
-    let mut themes = crate::app_theme::load_builtin_themes();
+    let mut themes = crate::ui_control_visibility_tests::audit_themes();
     themes.extend([github_light(), syntax_cyber()]);
     for theme in themes {
         for flat_colors in [false, true] {
@@ -763,7 +763,7 @@ fn native_source_control_actions_follow_hover_with_readable_colors() {
 
 #[test]
 fn theme_visibility_menu_enabled_selected_and_disabled_commands_are_distinct() {
-    let mut themes = crate::app_theme::load_builtin_themes();
+    let mut themes = crate::ui_control_visibility_tests::audit_themes();
     themes.extend([github_light(), syntax_cyber()]);
     for theme in themes {
         let mut app = App::test_new();
@@ -1029,7 +1029,7 @@ fn theme_visibility_menu_explicit_colors_override_dropdown_defaults_on_their_own
 fn theme_visibility_status_bar_branch_and_hover_preserve_status_roles() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("status-bar.json");
-    let mut themes = crate::app_theme::load_builtin_themes();
+    let mut themes = crate::ui_control_visibility_tests::audit_themes();
     for (name, colors) in [
         // Syntax Cyber's gold bar and black text reproduced the unreadable
         // branch: its dark hover background was painted even without a hover.

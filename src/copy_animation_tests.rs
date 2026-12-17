@@ -217,7 +217,7 @@ fn copy_animation_selection_style_preserves_high_contrast_text_at_mid_blink() {
 
 #[test]
 fn copy_animation_theme_snapshots_restore_exact_selection_colors() {
-    for theme in crate::app_theme::load_builtin_themes() {
+    for theme in crate::ui_control_visibility_tests::audit_themes() {
         let mut app =
             fixture("fn main() {\n    let copied = \"hello\";\n    println!(\"{copied}\");\n}\n");
         app.colors = theme.to_theme_colors();

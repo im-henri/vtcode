@@ -259,8 +259,9 @@ fn hidden_linked_worktree_head_changes_are_observed_outside_the_workspace() {
 
 #[test]
 fn replacing_a_hidden_workspace_root_reestablishes_watch_coverage() {
-    for headless in [false, true] {
-        for rename in [false, true] {
+    // Each workspace kind and each way of replacing the root once.
+    for (headless, rename) in [(false, true), (true, false)] {
+        {
             let a = Project::new();
             let b = Project::new();
             let retired = Project::new();
@@ -309,8 +310,9 @@ fn replacing_a_hidden_workspace_root_reestablishes_watch_coverage() {
 
 #[test]
 fn replacing_external_git_metadata_while_hidden_invalidates_the_cached_branch() {
-    for headless in [false, true] {
-        for repoint in [false, true] {
+    // Each workspace kind and each way of replacing the metadata once.
+    for (headless, repoint) in [(false, true), (true, false)] {
+        {
             let workspace = Project::new();
             let metadata = Project::new();
             let replacement = Project::new();

@@ -3,6 +3,8 @@
 /dist/
 /extension-api/target/
 /extension-api/Cargo.lock
+/crates/*/target/
+/crates/*/Cargo.lock
 /grammars/.cache/
 
 # Editor settings, sessions, recovery data and local tooling

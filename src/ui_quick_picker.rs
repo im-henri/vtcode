@@ -1102,15 +1102,16 @@ mod tests {
     fn picker_labels_and_descriptions_are_readable_across_loaded_palettes() {
         use crate::ui_control_visibility_tests::{assert_readable, audit_themes, check_region};
         let mut failures = Vec::new();
-        for theme in audit_themes() {
-            for kind in [
-                Kind::OpenWith,
-                Kind::Commands,
-                Kind::Files,
-                Kind::Symbols,
-                Kind::Branches,
-            ] {
-                let mut app = example(kind);
+        // One open picker of each kind, switched through every theme.
+        for kind in [
+            Kind::OpenWith,
+            Kind::Commands,
+            Kind::Files,
+            Kind::Symbols,
+            Kind::Branches,
+        ] {
+            let mut app = example(kind);
+            for theme in audit_themes() {
                 app.colors = theme.to_theme_colors();
                 for size in [(100, 30), (42, 14)] {
                     let terminal = render(&mut app, kind, size.0, size.1);

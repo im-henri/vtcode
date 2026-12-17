@@ -246,7 +246,7 @@ fn connection_screen_fits_small_terminals() {
 }
 
 #[test]
-fn connection_screen_applies_every_bundled_theme_and_preserves_application_colors() {
+fn connection_screen_applies_audited_themes_and_preserves_application_colors() {
     use ratatui::style::Color;
     let mut grid = crate::terminal::TermGrid::new(32, 4);
     let mut parser = vte::Parser::new();
@@ -255,7 +255,7 @@ fn connection_screen_applies_every_bundled_theme_and_preserves_application_color
     }
     let mut rows = crate::ui_terminal_rows::RowCache::default();
     let mut terminal = Terminal::new(TestBackend::new(90, 8)).unwrap();
-    for theme in crate::app_theme_loader::load_builtin_themes() {
+    for theme in crate::ui_control_visibility_tests::audit_themes() {
         let colors = theme.to_theme_colors();
         terminal
             .draw(|frame| draw_setup(frame, &grid, true, &colors, &mut rows))

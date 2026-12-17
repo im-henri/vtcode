@@ -355,9 +355,10 @@ fn header_controls_share_one_row_and_source_menu_uses_rendered_geometry() {
 
 #[test]
 fn output_headers_and_text_fit_zero_tiny_offset_and_narrow_areas() {
+    // One panel resized through every size, as a user dragging it would.
+    let mut app = app(Log::default());
     for width in 0..=65 {
         for height in [0, 1, 2, 3, 8, 15] {
-            let mut app = app(Log::default());
             let area = Rect::new(3, 2, width, height);
             app.panel_area = Some(area);
             let mut terminal = Terminal::new(TestBackend::new(width + 6, height + 4)).unwrap();

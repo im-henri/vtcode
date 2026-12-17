@@ -6,8 +6,27 @@ pub(crate) fn audit_themes() -> Vec<ThemeFile> {
     THEMES.get_or_init(load_audit_themes).clone()
 }
 
+/// Rendering audits draw whole views once per theme. A light, a dark, both
+/// high-contrast and a few strongly colored themes cover the kinds of palette;
+/// `VTCODE_THEME_AUDIT_ALL=1` renders every bundled theme as well.
+const AUDITED_BUILTINS: [&str; 8] = [
+    "dark",
+    "light",
+    "high-contrast",
+    "github-dark-high-contrast",
+    "monokai",
+    "solarized-dark",
+    "synthwave-84",
+    "catppuccin-mocha",
+];
+
 fn load_audit_themes() -> Vec<ThemeFile> {
-    let mut themes = crate::app_theme::load_builtin_themes();
+    let all = std::env::var_os("VTCODE_THEME_AUDIT_ALL").is_some();
+    let mut themes: Vec<ThemeFile> = crate::app_theme::load_builtin_themes()
+        .into_iter()
+        .filter(|theme| all || AUDITED_BUILTINS.contains(&theme.config_key.as_str()))
+        .collect();
+    assert!(all || themes.len() == AUDITED_BUILTINS.len());
     for (kind, surface, text) in [
         ("vs-dark", "#eeeeee", "#111111"),
         ("vs", "#111111", "#eeeeee"),
@@ -1416,12 +1435,13 @@ fn workbench_input_views_keep_explicitly_transparent_selections() {
 #[test]
 fn workbench_input_selections_and_carets_remain_readable_across_themes() {
     let mut failures = Vec::new();
+    // Each field stays open while the theme changes under it.
+    let mut apps: Vec<App> = (0..8).map(|_| App::test_new()).collect();
     for theme in audit_themes() {
-        for case in 0..8 {
-            let mut app = App::test_new();
+        for (case, app) in apps.iter_mut().enumerate() {
             app.colors = theme.to_theme_colors();
             let mut terminal = Terminal::new(TestBackend::new(110, 36)).unwrap();
-            render_workbench_input(&mut app, &mut terminal, case);
+            render_workbench_input(app, &mut terminal, case);
             for label in ["selected", "ordinary"] {
                 let (x, y) = find_cell(terminal.backend().buffer(), label);
                 check_region(
@@ -1435,18 +1455,18 @@ fn workbench_input_selections_and_carets_remain_readable_across_themes() {
             app.cursor_visible = true;
             terminal
                 .draw(|frame| match case {
-                    0 => crate::ui_search_panel::draw_search_panel(frame, &mut app, frame.area()),
-                    1 => crate::ui_modal::draw(frame, &mut app, crate::ui_modal::Kind::Goto),
+                    0 => crate::ui_search_panel::draw_search_panel(frame, app, frame.area()),
+                    1 => crate::ui_modal::draw(frame, app, crate::ui_modal::Kind::Goto),
                     2 => crate::ui_quick_picker::draw(
                         frame,
-                        &mut app,
+                        app,
                         crate::ui_quick_picker::Kind::Commands,
                     ),
-                    3 => crate::ui_helpers::draw_extensions_sidebar(frame, &mut app, frame.area()),
-                    4 => crate::ui_settings::draw_settings_editor(frame, &mut app, frame.area()),
-                    5 => crate::ui_search_dialog::draw_search_bar(frame, &mut app),
-                    6 => crate::ui_search_dialog::draw_global_search(frame, &mut app),
-                    _ => crate::ui_chat::draw(frame, &mut app, frame.area()),
+                    3 => crate::ui_helpers::draw_extensions_sidebar(frame, app, frame.area()),
+                    4 => crate::ui_settings::draw_settings_editor(frame, app, frame.area()),
+                    5 => crate::ui_search_dialog::draw_search_bar(frame, app),
+                    6 => crate::ui_search_dialog::draw_global_search(frame, app),
+                    _ => crate::ui_chat::draw(frame, app, frame.area()),
                 })
                 .unwrap();
             let (x, y) = find_cell(terminal.backend().buffer(), "selected");

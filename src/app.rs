@@ -6268,6 +6268,10 @@ impl App {
                 let wait = self
                     .git_watcher_refresh_wait(std::time::Instant::now())
                     .map_or(wait, |git_wait| wait.min(git_wait));
+                // Some conditions are set by threads that never wake the UI
+                // (a test's own server, a dropped queue). Without a bound the
+                // wait ran to its deadline and then passed anyway.
+                let wait = wait.min(std::time::Duration::from_millis(20));
                 wake.wait_for_change(observed, Some(wait));
             }
         }

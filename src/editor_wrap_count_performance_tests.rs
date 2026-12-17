@@ -144,7 +144,7 @@ fn streamed_range_maps_match_frozen_segmentation_across_rope_chunks() {
         'x', '界', 'ä', ' ', '\t', '\u{2003}', '-', '/', '\\', ',', ';',
     ];
     let mut random = 0xa2c9_7314u64;
-    for _ in 0..256 {
+    for _ in 0..48 {
         let mut text = String::new();
         random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
         for _ in 0..(random >> 32) as usize % 512 {

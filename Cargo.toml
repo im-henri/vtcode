@@ -70,6 +70,8 @@ zstd = "0.13"
 winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
 softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen"] }
 ab_glyph = "0.2"
+# The inline completion model's arithmetic, optimized in every profile.
+vtcomplete-kernels = { path = "crates/vtcomplete-kernels" }
 
 [features]
 # End-to-end update tests only: use a local server, a test key and a made-up
@@ -266,4 +268,76 @@ opt-level = 3
 opt-level = 3
 
 [profile.test.package.ferroni]
+opt-level = 3
+
+# The inline completion model computes thousands of products per token. Its
+# kernels are unoptimized intrinsics calls otherwise, about fifty times slower;
+# the model's tests took minutes each.
+[profile.dev.package.vtcomplete-kernels]
+opt-level = 3
+
+[profile.test.package.vtcomplete-kernels]
+opt-level = 3
+
+# Wasm extensions are compiled by Cranelift when they activate. Unoptimized,
+# compiling the bundled test extensions held every extension test for many
+# seconds. Only the compiler is optimized; the Wasmtime runtime stays debuggable.
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+
+[profile.dev.package.cranelift-assembler-x64]
+opt-level = 3
+
+[profile.dev.package.cranelift-bforest]
+opt-level = 3
+
+[profile.dev.package.cranelift-bitset]
+opt-level = 3
+
+[profile.dev.package.cranelift-entity]
+opt-level = 3
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 3
+
+[profile.dev.package.regalloc2]
+opt-level = 3
+
+[profile.dev.package.wasmtime-cranelift]
+opt-level = 3
+
+[profile.dev.package.wasmtime-environ]
+opt-level = 3
+
+[profile.dev.package.wasmparser]
+opt-level = 3
+
+[profile.test.package.cranelift-codegen]
+opt-level = 3
+
+[profile.test.package.cranelift-assembler-x64]
+opt-level = 3
+
+[profile.test.package.cranelift-bforest]
+opt-level = 3
+
+[profile.test.package.cranelift-bitset]
+opt-level = 3
+
+[profile.test.package.cranelift-entity]
+opt-level = 3
+
+[profile.test.package.cranelift-frontend]
+opt-level = 3
+
+[profile.test.package.regalloc2]
+opt-level = 3
+
+[profile.test.package.wasmtime-cranelift]
+opt-level = 3
+
+[profile.test.package.wasmtime-environ]
+opt-level = 3
+
+[profile.test.package.wasmparser]
 opt-level = 3

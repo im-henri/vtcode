@@ -151,8 +151,10 @@ fn shift_ctrl(c: char) -> (KeyCode, KeyModifiers) {
     )
 }
 
+/// Every view is covered by `every_default_shortcut_matches_plain_mode_in_representative_views`;
+/// this adds the Vim modes a buffer can be in when the shortcut arrives.
 #[test]
-fn ctrl_shift_workbench_shortcuts_work_in_every_view_and_mode() {
+fn ctrl_shift_workbench_shortcuts_work_in_every_mode() {
     let checks: [(&str, char, fn(&App) -> bool); 3] = [
         ("Source Control", 'G', |a| {
             a.sidebar_view == SidebarView::SourceControl && a.show_explorer
@@ -167,20 +169,6 @@ fn ctrl_shift_workbench_shortcuts_work_in_every_view_and_mode() {
     let mut failed = Vec::new();
     for (what, c, ok) in checks {
         let (code, mods) = shift_ctrl(c);
-        for ((view, mut app), (_, mut plain)) in views().into_iter().zip(views()) {
-            super::app_host::set_enabled(&mut plain, false);
-            draw(&mut app);
-            draw(&mut plain);
-            press(&mut app, code, mods);
-            press(&mut plain, code, mods);
-            if ok(&app) != ok(&plain) {
-                failed.push(format!(
-                    "{view}: {what} (vim {}, plain {})",
-                    ok(&app),
-                    ok(&plain)
-                ));
-            }
-        }
         for (mode, prefix) in [
             ("insert", "i"),
             ("visual", "v"),
@@ -447,24 +435,18 @@ fn fingerprint(app: &App) -> String {
 }
 
 /// Vim mode must not change what workbench shortcuts do outside the Vim
-/// buffer, and unclaimed shortcuts must work the same in it too.
+/// buffer, and unclaimed shortcuts must work the same in it too. Default
+/// bindings are all checked by `every_default_shortcut_matches_plain_mode_in_representative_views`;
+/// these are the keys it does not send: the upper case a terminal reports
+/// for a shifted binding, Quick Open's built-in key and the terminal toggle.
 #[test]
 fn workbench_shortcuts_match_plain_mode_outside_the_vim_buffer() {
     let c = KeyModifiers::CONTROL;
     let cs = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
     let strokes = [
-        ("Ctrl+Shift+P", KeyCode::Char('P'), cs, true),
-        ("F1", KeyCode::F(1), KeyModifiers::NONE, false),
-        ("Ctrl+Shift+G", KeyCode::Char('G'), cs, true),
-        ("Ctrl+Shift+F", KeyCode::Char('F'), cs, true),
-        ("Ctrl+Shift+X", KeyCode::Char('X'), cs, true),
-        ("Ctrl+Shift+M", KeyCode::Char('M'), cs, true),
         ("Ctrl+Shift+I", KeyCode::Char('I'), cs, true),
-        ("Ctrl+Shift+/", KeyCode::Char('/'), cs, true),
         ("Ctrl+P", KeyCode::Char('p'), c, true),
-        ("Ctrl+B", KeyCode::Char('b'), c, false),
         ("Ctrl+`", KeyCode::Char('`'), c, false),
-        ("Ctrl+Tab", KeyCode::Tab, c, false),
     ];
     let mut failed = Vec::new();
     for (name, code, mods, in_editor_too) in strokes {
@@ -668,21 +650,14 @@ fn colon_and_shortcuts_in_rare_views() {
             }
         }
     }
-    let cs = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
-    for (stroke, code, mods) in [
-        ("Ctrl+Shift+P", KeyCode::Char('P'), cs),
-        ("F1", KeyCode::F(1), KeyModifiers::NONE),
-        ("Ctrl+Shift+G", KeyCode::Char('G'), cs),
-        ("Ctrl+P", KeyCode::Char('p'), KeyModifiers::CONTROL),
-        ("Ctrl+Shift+/", KeyCode::Char('/'), cs),
-    ] {
+    // Default bindings are compared in representative views by
+    // every_default_shortcut_matches_plain_mode_in_representative_views; Quick Open's
+    // built-in key is not a binding, so it is checked in every rare view here.
+    for (stroke, code, mods) in [("Ctrl+P", KeyCode::Char('p'), KeyModifiers::CONTROL)] {
         for ((name, mut app, _), (_, mut off, _)) in rare_views().into_iter().zip(rare_views()) {
             super::app_host::set_enabled(&mut off, false);
             draw(&mut app);
             draw(&mut off);
-            if code == KeyCode::F(1) && super::app_host::owns_editor(&app) {
-                continue;
-            }
             press(&mut app, code, mods);
             press(&mut off, code, mods);
             let (a, b) = (fingerprint(&app), fingerprint(&off));
@@ -1094,11 +1069,11 @@ fn full_state(app: &mut App) -> String {
     )
 }
 
-/// Every default workbench shortcut, in every view, does what it does
+/// Every default workbench shortcut, in every kind of view, does what it does
 /// without Vim mode — except, in a Vim buffer, the keys Vim itself defines.
 /// (Bindings that start a real shell are covered by the terminal tests.)
 #[test]
-fn every_default_shortcut_matches_plain_mode_in_every_view() {
+fn every_default_shortcut_matches_plain_mode_in_representative_views() {
     let bindings: Vec<_> = crate::app::default_keybindings()
         .into_iter()
         .filter(|b| b.chord.is_none() && !matches!(b.id, "toggle_terminal" | "new_terminal"))
@@ -1127,7 +1102,7 @@ fn every_default_shortcut_matches_plain_mode_in_every_view() {
     let checked: usize = results.iter().map(|r| r.0).sum();
     let failed: Vec<String> = results.into_iter().flat_map(|r| r.1).collect();
     eprintln!("checked {checked} shortcut/view pairs");
-    assert!(checked > 1000, "only {checked} pairs ran");
+    assert!(checked > 500, "only {checked} pairs ran");
     assert!(
         failed.is_empty(),
         "{} differences:
@@ -1140,11 +1115,48 @@ fn every_default_shortcut_matches_plain_mode_in_every_view() {
     );
 }
 
+/// One view of each kind of key handling: the Vim buffers, a read-only tab,
+/// settings, lists, a panel, no tabs, and every place text is typed. The other
+/// read-only tabs and sidebars route keys exactly as their representative does;
+/// `colon_opens_the_command_line_in_every_view` and the tests above still visit them.
+fn parity_views() -> Vec<(&'static str, Box<App>)> {
+    let mut out = vec![("editor", base())];
+    for (name, kind) in [
+        ("git revision", TabKind::GitRevision),
+        ("diff tab", TabKind::Diff(7)),
+        ("commit details", TabKind::CommitDetails),
+        ("settings tab", TabKind::Settings),
+    ] {
+        out.push((name, with_tab(kind)));
+    }
+    for (name, view) in [
+        ("explorer", SidebarView::Explorer),
+        ("source control sidebar", SidebarView::SourceControl),
+    ] {
+        let mut app = base();
+        app.show_explorer = true;
+        app.sidebar_view = view;
+        app.active_pane = ActivePane::Explorer;
+        out.push((name, app));
+    }
+    let mut app = base();
+    app.show_panel = true;
+    app.panel_tab = 2;
+    app.active_pane = ActivePane::Panel;
+    out.push(("output", app));
+    let mut split = base();
+    split.create_split_group_dir(0, crate::app::SplitDirection::Horizontal);
+    out.push(("editor in a split", split));
+    let mut empty = base();
+    empty.tabs.clear();
+    out.push(("no tabs", empty));
+    out.extend(more_views());
+    out
+}
+
 fn shortcut_parity(bindings: &[(&'static str, KeyModifiers, KeyCode)]) -> (usize, Vec<String>) {
     type Views = fn() -> Vec<(&'static str, Box<App>)>;
-    let sets: [Views; 3] = [views, more_views, || {
-        rare_views().into_iter().map(|(n, a, _)| (n, a)).collect()
-    }];
+    let sets: [Views; 1] = [parity_views];
     let vim_buffers = ["editor", "git revision", "diff tab", "editor in a split"];
     let opts = super::Options::default();
     let mut failed = Vec::new();

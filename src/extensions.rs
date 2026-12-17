@@ -55,17 +55,25 @@ pub(crate) fn test_extension_module(
     if !Engine::same(engine, test_extension_engine()) {
         return wasmtime::Module::new(engine, bytes);
     }
-    static MODULES: std::sync::OnceLock<std::sync::Mutex<HashMap<Vec<u8>, wasmtime::Module>>> =
+    // One slot per module: tests of different extensions compile in parallel
+    // instead of queueing behind one lock, and each module compiles once.
+    type Slot = std::sync::Arc<std::sync::Mutex<Option<wasmtime::Module>>>;
+    static MODULES: std::sync::OnceLock<std::sync::Mutex<HashMap<Vec<u8>, Slot>>> =
         std::sync::OnceLock::new();
-    let mut modules = MODULES
+    let slot = MODULES
         .get_or_init(Default::default)
         .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    if let Some(module) = modules.get(bytes) {
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(bytes.to_vec())
+        .or_default()
+        .clone();
+    let mut cached = slot.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(module) = &*cached {
         return Ok(module.clone());
     }
+    // A failed compile leaves the slot empty, so its error is reported again.
     let module = wasmtime::Module::new(engine, bytes)?;
-    modules.insert(bytes.to_vec(), module.clone());
+    *cached = Some(module.clone());
     Ok(module)
 }
 
