@@ -273,6 +273,7 @@ fn cpp_wasm_fuel_on_real_project() {
     let scan = super::projects::scan_folder(&project, &project, &patterns, &stopped).unwrap();
     let mut total = 0usize;
     let mut worst_update = (0u64, String::new());
+    let mut slowest = (Duration::ZERO, 0usize, String::new());
     let start = Instant::now();
     let mut files = Vec::new();
     for path in &scan.paths {
@@ -284,7 +285,11 @@ fn cpp_wasm_fuel_on_real_project() {
         }
         total += text.len();
         let uri = url::Url::from_file_path(path).unwrap().to_string();
+        let t = Instant::now();
         guest.update(&uri, None, None, &text).unwrap();
+        if t.elapsed() > slowest.0 {
+            slowest = (t.elapsed(), text.len(), path.display().to_string());
+        }
         if guest.last_fuel > worst_update.0 {
             worst_update = (guest.last_fuel, path.display().to_string());
         }
@@ -297,6 +302,12 @@ fn cpp_wasm_fuel_on_real_project() {
         start.elapsed(),
         worst_update.0 as f64 / 1e6,
         worst_update.1
+    );
+    println!(
+        "slowest update {:.2?} for {} KiB {}",
+        slowest.0,
+        slowest.1 >> 10,
+        slowest.2
     );
     // The largest sources first, then headers for header-only projects.
     files.sort_by_key(|f| {
@@ -393,8 +404,11 @@ fn cpp_wasm_fuel_on_real_project() {
 
 /// How soon an opened file of a large workspace is answered, through the real
 /// worker: its own requests come before the rest of the workspace is read,
-/// and a workspace-wide request waits for all of it. Run with
-/// `VTCODE_CPP_DIR=<extension> VTCODE_CPP_PROJECT=<folder> VTCODE_CPP_FILE=<file in it>`.
+/// requests made every 100 ms while it is read are not held up by a large
+/// file, its diagnostics come before the rest, and a workspace-wide request
+/// waits for all of it. Run with
+/// `VTCODE_CPP_DIR=<extension> VTCODE_CPP_PROJECT=<folder> VTCODE_CPP_FILE=<file in it>`,
+/// and `VTCODE_CPP_BUSY_MS` for how long requests keep coming (3000).
 #[test]
 #[ignore = "requires VTCODE_CPP_DIR, VTCODE_CPP_PROJECT and VTCODE_CPP_FILE"]
 fn cpp_wasm_open_file_first() {
@@ -441,6 +455,46 @@ fn cpp_wasm_open_file_first() {
         a.lsp_manager.active_hover_id.is_none()
     });
     let hovered = opened.elapsed();
+    // Busy input: large background files must wait.
+    let mut slowest = Duration::ZERO;
+    let mut diagnosed = None;
+    let busy = Instant::now();
+    let busy_for = std::env::var("VTCODE_CPP_BUSY_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(Duration::from_secs(3), Duration::from_millis);
+    while busy.elapsed() < busy_for {
+        let sent = Instant::now();
+        while !app.lsp_manager.request_hover(&file, line, col) {
+            app.lsp_manager.poll();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        wait(&mut app, "hover", |a| {
+            a.lsp_manager.active_hover_id.is_none()
+        });
+        slowest = slowest.max(sent.elapsed());
+        while sent.elapsed() < Duration::from_millis(100) {
+            app.lsp_manager.poll();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    // A pause lets the diagnostics through.
+    let messages = |a: &App| -> Vec<String> {
+        let found = a.lsp_manager.diagnostics.get(&file).into_iter().flatten();
+        found
+            .map(|d| format!("{}: {}", d.line + 1, d.message))
+            .collect()
+    };
+    let mut early = Vec::new();
+    let paused = Instant::now();
+    while paused.elapsed() < Duration::from_secs(2) {
+        app.lsp_manager.poll();
+        if diagnosed.is_none() && app.lsp_manager.diagnostics.contains_key(&file) {
+            diagnosed = Some(opened.elapsed());
+            early = messages(&app);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert!(app.lsp_manager.request_references(&file, line, col));
     let start = Instant::now();
     while !app.lsp_manager.references_dirty {
@@ -452,6 +506,15 @@ fn cpp_wasm_open_file_first() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let referenced = opened.elapsed();
+    let settle = Instant::now();
+    while settle.elapsed() < Duration::from_secs(2) {
+        app.lsp_manager.poll();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    println!(
+        "slowest hover while busy {slowest:.2?}; diagnostics after {diagnosed:.2?}: {early:?} first, {:?} once all is read",
+        messages(&app)
+    );
     println!(
         "{}:{}:{}: hover after {hovered:.2?}, references (whole workspace read) after {referenced:.2?}, {} references",
         file.display(),

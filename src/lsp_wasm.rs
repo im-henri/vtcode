@@ -258,11 +258,44 @@ struct Sources {
     reported: (usize, usize),
     /// Folders checked for links during the current indexing pass.
     checks: projects::SourceChecks,
+    /// Contents of large files read while input was busy, kept until they
+    /// are parsed: a remote workspace would fetch them again.
+    waiting: HashMap<PathBuf, String>,
 }
+
+impl Sources {
+    fn wait(&mut self, path: PathBuf, text: String) {
+        let held: usize = self.waiting.values().map(String::len).sum();
+        if held + text.len() <= MAX_INDEX {
+            self.waiting.insert(path, text);
+        }
+    }
+}
+
+/// A file at least this large is parsed in the background only once input
+/// pauses for `INDEX_QUIET`: one parse cannot be interrupted, and a 5 MiB
+/// file holds the worker for about 0.2 s.
+const BIG_SOURCE: usize = 256 << 10;
+/// Longer than `DIAGNOSTIC_DELAY`, so the focused document's diagnostics go
+/// before a large background file.
+const INDEX_QUIET: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// How long one turn of background indexing may hold the worker while no
 /// request waits.
 const INDEX_SLICE: std::time::Duration = std::time::Duration::from_millis(12);
+
+/// A workspace file taken from the queue.
+struct Item {
+    path: PathBuf,
+    uri: String,
+    /// The guest holds contents from before a rescan.
+    held: bool,
+    /// Bytes counted for its earlier contents.
+    previous: Option<usize>,
+    chained: bool,
+    /// Contents read earlier and put back.
+    waiting: Option<String>,
+}
 
 /// How far `read_queued` reads.
 #[derive(Clone, Copy)]
@@ -270,7 +303,8 @@ enum Until {
     /// The files the focused document includes.
     Urgent,
     Empty,
-    Slice,
+    /// One turn between requests; `true` also reads large files.
+    Slice(bool),
 }
 
 /// Requests whose answers span the workspace wait until every file is read:
@@ -562,7 +596,9 @@ impl Worker {
     }
 
     /// Pull diagnostics for edited documents while the queue is idle and
-    /// publish them. Stops early when new input arrives.
+    /// publish them. Stops early when new input arrives. `early` publishes
+    /// only the focused document's, before the rest of the workspace is read,
+    /// without those on include lines: their target may be unread.
     fn publish_diagnostics(
         &self,
         guest: &mut Guest,
@@ -570,12 +606,16 @@ impl Worker {
         dirty: &mut Vec<String>,
         published: &mut HashSet<String>,
         rx: &outbound::Receiver,
+        early: bool,
     ) -> Result<()> {
         if let Some(i) = dirty.iter().position(|uri| *uri == sources.focus) {
             let focus = dirty.remove(i);
             dirty.insert(0, focus);
         }
         while !dirty.is_empty() && rx.is_idle() && !self.stopped.is_cancelled() {
+            if early && dirty[0] != sources.focus {
+                return Ok(());
+            }
             let uri = dirty.remove(0);
             let Some((version, text)) = sources.open.get(&uri) else {
                 continue;
@@ -592,6 +632,13 @@ impl Worker {
             let result = guest.call_with(&serde_json::to_vec(&request)?, &[], fuel)?;
             guest.pending_parse_bytes = 0;
             let mut items = result["items"].as_array().cloned().unwrap_or_default();
+            if early {
+                items.retain(|item| {
+                    let line = item["range"]["start"]["line"].as_u64().unwrap_or(0) as usize;
+                    line >= text.len_lines()
+                        || queue::include_paths(&text.line(line).to_string()).is_empty()
+                });
+            }
             items.truncate(1000);
             if items.is_empty() && !published.remove(&uri) {
                 continue;
@@ -621,6 +668,10 @@ impl Worker {
     /// Queue workspace files to read between requests.
     fn enqueue(&self, sources: &mut Sources, paths: Vec<PathBuf>) {
         if self.provider.workspace_files {
+            // A file queued again may have changed since it was read.
+            for path in &paths {
+                sources.waiting.remove(path);
+            }
             sources.queue.push(paths);
         }
     }
@@ -642,10 +693,15 @@ impl Worker {
             if self.stopped.is_cancelled() {
                 return Ok(());
             }
+            let big = match until {
+                Until::Urgent => false,
+                Until::Empty => true,
+                Until::Slice(big) => big,
+            };
             let more = match until {
                 Until::Urgent => sources.queue.has_urgent(),
                 Until::Empty => !sources.queue.is_empty(),
-                Until::Slice => !sources.queue.is_empty() && started.elapsed() < INDEX_SLICE,
+                Until::Slice(_) => sources.queue.ready(big) && started.elapsed() < INDEX_SLICE,
             };
             if !more {
                 return Ok(());
@@ -656,7 +712,7 @@ impl Worker {
             let batch = if self.remote.is_some() { 64 } else { 1 };
             let mut items = Vec::new();
             while items.len() < batch
-                && let Some((path, chained)) = sources.queue.pop()
+                && let Some((path, chained)) = sources.queue.pop(big)
             {
                 if !path.starts_with(&self.root)
                     || (self.remote.is_some()
@@ -677,7 +733,15 @@ impl Worker {
                 }
                 let previous = sources.disk.remove(&uri);
                 sources.bytes -= previous.unwrap_or_default();
-                items.push((path, uri, held || previous.is_some(), chained));
+                let waiting = sources.waiting.remove(&path);
+                items.push(Item {
+                    path,
+                    uri,
+                    held,
+                    previous,
+                    chained,
+                    waiting,
+                });
             }
             // A remote reply may stop early to fit one frame: ask again from
             // the first file it left out.
@@ -687,11 +751,18 @@ impl Worker {
                 let source = if sources.disk.len() == MAX_FILES || budget == 0 {
                     sources.truncated = true;
                     Source::Skipped
+                } else if let Some(text) = items[i].waiting.take() {
+                    if text.len() <= budget {
+                        Source::Text(text)
+                    } else {
+                        Source::Skipped
+                    }
                 } else if let Some(remote) = &self.remote {
                     if fetched.len() == 0 {
+                        let rest = items[i..].iter().filter(|item| item.waiting.is_none());
                         fetched = remote
                             .language_sources(
-                                items[i..].iter().map(|item| item.0.as_path()),
+                                rest.map(|item| item.path.as_path()),
                                 &self.patterns,
                                 budget,
                                 &self.stopped,
@@ -700,7 +771,7 @@ impl Worker {
                     }
                     fetched.next().context("missing remote language source")?
                 } else {
-                    let path = &items[i].0;
+                    let path = &items[i].path;
                     let read = projects::read_source_with(
                         &self.root,
                         path,
@@ -714,14 +785,31 @@ impl Worker {
                         None => Source::Missing,
                     }
                 };
-                let (path, uri, previous, chained) = &items[i];
+                let item = &items[i];
+                // A large file nothing waits for goes back until input
+                // pauses, as if it had not been taken.
+                let source = match source {
+                    Source::Text(text) if text.len() >= BIG_SOURCE && !big && !item.chained => {
+                        if let Some(len) = item.previous {
+                            sources.disk.insert(item.uri.clone(), len);
+                            sources.bytes += len;
+                        }
+                        if item.held {
+                            sources.queue.previous.insert(item.uri.clone());
+                        }
+                        sources.wait(item.path.clone(), text);
+                        sources.queue.defer(item.path.clone());
+                        continue;
+                    }
+                    source => source,
+                };
                 self.apply_source(
                     guest,
                     sources,
-                    path,
-                    uri.clone(),
-                    *previous,
-                    *chained,
+                    &item.path,
+                    item.uri.clone(),
+                    item.held || item.previous.is_some(),
+                    item.chained,
                     source,
                 )?;
             }
@@ -996,6 +1084,7 @@ impl Worker {
         stale.extend(std::mem::take(&mut sources.queue.previous));
         sources.bytes = 0;
         sources.queue.clear();
+        sources.waiting.clear();
         sources.checks.clear();
         // Settings first, so the first parse of each source already uses them.
         self.send_config(guest, sources)?;
@@ -1045,46 +1134,79 @@ impl Worker {
                 }
             }
         };
+        // Documents whose diagnostics were published before every file was
+        // read, to check again once it is.
+        let mut provisional: HashSet<String> = HashSet::new();
         let mut last_slice = std::time::Instant::now();
+        let mut last_input = std::time::Instant::now();
         loop {
+            if sources.queue.is_empty() {
+                for uri in provisional.drain() {
+                    if sources.open.contains_key(&uri) && !dirty.contains(&uri) {
+                        dirty.push(uri);
+                    }
+                }
+            }
+            if self.stopped.is_cancelled() {
+                break;
+            }
+            // Diagnostics wait for the whole index, as an unread header would
+            // look like a missing include. The focused document's go first,
+            // ahead of the rest of the workspace, once what it includes is
+            // read.
+            let early = !sources.queue.is_empty()
+                && dirty.contains(&sources.focus)
+                && sources.queue.focus_complete();
+            let check = diagnostics && !dirty.is_empty() && (sources.queue.is_empty() || early);
+            if check && rx.is_idle() && last_input.elapsed() >= DIAGNOSTIC_DELAY {
+                if early {
+                    provisional.insert(sources.focus.clone());
+                }
+                let outcome = self.publish_diagnostics(
+                    &mut guest,
+                    &sources,
+                    &mut dirty,
+                    &mut published,
+                    &rx,
+                    early,
+                );
+                if let Err(error) = outcome {
+                    dirty.clear();
+                    restarts += 1;
+                    let init = init.as_deref().context("missing initialize")?;
+                    if restarts > MAX_RESTARTS {
+                        return Err(error);
+                    }
+                    self.restart(&mut guest, &mut sources, init)?;
+                }
+                continue;
+            }
             // Workspace files are read between requests. A steady stream of
-            // requests still leaves a turn for them now and then.
-            if !sources.queue.is_empty() && (rx.is_idle() || last_slice.elapsed() > 4 * INDEX_SLICE)
+            // requests still leaves a turn for them now and then; large
+            // files wait for a pause.
+            let big = rx.is_idle() && last_input.elapsed() >= INDEX_QUIET;
+            if sources.queue.ready(big) && (rx.is_idle() || last_slice.elapsed() > 4 * INDEX_SLICE)
             {
-                self.read_queued(&mut guest, &mut sources, Until::Slice)?;
+                self.read_queued(&mut guest, &mut sources, Until::Slice(big))?;
                 last_slice = std::time::Instant::now();
                 if sources.queue.is_empty() {
                     self.indexed(&mut sources);
                 }
-                if self.stopped.is_cancelled() {
-                    break;
-                }
                 continue;
             }
-            // Diagnostics wait for the whole index: an unread header would
-            // look like a missing include.
-            let message = if diagnostics && !dirty.is_empty() && sources.queue.is_empty() {
-                match rx.recv_timeout(DIAGNOSTIC_DELAY) {
+            // Wait for input, or until diagnostics or a large file are due.
+            let mut wait = None;
+            if check {
+                wait = Some(DIAGNOSTIC_DELAY.saturating_sub(last_input.elapsed()));
+            }
+            if !sources.queue.is_empty() {
+                let pause = INDEX_QUIET.saturating_sub(last_input.elapsed());
+                wait = Some(wait.map_or(pause, |w: std::time::Duration| w.min(pause)));
+            }
+            let message = if let Some(wait) = wait {
+                match rx.recv_timeout(wait) {
                     Ok(Some(message)) => message,
-                    Ok(None) => {
-                        let outcome = self.publish_diagnostics(
-                            &mut guest,
-                            &sources,
-                            &mut dirty,
-                            &mut published,
-                            &rx,
-                        );
-                        if let Err(error) = outcome {
-                            dirty.clear();
-                            restarts += 1;
-                            let init = init.as_deref().context("missing initialize")?;
-                            if restarts > MAX_RESTARTS {
-                                return Err(error);
-                            }
-                            self.restart(&mut guest, &mut sources, init)?;
-                        }
-                        continue;
-                    }
+                    Ok(None) => continue,
                     Err(_) => break,
                 }
             } else {
@@ -1093,6 +1215,7 @@ impl Worker {
                     Err(_) => break,
                 }
             };
+            last_input = std::time::Instant::now();
             if self.stopped.is_cancelled() {
                 break;
             }

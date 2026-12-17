@@ -3,6 +3,8 @@
 //! focused document includes, transitively, and its header or source
 //! counterpart go before the rest; the rest go nearest folder first, which
 //! also decides what fits when the workspace exceeds the index budget.
+//! Large files the focus does not need wait until input pauses: one parse
+//! cannot be interrupted by a keystroke.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -23,7 +25,14 @@ pub(crate) struct IndexQueue {
     by_stem: HashMap<String, Vec<PathBuf>>,
     /// Paths read for the focus, whose own includes are followed.
     chained: HashSet<PathBuf>,
+    /// The focus includes more files than `MAX_CHAINED`.
+    capped: bool,
+    /// Large files put back until input pauses, still pending.
+    big: VecDeque<PathBuf>,
+    deferred: HashSet<PathBuf>,
     focus: Option<PathBuf>,
+    /// What the focused document includes, for files queued after it.
+    focus_includes: Vec<String>,
     /// Paths whose old contents the guest still holds from before a rescan.
     pub(crate) previous: HashSet<String>,
     /// A document request was answered before every file was read.
@@ -35,14 +44,41 @@ impl IndexQueue {
         self.pending.is_empty()
     }
 
+    /// Whether `pop` has something to give: deferred large files only when
+    /// `big` allows them.
+    pub(crate) fn ready(&self, big: bool) -> bool {
+        if big {
+            !self.pending.is_empty()
+        } else {
+            self.pending.len() > self.deferred.len()
+        }
+    }
+
+    /// Every file the focused document includes is read, as far as its
+    /// include chain was followed.
+    pub(crate) fn focus_complete(&mut self) -> bool {
+        !self.has_urgent() && !self.capped
+    }
+
+    /// Put back a large file taken by `pop`, until `pop` is allowed large
+    /// files again.
+    pub(crate) fn defer(&mut self, path: PathBuf) {
+        self.pending.insert(path.clone());
+        if self.deferred.insert(path.clone()) {
+            self.big.push_back(path);
+        }
+    }
+
     /// Forget every queued path. Contents the guest holds from before stay
     /// listed in `previous` until the caller closes them.
     pub(crate) fn clear(&mut self) {
         let previous = std::mem::take(&mut self.previous);
         let focus = self.focus.take();
+        let focus_includes = std::mem::take(&mut self.focus_includes);
         *self = Self {
             previous,
             focus,
+            focus_includes,
             ..Self::default()
         };
     }
@@ -74,6 +110,9 @@ impl IndexQueue {
         }
         if let Some(focus) = self.focus.clone() {
             self.promote_focus(&focus);
+            let includes = std::mem::take(&mut self.focus_includes);
+            self.promote_includes(&focus, &includes);
+            self.focus_includes = includes;
         }
         // Taken paths are no longer needed at the front.
         if self.next > 4096 && self.next * 2 > self.order.len() {
@@ -86,10 +125,16 @@ impl IndexQueue {
     /// open contents when known; a document read from disk is followed when
     /// its turn comes.
     pub(crate) fn set_focus(&mut self, path: &Path, text: Option<&str>) {
+        if self.focus.as_deref() != Some(path) {
+            self.focus_includes.clear();
+        }
         self.focus = Some(path.to_owned());
         self.promote_focus(path);
         if let Some(text) = text {
-            self.promote_includes(path, text);
+            self.focus_includes = include_paths(text);
+            let includes = std::mem::take(&mut self.focus_includes);
+            self.promote_includes(path, &includes);
+            self.focus_includes = includes;
         }
     }
 
@@ -117,11 +162,11 @@ impl IndexQueue {
         }
     }
 
-    /// Promote the files that `text`, the contents of `from`, includes.
-    fn promote_includes(&mut self, from: &Path, text: &str) {
+    /// Promote the files that `from` includes.
+    fn promote_includes(&mut self, from: &Path, includes: &[String]) {
         let Some(dir) = from.parent() else { return };
-        for include in include_paths(text) {
-            let Some(name) = file_name(Path::new(&include)) else {
+        for include in includes {
+            let Some(name) = file_name(Path::new(include)) else {
                 continue;
             };
             let suffix = include.to_ascii_lowercase();
@@ -140,9 +185,15 @@ impl IndexQueue {
     }
 
     fn chain(&mut self, path: PathBuf) {
-        if self.chained.len() < MAX_CHAINED && self.chained.insert(path.clone()) {
-            self.urgent.push_back(path);
+        if self.chained.contains(&path) {
+            return;
         }
+        if self.chained.len() >= MAX_CHAINED {
+            self.capped = true;
+            return;
+        }
+        self.chained.insert(path.clone());
+        self.urgent.push_back(path);
     }
 
     /// Whether files the focused document needs are still unread.
@@ -156,17 +207,23 @@ impl IndexQueue {
         false
     }
 
-    /// The next path to read. `true` marks one read for the focus: pass its
-    /// contents to `read`.
-    pub(crate) fn pop(&mut self) -> Option<(PathBuf, bool)> {
+    /// The next path to read; deferred large files only when `big`. `true`
+    /// marks one read for the focus: pass its contents to `read`.
+    pub(crate) fn pop(&mut self, big: bool) -> Option<(PathBuf, bool)> {
         while let Some(path) = self.urgent.pop_front() {
-            if self.pending.remove(&path) {
+            if self.take(&path) {
                 return Some((path, true));
             }
         }
         while let Some(path) = self.order.get(self.next).cloned() {
             self.next += 1;
-            if self.pending.remove(&path) {
+            if self.take(&path) {
+                let chained = self.chained.contains(&path);
+                return Some((path, chained));
+            }
+        }
+        while big && let Some(path) = self.big.pop_front() {
+            if self.take(&path) {
                 let chained = self.chained.contains(&path);
                 return Some((path, chained));
             }
@@ -174,11 +231,16 @@ impl IndexQueue {
         None
     }
 
+    fn take(&mut self, path: &Path) -> bool {
+        self.deferred.remove(path);
+        self.pending.remove(path)
+    }
+
     /// A path taken by `pop` was read: follow its includes when it was read
     /// for the focus.
     pub(crate) fn read(&mut self, path: &Path, chained: bool, text: &str) {
         if chained {
-            self.promote_includes(path, text);
+            self.promote_includes(path, &include_paths(text));
         }
     }
 }
@@ -269,7 +331,7 @@ mod tests {
 
     fn drain(q: &mut IndexQueue, texts: &HashMap<PathBuf, &str>) -> Vec<PathBuf> {
         let mut out = Vec::new();
-        while let Some((path, chained)) = q.pop() {
+        while let Some((path, chained)) = q.pop(false) {
             if let Some(text) = texts.get(&path) {
                 q.read(&path, chained, text);
             }
@@ -341,13 +403,65 @@ mod tests {
         assert!(!q.has_urgent());
         q.set_focus(&root.join("b.c"), Some("#include \"x.h\"\n"));
         assert!(q.has_urgent());
-        assert_eq!(q.pop(), Some((root.join("b.c"), true)));
+        assert_eq!(q.pop(false), Some((root.join("b.c"), true)));
         assert!(q.has_urgent());
-        assert_eq!(q.pop(), Some((root.join("inc/x.h"), true)));
+        assert_eq!(q.pop(false), Some((root.join("inc/x.h"), true)));
         assert!(!q.has_urgent());
-        assert_eq!(q.pop(), Some((root.join("a.c"), false)));
-        assert_eq!(q.pop(), Some((root.join("inc/y.h"), false)));
-        assert_eq!(q.pop(), None);
+        assert_eq!(q.pop(false), Some((root.join("a.c"), false)));
+        assert_eq!(q.pop(false), Some((root.join("inc/y.h"), false)));
+        assert_eq!(q.pop(false), None);
+    }
+
+    #[test]
+    fn deferred_files_wait_for_permission_and_urgency_overrides() {
+        let root = Path::new("/w");
+        let mut q = IndexQueue::default();
+        q.push(paths(root, &["big.c", "big.h", "small.c"]));
+        let (big, _) = q.pop(false).unwrap();
+        assert_eq!(big, root.join("big.c"));
+        q.defer(big.clone());
+        let (header, _) = q.pop(false).unwrap();
+        q.defer(header);
+        assert_eq!(q.pop(false), Some((root.join("small.c"), false)));
+        // Only deferred files are left.
+        assert!(!q.ready(false) && q.ready(true) && !q.is_empty());
+        assert_eq!(q.pop(false), None);
+        // The focus needs big.h: it is urgent again, deferred or not.
+        q.set_focus(&root.join("main.c"), Some("#include \"big.h\"\n"));
+        assert!(!q.focus_complete());
+        assert_eq!(q.pop(false), Some((root.join("big.h"), true)));
+        assert!(q.focus_complete());
+        assert_eq!(q.pop(true), Some((big, false)));
+        assert!(q.is_empty() && !q.ready(true));
+    }
+
+    #[test]
+    fn includes_queued_after_the_focus_are_promoted() {
+        let root = Path::new("/w");
+        let mut q = IndexQueue::default();
+        q.set_focus(&root.join("main.c"), Some("#include \"late.h\"\n"));
+        assert!(q.focus_complete());
+        q.push(paths(root, &["a.c", "late.h"]));
+        assert!(!q.focus_complete());
+        assert_eq!(q.pop(false), Some((root.join("late.h"), true)));
+        assert!(q.focus_complete());
+    }
+
+    #[test]
+    fn a_capped_include_chain_is_not_complete() {
+        let root = Path::new("/w");
+        let mut q = IndexQueue::default();
+        let names: Vec<String> = (0..=MAX_CHAINED).map(|i| format!("h{i}.h")).collect();
+        q.push(names.iter().map(|n| root.join(n)));
+        let text: String = names
+            .iter()
+            .map(|n| format!("#include \"{n}\"\n"))
+            .collect();
+        q.set_focus(&root.join("main.c"), Some(&text));
+        while q.has_urgent() {
+            q.pop(false);
+        }
+        assert!(!q.focus_complete());
     }
 
     #[test]
@@ -359,8 +473,8 @@ mod tests {
             &["p/main.c", "q/main.c", "p/sub/main.h", "q/main.h"],
         ));
         q.set_focus(&root.join("p/main.c"), None);
-        assert_eq!(q.pop(), Some((root.join("p/main.c"), true)));
-        assert_eq!(q.pop(), Some((root.join("p/sub/main.h"), true)));
+        assert_eq!(q.pop(false), Some((root.join("p/main.c"), true)));
+        assert_eq!(q.pop(false), Some((root.join("p/sub/main.h"), true)));
         assert!(!q.has_urgent());
     }
 
