@@ -1,10 +1,15 @@
-//! Editing the working-tree side of an unstaged Source Control diff.
+//! Editing the right side of Source Control diffs, as VS Code allows.
 //!
-//! A diff tab never owns unsaved text. Its editor is another view of the
-//! file's shared document, like a split of a file tab, and the first edit made
-//! while no file tab is open opens one in the background. Saving, closing,
-//! session recovery, language servers and external reloads then keep their
-//! ordinary file-tab rules, and the comparison follows the buffer.
+//! Unstaged: an unstaged diff never owns unsaved text. Its editor is another
+//! view of the file's shared document, like a split of a file tab, and the
+//! first edit made while no file tab is open opens one in the background.
+//! Saving, closing, session recovery, language servers and external reloads
+//! then keep their ordinary file-tab rules, and the comparison follows the
+//! buffer.
+//!
+//! Staged: the right side is the staged text itself. Its edits are unsaved
+//! changes of the tab (`Tab::index_edit`), and saving writes them into the Git
+//! index without touching the working tree, locally or over SSH.
 use super::*;
 
 /// A tab position: `None` is the focused group, whose tabs live in `App::tabs`.
@@ -39,20 +44,34 @@ impl App {
             }
         }
         let mut diffs = Vec::new();
+        let mut staged = Vec::new();
         for &at in &locations {
             let tab = self.tab_at(at);
-            if let TabKind::Diff(id) = tab.kind
-                && self
-                    .diff_tabs
-                    .source_control
-                    .get(&id)
-                    .is_some_and(|origin| !origin.staged && !origin.loading_preview)
-                && !diffs.iter().any(|&(_, other)| other == id)
-            {
+            let TabKind::Diff(id) = tab.kind else {
+                continue;
+            };
+            let Some(origin) = self.diff_tabs.source_control.get(&id) else {
+                continue;
+            };
+            if origin.loading_preview {
+                continue;
+            }
+            if origin.staged {
+                // Every view of a staged diff guards its unsaved index text.
+                staged.push((at, id));
+            } else if !diffs.iter().any(|&(_, other)| other == id) {
                 diffs.push((at, id));
             }
         }
         let mut dirty = false;
+        let mut seen = Vec::new();
+        for (at, id) in staged {
+            self.tab_at_mut(at).index_edit = true;
+            if !seen.contains(&id) {
+                seen.push(id);
+                dirty |= self.sync_index_diff_tab(at, id);
+            }
+        }
         for (at, id) in diffs {
             let (changed, inserted) = self.sync_editable_diff_tab(at, id, &locations);
             dirty |= changed;
@@ -265,5 +284,227 @@ impl App {
             .contains(&id)
             .then(|| self.editor().and_then(|editor| editor.file_path.clone()))
             .flatten()
+    }
+
+    /// A staged diff edits the staged text itself, as VS Code's staged editor
+    /// does: no file tab is involved, and saving writes the Git index.
+    fn sync_index_diff_tab(&mut self, at: Location, id: u64) -> bool {
+        let staged_blob = self
+            .diff_tabs
+            .source_control
+            .get(&id)
+            .and_then(|origin| origin.revisions)
+            .is_some_and(|revisions| revisions.index.is_some());
+        let editor = &self.tab_at(at).editor;
+        let version = editor.content_version;
+        // Edited text stays editable even if the file was unstaged meanwhile;
+        // saving then reports why it cannot be written.
+        if !editor.modified {
+            let editable = staged_blob
+                && !self.default_read_only
+                && !editor.bg_loading
+                && !editor.load_failed
+                && !editor.large_file_mode
+                && editor.encoding != "Binary";
+            self.tab_at_mut(at).editor.read_only = !editable;
+        }
+        self.diff_view_is_stale(id, version)
+    }
+
+    fn index_write(&self, tab: &Tab) -> Option<IndexWrite> {
+        let TabKind::Diff(diff) = tab.kind else {
+            return None;
+        };
+        if !tab.index_edit {
+            return None;
+        }
+        let path = tab.editor.file_path.clone()?;
+        Some(IndexWrite {
+            diff,
+            repository: self
+                .diff_tabs
+                .repository_for_tab(tab)
+                .map(Path::to_owned)
+                .or_else(|| self.repository_hint_for_path(&path)),
+            path,
+            rope: tab.editor.rope.clone(),
+            version: tab.editor.content_version,
+        })
+    }
+
+    /// Ctrl+S in a staged diff. Returns false when the focused tab is not one.
+    pub(crate) fn save_index_edit(&mut self) -> bool {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return false;
+        };
+        let Some(write) = self.index_write(tab) else {
+            return false;
+        };
+        if !tab.editor.modified {
+            return true;
+        }
+        if self.diff_tabs.index_writes.contains(&write.diff) {
+            self.notify("The staged version is still being saved");
+            return true;
+        }
+        self.diff_tabs.index_writes.insert(write.diff);
+        self.status_message = "Saving the staged version...".into();
+        let sender = self.background.sender.clone();
+        let remote = self.remote_workspace.clone();
+        self.background.spawn("git-write-index", move || {
+            let result = write.run(remote.as_ref(), None);
+            let _ = sender.send(crate::background::BackgroundResult::IndexWritten {
+                diff: write.diff,
+                version: write.version,
+                rope: write.rope,
+                path: write.path,
+                result,
+            });
+        });
+        true
+    }
+
+    /// Save unsaved staged edits before closing (`only`, a focused-group tab)
+    /// or quitting (every tab). The dialogs wait for this result.
+    pub(crate) fn save_index_edits_now(&mut self, only: Option<usize>) -> Result<(), String> {
+        let mut locations: Vec<Location> = match only {
+            Some(index) => vec![(None, index)],
+            None => (0..self.tabs.len()).map(|i| (None, i)).collect(),
+        };
+        if only.is_none() {
+            for (group, state) in self.groups.iter().enumerate() {
+                if group != self.active_group {
+                    locations.extend((0..state.tabs.len()).map(|i| (Some(group), i)));
+                }
+            }
+        }
+        let mut written: Vec<u64> = Vec::new();
+        for at in locations {
+            let tab = self.tab_at_mut(at);
+            tab.editor.refresh_document();
+            let tab = self.tab_at(at);
+            if !tab.has_unsaved_changes() {
+                continue;
+            }
+            let Some(write) = self.index_write(tab) else {
+                continue;
+            };
+            if written.contains(&write.diff) {
+                continue;
+            }
+            if self.diff_tabs.index_writes.contains(&write.diff) {
+                return Err("Wait for the staged version to finish saving".into());
+            }
+            let name = tab.editor.file_name().to_string();
+            write
+                .run(
+                    self.remote_workspace.as_ref(),
+                    Some(std::time::Duration::from_secs(30)),
+                )
+                .map_err(|error| format!("Could not save the staged version of {name}: {error}"))?;
+            written.push(write.diff);
+            self.mark_index_saved(write.diff, write.version, &write.rope);
+            self.after_index_write(write.path);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_index_write(
+        &mut self,
+        diff: u64,
+        version: u64,
+        rope: &ropey::Rope,
+        path: PathBuf,
+        result: Result<(), String>,
+    ) {
+        self.diff_tabs.index_writes.remove(&diff);
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into(),
+        );
+        match result {
+            Ok(()) => {
+                self.mark_index_saved(diff, version, rope);
+                self.after_index_write(path);
+                self.status_message = format!("Saved the staged version of {name}");
+            }
+            Err(error) => {
+                let message = format!(
+                    "Could not save the staged version of {name}: {error}. Your edits remain unsaved."
+                );
+                self.status_message.clone_from(&message);
+                self.notify_error(message);
+            }
+        }
+    }
+
+    fn mark_index_saved(&mut self, diff: u64, version: u64, rope: &ropey::Rope) {
+        for tab in self
+            .tabs
+            .iter_mut()
+            .chain(self.groups.iter_mut().flat_map(|group| &mut group.tabs))
+            .filter(|tab| tab.kind == TabKind::Diff(diff))
+        {
+            let editor = &mut tab.editor;
+            editor.refresh_document();
+            // Text typed while the write ran stays unsaved against what was written.
+            let current =
+                editor.content_version == version && crate::rope_changes::equal(&editor.rope, rope);
+            let saved = if current {
+                editor.rope.clone()
+            } else {
+                rope.clone()
+            };
+            let encoding = editor.encoding;
+            editor.record_saved_snapshot_with_encoding(saved, encoding);
+        }
+    }
+
+    /// The index changed: refresh status, gutters and both diffs of the file.
+    fn after_index_write(&mut self, path: PathBuf) {
+        if let Some(remote) = &self.remote_workspace {
+            remote.invalidate_git_sources();
+        }
+        self.refresh_source_control_async();
+        self.refresh_git_line_status_async();
+        self.explorer.invalidate_git_decorations();
+        self.refresh_explorer_tree_async();
+        self.refresh_source_control_diff_git_changed(&std::iter::once(path).collect());
+    }
+
+    pub(crate) fn index_write_pending(&self, tab: &Tab) -> bool {
+        matches!(tab.kind, TabKind::Diff(id) if self.diff_tabs.index_writes.contains(&id))
+    }
+}
+
+/// A staged diff's buffer on its way to the Git index.
+struct IndexWrite {
+    diff: u64,
+    path: PathBuf,
+    repository: Option<PathBuf>,
+    rope: ropey::Rope,
+    version: u64,
+}
+
+impl IndexWrite {
+    fn run(
+        &self,
+        remote: Option<&crate::remote::workspace::Workspace>,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<(), String> {
+        let text = self.rope.to_string();
+        match remote {
+            Some(remote) => {
+                if !remote.client.connected() {
+                    return Err("The remote connection is unavailable".into());
+                }
+                remote
+                    .write_index(&self.path, self.repository.as_deref(), text, timeout)
+                    .map_err(|error| error.to_string())
+            }
+            None => {
+                crate::git_diff_sources::write_index(&self.path, self.repository.as_deref(), &text)
+            }
+        }
     }
 }

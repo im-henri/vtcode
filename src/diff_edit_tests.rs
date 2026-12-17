@@ -173,15 +173,25 @@ fn discarding_the_file_tab_returns_the_diff_to_the_working_tree() {
 }
 
 #[test]
-fn staged_and_deleted_diffs_stay_read_only() {
+fn deleted_files_have_no_editable_side() {
     let mut f = Fixture::new(false);
-    f.stage(0, "staged\n");
-    let (staged_tab, _) = f.open(0, true);
+    // A staged deletion has no staged text to edit.
+    let repo = git2::Repository::open(&f.root).unwrap();
+    let mut index = repo.index().unwrap();
+    index.remove_path(Path::new("a.txt")).unwrap();
+    index.write().unwrap();
+    std::fs::remove_file(f.root.join("a.txt")).unwrap();
+    f.app.open_source_control_diff_in_repository(
+        &f.paths[0],
+        true,
+        true,
+        Some(f.app.explorer.root.clone()),
+    );
+    f.settle();
     f.app.sync_duplicate_file_tabs();
-    assert!(f.app.tabs[staged_tab].editor.read_only);
+    assert!(f.app.editor().unwrap().read_only);
     type_text(&mut f.app, "x");
-    assert!(file_tabs(&f.app, &f.paths[0]).is_empty());
-    assert_eq!(f.app.tabs[staged_tab].editor.rope.to_string(), "staged\n");
+    assert!(!f.app.tabs[f.app.active_tab].has_unsaved_changes());
 
     std::fs::remove_file(f.root.join("b.txt")).unwrap();
     f.app.open_source_control_diff_in_repository(
@@ -237,4 +247,160 @@ fn edited_diff_renders_as_unsaved_working_tree_beside_its_file_tab() {
     }
     assert!(after.contains("Working Tree (unsaved)"), "{after}");
     assert!(after.contains("new worktree"), "{after}");
+}
+
+impl Fixture {
+    fn staged_text(&self, file: usize) -> String {
+        let repo = git2::Repository::open(&self.root).unwrap();
+        let index = repo.index().unwrap();
+        let name = if file == 0 { "a.txt" } else { "b.txt" };
+        let entry = index.get_path(Path::new(name), 0).unwrap();
+        String::from_utf8(repo.find_blob(entry.id).unwrap().content().to_vec()).unwrap()
+    }
+
+    /// `git add`, recording the working file's stat data in the index.
+    fn add(&self, file: usize) {
+        let repo = git2::Repository::open(&self.root).unwrap();
+        let mut index = repo.index().unwrap();
+        index
+            .add_path(Path::new(if file == 0 { "a.txt" } else { "b.txt" }))
+            .unwrap();
+        index.write().unwrap();
+    }
+
+    fn saved_index(&mut self) {
+        self.app
+            .wait_for_background(Duration::from_secs(15), |app| {
+                app.diff_tabs.index_writes.is_empty()
+            });
+        self.settle();
+    }
+}
+
+#[test]
+fn staged_diff_edits_save_into_the_index_and_leave_the_working_tree() {
+    for remote in [false, true] {
+        let mut f = Fixture::new(remote);
+        f.stage(0, "staged\n");
+        let (tab, _) = f.open(0, true);
+        f.app.sync_duplicate_file_tabs();
+        assert!(!f.app.editor().unwrap().read_only, "remote: {remote}");
+
+        type_text(&mut f.app, "x");
+        // The edit belongs to the index: no file tab, but the tab is unsaved.
+        assert!(file_tabs(&f.app, &f.paths[0]).is_empty());
+        assert!(f.app.tabs[tab].has_unsaved_changes());
+        assert_eq!(f.app.unsaved_file_count(), 1);
+        f.compared();
+        assert!(shows(&f.app, '-', "original"));
+        assert!(shows(&f.app, '+', "xstaged"));
+
+        key(&mut f.app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        f.saved_index();
+        assert_eq!(f.staged_text(0), "xstaged\n", "remote: {remote}");
+        assert_eq!(f.read(0), "worktree\n");
+        assert!(!f.app.tabs[tab].has_unsaved_changes());
+        assert_eq!(f.app.active_tab, tab);
+
+        // The unstaged comparison now starts from the saved staged text.
+        f.open(0, false);
+        f.compared();
+        assert_eq!(f.app.compare_base_content.as_deref(), Some("xstaged\n"));
+    }
+}
+
+#[test]
+fn saving_staged_text_of_equal_size_still_shows_the_working_tree_change() {
+    let mut f = Fixture::new(false);
+    f.add(0);
+    let (_, _) = f.open(0, true);
+    f.app.sync_duplicate_file_tabs();
+    key(&mut f.app, KeyCode::Delete, KeyModifiers::NONE);
+    type_text(&mut f.app, "W");
+    key(&mut f.app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+    f.saved_index();
+    assert_eq!(f.staged_text(0), "Worktree\n");
+    // The old entry's stat data matched the file; it must not hide the change.
+    let repo = git2::Repository::open(&f.root).unwrap();
+    let status = repo.status_file(Path::new("a.txt")).unwrap();
+    assert!(status.contains(git2::Status::WT_MODIFIED), "{status:?}");
+    assert!(status.contains(git2::Status::INDEX_MODIFIED), "{status:?}");
+}
+
+#[test]
+fn staged_edits_survive_index_changes_and_close_asks_to_save() {
+    let mut f = Fixture::new(false);
+    f.stage(0, "staged\n");
+    let (tab, id) = f.open(0, true);
+    f.app.sync_duplicate_file_tabs();
+    type_text(&mut f.app, "mine ");
+
+    // Someone stages other text meanwhile: the buffer is kept, not replaced.
+    f.stage(0, "theirs\n");
+    f.app
+        .refresh_source_control_diff_git_changed(&[f.paths[0].clone()].into_iter().collect());
+    f.compared();
+    assert_eq!(f.app.editor().unwrap().rope.to_string(), "mine staged\n");
+    assert!(shows(&f.app, '+', "mine staged"));
+    assert!(f.app.tabs[tab].has_unsaved_changes());
+
+    // Closing asks first; Save writes the index (the last save wins).
+    f.app.close_tab(tab);
+    assert!(f.app.confirm_close_active);
+    crate::input_pickers::handle_confirm_close_key(&mut f.app, KeyCode::Char('y'));
+    assert!(!f.app.tabs.iter().any(|tab| tab.kind == TabKind::Diff(id)));
+    assert_eq!(f.staged_text(0), "mine staged\n");
+    assert_eq!(f.read(0), "worktree\n");
+
+    // Discarding leaves the index alone.
+    let (tab, _) = f.open(0, true);
+    f.app.sync_duplicate_file_tabs();
+    type_text(&mut f.app, "drop ");
+    f.app.close_tab(tab);
+    crate::input_pickers::handle_confirm_close_key(&mut f.app, KeyCode::Char('n'));
+    assert_eq!(f.staged_text(0), "mine staged\n");
+}
+
+#[test]
+fn quitting_saves_staged_edits_or_refuses_to_keep_them() {
+    let mut f = Fixture::new(false);
+    f.stage(0, "staged\n");
+    f.open(0, true);
+    f.app.sync_duplicate_file_tabs();
+    type_text(&mut f.app, "q");
+
+    f.app.exit_confirm_active = true;
+    let keep = KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE);
+    assert_eq!(
+        crate::input_dialogs::handle_exit_confirm_key(&mut f.app, keep),
+        Some(false)
+    );
+    assert!(
+        f.app
+            .modal
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("staged"))
+    );
+    assert!(!f.app.exit_keep_unsaved_quit);
+
+    crate::input_dialogs::save_text_documents_before_exit(&mut f.app).unwrap();
+    assert_eq!(f.staged_text(0), "qstaged\n");
+    assert_eq!(f.app.unsaved_file_count(), 0);
+}
+
+#[test]
+fn vim_write_quit_in_a_staged_diff_writes_the_index_not_the_file() {
+    let mut f = Fixture::new(false);
+    f.stage(0, "staged\n");
+    f.app.open_file(&f.paths[1]);
+    f.app.wait_for_background(Duration::from_secs(5), |app| {
+        !app.editor().unwrap().bg_loading
+    });
+    f.open(0, true);
+    f.app.sync_duplicate_file_tabs();
+    type_text(&mut f.app, "v");
+    crate::vim::app_host::act_on(&mut f.app, crate::vim::Act::WriteQuit { force: false }).unwrap();
+    assert_eq!(f.staged_text(0), "vstaged\n");
+    assert_eq!(f.read(0), "worktree\n");
 }

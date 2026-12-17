@@ -688,6 +688,31 @@ impl workspace::Workspace {
         Ok(stats)
     }
 
+    /// Replace a file's staged text on the remote host.
+    pub(crate) fn write_index(
+        &self,
+        key: &Path,
+        hint: Option<&Path>,
+        text: String,
+        timeout: Option<std::time::Duration>,
+    ) -> io::Result<()> {
+        let command = Command::WriteIndex {
+            file: self.remote_path(key)?,
+            repository: hint.map(|path| self.remote_path(path)).transpose()?,
+            text,
+        };
+        let reply = match timeout {
+            Some(timeout) => self.client.call_timeout(command, timeout)?,
+            None => self.client.call(command)?,
+        };
+        let Reply::GitAction(_) = reply else {
+            return Err(io::Error::other("Invalid staged save reply"));
+        };
+        // Gutter markers cache the old index blob.
+        self.invalidate_git_sources();
+        Ok(())
+    }
+
     pub(crate) fn git_diff_sources(
         &self,
         key: &Path,

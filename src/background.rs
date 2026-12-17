@@ -617,6 +617,14 @@ pub enum BackgroundResult {
         action: &'static str,
         result: Result<GitActionOutcome, String>,
     },
+    /// A staged diff's buffer was written as the file's staged version.
+    IndexWritten {
+        diff: u64,
+        version: u64,
+        rope: ropey::Rope,
+        path: PathBuf,
+        result: Result<(), String>,
+    },
     /// Local and remote branches collected without blocking the picker open.
     GitBranchesLoaded(Result<Vec<crate::app::GitBranchPickerItem>, String>),
     /// Potentially recursive Explorer mutation completed off-thread.

@@ -69,6 +69,8 @@ pub(crate) struct DiffTabs {
     recent: recent::Cache,
     // Unstaged views that share their file tab's document (see diff_edit.rs).
     linked: rustc_hash::FxHashSet<u64>,
+    // Staged diffs whose buffer is being written to the index.
+    index_writes: rustc_hash::FxHashSet<u64>,
 }
 
 struct SourceControlIdentity {
@@ -291,6 +293,7 @@ fn refresh_sources(
         sources.base.unwrap_or_default()
     };
     let target_read = request.staged
+        && !request.live
         && request
             .revisions
             .is_none_or(|known| known.index != sources.revisions.index);
@@ -1004,8 +1007,7 @@ impl App {
                     cache_current: version == Some(tab.editor.content_version)
                         && algorithm == self.diff_algorithm,
                     algorithm: self.diff_algorithm,
-                    live: !origin.staged
-                        && (self.diff_tabs.linked.contains(&id) || tab.editor.modified),
+                    live: tab.editor.modified || self.diff_tabs.linked.contains(&id),
                     version: tab.editor.content_version,
                 });
             }
@@ -1242,7 +1244,13 @@ impl App {
                         }
                         changed = true;
                     }
-                    origin.revisions = Some(prepared.revisions);
+                    let mut revisions = prepared.revisions;
+                    if staged && prepared.live {
+                        // Edited staged text still descends from the blob it
+                        // was read from; once clean, a newer index is read.
+                        revisions.index = origin.revisions.and_then(|known| known.index);
+                    }
+                    origin.revisions = Some(revisions);
                     if active && was_cached && self.status_message.starts_with("Updating diff:") {
                         self.status_message = format!(
                             "Opened diff: {}",
@@ -1955,6 +1963,7 @@ impl App {
             );
             let mut tab = Tab::new_file(editor);
             tab.kind = TabKind::Diff(self.diff_tabs.next_id);
+            tab.index_edit = staged;
             self.open_previewable_tab(tab, !preview && self.enable_preview_tabs);
             if let Some(cached) = cached {
                 let id = self.active_diff_tab_id().unwrap();

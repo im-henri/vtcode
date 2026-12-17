@@ -2353,6 +2353,8 @@ pub struct Tab {
     pub extension_view: Option<ExtensionViewTabRef>,
     pub(crate) file_search: crate::file_search::State,
     pub terminal_idx: Option<usize>,
+    /// A staged diff: edits are unsaved changes to the Git index.
+    pub(crate) index_edit: bool,
 }
 
 impl Tab {
@@ -2379,7 +2381,8 @@ impl Tab {
 
     /// Custom file editors participate in the same unsaved-change protection.
     pub(crate) fn has_unsaved_changes(&self) -> bool {
-        matches!(self.kind, TabKind::File | TabKind::ExtensionView) && self.editor.modified
+        (matches!(self.kind, TabKind::File | TabKind::ExtensionView) || self.index_edit)
+            && self.editor.modified
     }
 
     pub(crate) fn needs_close_confirmation(&self) -> bool {
@@ -2398,6 +2401,7 @@ impl Tab {
             extension_view: None,
             file_search: Default::default(),
             terminal_idx: None,
+            index_edit: false,
         }
     }
 

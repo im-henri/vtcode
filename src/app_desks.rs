@@ -1012,6 +1012,7 @@ impl App {
             extension_view: tab.extension_view.clone(),
             file_search: Default::default(),
             terminal_idx: tab.terminal_idx,
+            index_edit: tab.index_edit,
         }
     }
 

@@ -660,6 +660,24 @@ impl Service {
                 staged,
             } => hunk::sources(&self.root, file, repository, staged).map(Reply::HunkSources),
             Command::HunkAction(action) => hunk::execute(&self.root, action).map(Reply::GitAction),
+            Command::WriteIndex {
+                file,
+                repository,
+                text,
+            } => {
+                let file = file.resolve(&self.root)?;
+                let repository = repository
+                    .as_ref()
+                    .map(|path| path.resolve(&self.root))
+                    .transpose()?;
+                crate::git_diff_sources::write_index(&file, repository.as_deref(), &text)
+                    .map_err(io::Error::other)?;
+                Ok(Reply::GitAction(crate::background::GitActionOutcome {
+                    message: "Saved the staged version".into(),
+                    refresh_line_status: true,
+                    ..Default::default()
+                }))
+            }
             Command::Blame { file, revision } => {
                 blame::sources(&self.root, file, revision).map(Reply::Blame)
             }
@@ -1707,6 +1725,7 @@ fn serve_service(
             | Command::CommitDiff { .. }
             | Command::HunkSources { .. }
             | Command::HunkAction(_)
+            | Command::WriteIndex { .. }
             | Command::Blame { .. }
             | Command::BlameHistory { .. }
             | Command::BlameSnapshot { .. }

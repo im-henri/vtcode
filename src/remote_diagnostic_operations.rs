@@ -614,6 +614,7 @@ fn describe(command: &Command) -> Option<(&'static str, String)> {
         Command::GitFileStats { change, .. } => path("Read Git file statistics", &change.path),
         Command::GitUntrackedFiles { directory, .. } => path("Read untracked folder", directory),
         Command::HunkSources { file, .. } => path("Read hunk sources", file),
+        Command::WriteIndex { file, .. } => path("Save staged version", file),
         Command::Language(_) => Some(("Read language sources", String::new())),
         Command::HunkAction(action) => path(
             match action.kind {

@@ -2813,6 +2813,16 @@ impl App {
                         self.notify_error(format!("Git {op} failed: {message}"));
                     }
                 }
+                crate::background::BackgroundResult::IndexWritten {
+                    diff,
+                    version,
+                    rope,
+                    path,
+                    result,
+                } => {
+                    self.finish_index_write(diff, version, &rope, path, result);
+                    has_visual_changes = true;
+                }
                 crate::background::BackgroundResult::GitActionDone { action, result } => {
                     self.bg_git_action_running = false;
                     if action == "amend" {

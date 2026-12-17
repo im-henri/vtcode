@@ -282,6 +282,13 @@ pub(crate) fn handle_confirm_close_key(app: &mut App, code: KeyCode) {
             if app.queue_extension_document_close(idx, true) {
                 return;
             }
+            if app.tabs.get(idx).is_some_and(|tab| tab.index_edit) {
+                match app.save_index_edits_now(Some(idx)) {
+                    Ok(()) => app.force_close_tab(idx),
+                    Err(error) => app.show_save_error(error),
+                }
+                return;
+            }
             let trim = app.trim_trailing_on_save;
             let newline = app.insert_final_newline;
             if idx < app.tabs.len() {

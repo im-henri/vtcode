@@ -2312,6 +2312,10 @@ impl App {
         // A different pane may have saved/edited this shared document since
         // this view last received input.
         let _ = self.editor_mut();
+        // A staged diff saves its text into the Git index.
+        if self.save_index_edit() {
+            return;
+        }
         // An unstaged diff edits its file's document; save that file's tab.
         if let Some(path) = self.editable_diff_save_path() {
             if !self.editor().is_some_and(|editor| editor.modified) {

@@ -96,7 +96,8 @@ impl App {
     }
 
     pub(crate) fn tab_operation_pending(&self, tab: &Tab) -> bool {
-        self.pending_save_as.contains_key(&tab.editor.save_identity)
+        self.index_write_pending(tab)
+            || self.pending_save_as.contains_key(&tab.editor.save_identity)
             || tab.editor.file_path.as_ref().is_some_and(|path| {
                 self.pending_file_saves.contains_key(path)
                     || self.deferred_file_saves.contains_key(path)

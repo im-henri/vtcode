@@ -16,6 +16,8 @@ pub(crate) fn save_text_documents_before_exit(app: &mut App) -> Result<(), Strin
         return Err("Wait for pending file saves before quitting".into());
     }
     app.sync_duplicate_file_tabs();
+    // Staged edits are written to the Git index first; they are small.
+    app.save_index_edits_now(None)?;
     let mut jobs = rustc_hash::FxHashMap::default();
     for tab in app
         .tabs
@@ -116,6 +118,21 @@ pub(crate) fn handle_exit_confirm_key(app: &mut App, key: KeyEvent) -> Option<bo
     };
     if app.exit_confirm_active && choice.is_some() && app.workspace_sets_saving() {
         app.modal.error = Some("Wait for workspaces to finish saving before quitting".into());
+        return Some(false);
+    }
+    // Sessions restore files, not staged diffs: their edits cannot be kept.
+    if app.exit_confirm_active
+        && choice == Some('k')
+        && app
+            .tabs
+            .iter()
+            .chain(app.groups.iter().flat_map(|group| &group.tabs))
+            .any(|tab| tab.index_edit && tab.has_unsaved_changes())
+    {
+        app.modal.error = Some(
+            "Unsaved edits to a staged version cannot be kept for next time. Save or discard them."
+                .into(),
+        );
         return Some(false);
     }
     if app.exit_confirm_active && app.workspaces.exit.is_none() && !app.workspaces.parked.is_empty()

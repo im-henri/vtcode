@@ -251,8 +251,10 @@ pub(crate) fn poll_lsp_until(app: &mut App, needs_redraw: &mut bool, deadline: s
         app.clear_lsp_selection_context();
     }
     app.dispatch_lsp_suggestions();
+    // Staged text is not the working file language servers know by this path.
     let historical = app.tabs.get(app.active_tab).is_some_and(|tab| {
         tab.kind == crate::app::TabKind::GitRevision
+            || tab.index_edit
             || app.diff_tabs.blame_files_for_tab(tab).is_some()
     });
     // Retire obsolete IDs before accepting already-buffered replies. This also

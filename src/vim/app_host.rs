@@ -2385,6 +2385,13 @@ pub(crate) fn act_on(app: &mut App, act: Act) -> Result<(), String> {
                 return quit_app(app, 'y');
             }
             let idx = app.active_tab;
+            // A staged diff's path is the working file, but its text is staged.
+            if app.tabs[idx].index_edit {
+                app.save_index_edits_now(Some(idx))
+                    .map_err(|error| format!("E212: Can't write the staged version: {error}"))?;
+                app.force_close_tab(idx);
+                return Ok(());
+            }
             let (trim, newline) = (app.trim_trailing_on_save, app.insert_final_newline);
             if let Err(error) = app.tabs[idx].editor.save_file_with_options(trim, newline) {
                 return Err(format!("E212: Can't open file for writing: {error}"));
