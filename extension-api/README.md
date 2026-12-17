@@ -147,7 +147,10 @@ impl LanguageServer for Notes {
   letter case; a remote host resolves them against its canonical root. List files are not sent to the language worker
   as source documents. On scope changes the guest receives `didClose` for
   departing sources and updates for incoming ones, including unsaved edits.
-  Omitting `sourceScope` preserves workspace-wide indexing.
+  Omitting `sourceScope` preserves workspace-wide indexing. Add
+  `"defaultScope": "workspace"` to start from the whole workspace instead
+  of the open file's folder, as C and C++ need for headers kept elsewhere;
+  users can still narrow it to a folder or list.
 - Set `"sourceBrowser": true` on the sidebar view that lists indexed files
   to give it a dedicated full-width Files row and native source pickers.
   The host includes `sourceBrowser: true` in its sidebar and inspect requests

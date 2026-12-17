@@ -197,7 +197,8 @@ fn validate_manifest_source(
                     !suffix.is_empty()
                         && suffix
                             .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+                            // `+` for C++ suffixes such as `*.c++` and `*.h++`.
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-.+".contains(&b))
                 })
             })
         {

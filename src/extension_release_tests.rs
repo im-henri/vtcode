@@ -383,7 +383,7 @@ fn published_extension_release_packages_install_from_real_github_without_reposit
 fn language_settings_files_are_relative_and_need_workspace_files() {
     let manifest = |files: serde_json::Value, workspace: bool| {
         let value = serde_json::json!({"id":"cpp", "name":"C", "version":"1.0.0", "apiVersion":"3",
-            "main":"cpp.wasm", "languageServer": {"language":"cpp", "filePatterns":["*.cpp"],
+            "main":"cpp.wasm", "languageServer": {"language":"cpp", "filePatterns":["*.cpp", "*.c++", "*.H"],
             "workspaceFiles": workspace, "configFiles": files}});
         let manifest: crate::extension_manifest::ExtensionManifest =
             serde_json::from_value(value).unwrap();

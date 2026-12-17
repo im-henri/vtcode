@@ -86,6 +86,29 @@ const MAX_RESTARTS: u32 = 3;
 /// Diagnostics wait until edits pause for this long.
 const DIAGNOSTIC_DELAY: std::time::Duration = std::time::Duration::from_millis(350);
 
+/// Fuel for a request, plus an allowance per byte of the document when the
+/// request covers all of it: semantic tokens of a 5 MB file cost more than
+/// a hover.
+fn document_fuel(method: &str, document_bytes: usize) -> u64 {
+    let whole = matches!(
+        method,
+        "textDocument/semanticTokens/full"
+            | "textDocument/semanticTokens/full/delta"
+            | "textDocument/documentSymbol"
+            | "textDocument/foldingRange"
+            | "textDocument/inlayHint"
+            | "textDocument/documentLink"
+            | "textDocument/diagnostic"
+            | "vtcode/sidebar"
+    );
+    request_fuel(method)
+        + if whole {
+            900 * document_bytes as u64
+        } else {
+            0
+        }
+}
+
 fn request_fuel(method: &str) -> u64 {
     match method {
         "textDocument/references"
@@ -508,9 +531,10 @@ impl Worker {
         }
         while !dirty.is_empty() && rx.is_idle() && !self.stopped.is_cancelled() {
             let uri = dirty.remove(0);
-            let Some((version, _)) = sources.open.get(&uri) else {
+            let Some((version, text)) = sources.open.get(&uri) else {
                 continue;
             };
+            let fuel = document_fuel("textDocument/diagnostic", text.len_bytes());
             if !sources.includes(&uri) {
                 continue;
             }
@@ -519,7 +543,7 @@ impl Worker {
             if let Some(remote) = &self.remote {
                 remote.rewrite_lsp(&mut request, true);
             }
-            let result = guest.call_with(&serde_json::to_vec(&request)?, &[], HEAVY_FUEL)?;
+            let result = guest.call_with(&serde_json::to_vec(&request)?, &[], fuel)?;
             guest.pending_parse_bytes = 0;
             let mut items = result["items"].as_array().cloned().unwrap_or_default();
             items.truncate(1000);
@@ -692,7 +716,12 @@ impl Worker {
                 self.report_scope(sources, file, None);
                 return Ok(());
             }
-            let default = file.and_then(Path::parent).unwrap_or(&self.root);
+            let default = match config.default_scope {
+                crate::extension_manifest::DefaultScope::Workspace => self.root.as_path(),
+                crate::extension_manifest::DefaultScope::Folder => {
+                    file.and_then(Path::parent).unwrap_or(&self.root)
+                }
+            };
             let explicit = selected.is_some();
             let independent = file.is_none() || selected.as_ref().is_some_and(|s| s.independent);
             let selection = selected
@@ -1021,7 +1050,11 @@ impl Worker {
                         }
                         None => raw.into_bytes(),
                     };
-                    let outcome = guest.call_with(&request, &[], request_fuel(method));
+                    let document = msg["params"]["textDocument"]["uri"]
+                        .as_str()
+                        .and_then(|uri| sources.open.get(uri))
+                        .map_or(0, |(_, text)| text.len_bytes());
+                    let outcome = guest.call_with(&request, &[], document_fuel(method, document));
                     let mut result = match (outcome, init.as_deref()) {
                         (Ok(mut result), _) => {
                             if let Some(remote) = &self.remote {

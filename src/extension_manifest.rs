@@ -91,6 +91,19 @@ pub(crate) struct LanguageServer {
 pub(crate) struct SourceScope {
     #[serde(default)]
     pub file_list_patterns: Vec<String>,
+    /// Where the scope starts before the user picks a folder or list.
+    #[serde(default)]
+    pub default_scope: DefaultScope,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum DefaultScope {
+    /// The open file's folder and its descendants: one design per folder.
+    #[default]
+    Folder,
+    /// The whole workspace, for languages whose headers live elsewhere.
+    Workspace,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]

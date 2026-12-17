@@ -280,14 +280,16 @@ fn cpp_wasm_fuel_on_real_project() {
         worst_update.0 as f64 / 1e6,
         worst_update.1
     );
-    files.sort_by_key(|f| std::cmp::Reverse(f.2.len()));
+    // The largest sources first, then headers for header-only projects.
+    files.sort_by_key(|f| {
+        (
+            f.0.extension().is_some_and(|e| e == "h"),
+            std::cmp::Reverse(f.2.len()),
+        )
+    });
     let mut stats: std::collections::BTreeMap<String, (usize, u64, Duration, String)> =
         Default::default();
-    for (path, uri, text) in files
-        .iter()
-        .filter(|f| f.0.extension().is_some_and(|e| e != "h"))
-        .take(4)
-    {
+    for (path, uri, text) in files.iter().take(4) {
         guest.update(uri, Some(1), None, text).unwrap();
         guest.pending_parse_bytes = text.len();
         let mut positions = Vec::new();
@@ -331,7 +333,7 @@ fn cpp_wasm_fuel_on_real_project() {
             let result = guest.call_with(
                 &serde_json::to_vec(&message).unwrap(),
                 &[],
-                super::request_fuel(method),
+                super::document_fuel(method, text.len()),
             );
             let elapsed = t.elapsed();
             guest.pending_parse_bytes = 0;
@@ -365,7 +367,7 @@ fn cpp_wasm_fuel_on_real_project() {
     for (key, (calls, fuel, time, at)) in stats {
         let budget = super::request_fuel(key.split(':').next().unwrap()) as f64 / 1e6;
         println!(
-            "{key:<40} {calls:>6} {:>12.0} {time:>10.2?}  {at}  (budget {budget:.0} M)",
+            "{key:<40} {calls:>6} {:>12.0} {time:>10.2?}  {at}  (base {budget:.0} M)",
             fuel as f64 / 1e6
         );
     }

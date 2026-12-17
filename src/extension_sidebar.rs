@@ -2213,7 +2213,24 @@ mod tests {
             rows.iter().map(|r| &r.label).collect::<Vec<_>>()
         );
         assert!(rows.iter().any(|r| r.label == "radius"));
+        // Each view answers one request kind: nothing is listed twice.
+        assert!(app.custom_sidebar.outline.is_empty());
         capture(&mut app, "cpp-class");
+        select(&mut app, "uses");
+        assert!(
+            app.custom_sidebar
+                .inspect
+                .iter()
+                .any(|r| r.kind == "info" && r.label.ends_with(" uses"))
+        );
+        capture(&mut app, "cpp-uses");
+        select(&mut app, "calls");
+        capture(&mut app, "cpp-calls");
+        select(&mut app, "outline");
+        assert!(app.custom_sidebar.inspect.is_empty());
+        assert!(app.custom_sidebar.outline.iter().any(|r| r.label == "main"));
+        capture(&mut app, "cpp-outline");
+        select(&mut app, "class");
         // Follow the base class, then come back.
         follow(&mut app, "geo::Shape");
         assert!(
