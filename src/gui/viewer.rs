@@ -19,6 +19,7 @@ use winit::{
 
 mod controls;
 mod menu;
+mod zoom;
 
 // A small VT monogram for applications without an X11 icon. Draw it once
 // per viewer so no desktop icon theme or image decoder is required.
@@ -58,6 +59,11 @@ struct Local {
     chrome: controls::Chrome,
     // The last presented frame included the menu.
     covered: bool,
+    // Local pixels per remote pixel. Dialogs and popups follow their owner.
+    zoom: f32,
+    scaler: Option<zoom::Scaler>,
+    // Remote and local sizes of the last full frame.
+    drawn: Option<(usize, usize, usize, usize)>,
 }
 
 #[derive(Default)]
@@ -128,38 +134,69 @@ impl Local {
         let sh = self.info.h as usize;
         let dw = size.width as usize;
         let dh = size.height as usize;
-        // Only a buffer containing the last presentation can accept a
-        // partial repaint. Exposure, scaling and new buffers use a full copy.
-        // So does the menu, which blends with the pixels below it.
+        let geometry = Some((sw, sh, dw, dh));
+        // Whole number scales stay sharp. A window that has not caught up
+        // with a resize yet is stretched to fit until it does.
+        let smooth = self.zoom.fract() != 0.;
+        let scaler = if (sw, sh) == (dw, dh) {
+            None
+        } else {
+            let fits = |s: &zoom::Scaler| s.fits((sw, sh), (dw, dh), smooth);
+            if !self.scaler.as_ref().is_some_and(fits) {
+                self.scaler = Some(zoom::Scaler::new((sw, sh), (dw, dh), smooth));
+            }
+            self.scaler.as_ref()
+        };
+        // Only a buffer containing the last presentation, at the same
+        // sizes, can accept a partial repaint. Exposure, resizes and new
+        // buffers use a full copy. So does the menu, which blends with the
+        // pixels below it.
         let covered = std::mem::replace(&mut self.covered, menu.is_some());
-        if (sw, sh) == (dw, dh)
-            && frame.age() == 1
+        if frame.age() == 1
             && !self.dirty.is_empty()
             && !covered
             && menu.is_none()
+            && self.drawn == geometry
         {
+            let mut damage = Vec::with_capacity(self.dirty.len());
             for a in &self.dirty {
-                for y in a.y..a.y + a.height.get() {
-                    let i = y as usize * sw + a.x as usize;
-                    let range = i..i + a.width.get() as usize;
-                    frame[range.clone()].copy_from_slice(&self.pixels[range]);
-                }
+                let (x, y) = (a.x as usize, a.y as usize);
+                let (w, h) = (a.width.get() as usize, a.height.get() as usize);
+                let Some(scaler) = scaler else {
+                    for row in y..y + h {
+                        let i = row * sw + x;
+                        frame[i..i + w].copy_from_slice(&self.pixels[i..i + w]);
+                    }
+                    damage.push(*a);
+                    continue;
+                };
+                let (cols, rows) = scaler.reach(x..x + w, y..y + h);
+                let (Some(width), Some(height)) = (
+                    NonZeroU32::new(cols.len() as u32),
+                    NonZeroU32::new(rows.len() as u32),
+                ) else {
+                    continue;
+                };
+                scaler.fill(&mut frame, &self.pixels, cols.clone(), rows.clone());
+                damage.push(softbuffer::Rect {
+                    x: cols.start as u32,
+                    y: rows.start as u32,
+                    width,
+                    height,
+                });
             }
-            self.window.pre_present_notify();
-            frame.present_with_damage(&self.dirty).map_err(describe)?;
             self.dirty.clear();
+            if !damage.is_empty() {
+                self.window.pre_present_notify();
+                frame.present_with_damage(&damage).map_err(describe)?;
+            }
             return Ok(());
         }
-        if (sw, sh) == (dw, dh) {
-            frame.copy_from_slice(&self.pixels);
-        } else {
-            for (row, line) in frame.chunks_mut(dw).enumerate() {
-                let src = &self.pixels[(row * sh / dh) * sw..];
-                for (col, pixel) in line.iter_mut().enumerate() {
-                    *pixel = src[col * sw / dw];
-                }
-            }
+        match scaler {
+            None => frame.copy_from_slice(&self.pixels),
+            Some(scaler) => scaler.fill(&mut frame, &self.pixels, 0..dw, 0..dh),
         }
+        self.drawn = geometry;
         if let Some(view) = menu {
             let scale = self.window.scale_factor() as f32;
             menu::paint(&mut frame, size.into(), scale, view);
@@ -438,6 +475,18 @@ impl Viewer {
             let _ = self.input.send(batch);
         }
     }
+    // Popups keep their remote offset from the owner, at the owner's scale.
+    fn popup_position(&self, info: &Window) -> Option<PhysicalPosition<i32>> {
+        let p = self.windows.get(&info.parent?)?;
+        let orig = p.window.inner_position().ok()?;
+        let offset =
+            |a: i16, b: i16| ((i32::from(a) - i32::from(b)) as f32 * p.zoom).round() as i32;
+        Some(PhysicalPosition::new(
+            orig.x + offset(info.x, p.info.x),
+            orig.y + offset(info.y, p.info.y),
+        ))
+    }
+
     fn show(&mut self, el: &ActiveEventLoop, info: Window) -> io::Result<()> {
         if !wire::dimensions(info.w, info.h) {
             return Err(io::Error::other("Invalid display dimensions"));
@@ -455,23 +504,21 @@ impl Viewer {
         // X11 gives us pixels, including any scaling done by the toolkit.
         // Applying the monitor's scale here would enlarge an already
         // rasterized image and put popups in a different coordinate space.
-        let size = PhysicalSize::new(u32::from(info.w), u32::from(info.h));
+        // Only the output scale the user picked is applied.
         let parent = info.parent.and_then(|id| self.windows.get(&id));
-        let position = parent.and_then(|p| {
-            if !info.popup {
-                return p.window.outer_position().ok();
-            }
-            let orig = p.window.inner_position().ok()?;
-            Some(PhysicalPosition::new(
-                orig.x + i32::from(info.x) - i32::from(p.info.x),
-                orig.y + i32::from(info.y) - i32::from(p.info.y),
-            ))
-        });
+        let position = if info.popup {
+            self.popup_position(&info)
+        } else {
+            parent.and_then(|p| p.window.outer_position().ok())
+        };
         if let Some(w) = self.windows.get_mut(&info.id) {
             let follow = w.resize.follow_remote((info.w, info.h));
             if (info.w, info.h) != (w.info.w, w.info.h) {
                 if follow {
-                    let _ = w.window.request_inner_size(size);
+                    let size = zoom::local((info.w, info.h), w.zoom);
+                    let _ = w
+                        .window
+                        .request_inner_size(PhysicalSize::new(size.0, size.1));
                 }
                 w.pixels = vec![0; count];
                 w.dirty.clear();
@@ -491,6 +538,9 @@ impl Viewer {
             return Err(io::Error::other("Too many remote windows"));
         }
         let parent = info.parent.and_then(|id| self.windows.get(&id));
+        let zoom = parent.map_or_else(|| self.app_zoom(&info), |p| p.zoom);
+        let size = zoom::local((info.w, info.h), zoom);
+        let size = PhysicalSize::new(size.0, size.1);
         let icon = parent
             .and_then(|p| p.icon.as_ref())
             .or(self.fallback_icon.as_ref())
@@ -549,6 +599,9 @@ impl Viewer {
             resize: Resize::default(),
             chrome: controls::Chrome::new(hide_title_bar),
             covered: false,
+            zoom,
+            scaler: None,
+            drawn: None,
         };
         if hide_title_bar {
             local.update_title_bar(self.share_clipboard.is_some());
@@ -748,7 +801,7 @@ impl ApplicationHandler<()> for Viewer {
                 return;
             }
             WindowEvent::Resized(size) if !w.info.popup => {
-                let (width, height) = (size.width.min(3840) as u16, size.height.min(2160) as u16);
+                let (width, height) = zoom::remote(size.into(), w.zoom);
                 if !w.resize.request((w.info.w, w.info.h), (width, height)) {
                     return;
                 }

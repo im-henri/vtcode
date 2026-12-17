@@ -1,7 +1,10 @@
 //! Local window controls: the menu at the top edge, moving and resizing
 //! windows without a title bar, and requests made by an app's own title bar.
 use super::{menu::*, *};
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Theme, WindowLevel};
 use wire::WindowAction;
 
@@ -22,6 +25,20 @@ struct Menu {
     stage: Stage,
     hover: Option<Item>,
     pressed: Option<Item>,
+    // Digits typed into the output scale field. Keys go to the menu.
+    editing: Option<String>,
+}
+
+impl Menu {
+    fn new(window: u32, stage: Stage) -> Self {
+        Self {
+            window,
+            stage,
+            hover: None,
+            pressed: None,
+            editing: None,
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -29,6 +46,8 @@ struct Menu {
 struct Preferences {
     // Title bars are hidden unless the user turned them on for an app.
     shown_title_bars: BTreeSet<String>,
+    // Output scale in percent for apps not shown at 100%.
+    zoom: BTreeMap<String, u16>,
 }
 
 impl Preferences {
@@ -49,15 +68,38 @@ impl Preferences {
                 .is_some_and(|app| self.shown_title_bars.contains(app))
     }
 
+    fn zoom(&self, info: &Window) -> f32 {
+        info.app
+            .as_ref()
+            .and_then(|app| self.zoom.get(app))
+            .map_or(1., |&percent| zoom::factor(percent))
+    }
+
+    fn save_title_bar(&mut self, path: &Path, app: &str, show: bool) -> io::Result<()> {
+        self.save(path, |p| {
+            if show {
+                p.shown_title_bars.insert(app.into());
+            } else {
+                p.shown_title_bars.remove(app);
+            }
+        })
+    }
+
+    fn save_zoom(&mut self, path: &Path, app: &str, percent: u16) -> io::Result<()> {
+        self.save(path, |p| {
+            if percent == 100 {
+                p.zoom.remove(app);
+            } else {
+                p.zoom.insert(app.into(), percent);
+            }
+        })
+    }
+
     // Other connections have their own viewer. Change one app in the
     // current file instead of writing back an old copy.
-    fn save_title_bar(&mut self, path: &Path, app: &str, show: bool) -> io::Result<()> {
+    fn save(&mut self, path: &Path, change: impl FnOnce(&mut Self)) -> io::Result<()> {
         *self = Self::load(path);
-        if show {
-            self.shown_title_bars.insert(app.into());
-        } else {
-            self.shown_title_bars.remove(app);
-        }
+        change(self);
         let dir = path
             .parent()
             .ok_or_else(|| io::Error::other("No settings folder"))?;
@@ -77,6 +119,8 @@ pub(super) struct Controls {
     // Buttons held by the remote app, and those used up by local controls.
     held: BTreeSet<MouseButton>,
     local: BTreeSet<MouseButton>,
+    // Keys typed into the menu. Their releases must not reach the app.
+    typed: BTreeSet<PhysicalKey>,
     pub cursor: Option<CustomCursor>,
     // This window shows a local pointer shape instead of the remote one.
     pub local_cursor: Option<(u32, CursorIcon)>,
@@ -215,13 +259,24 @@ impl Viewer {
                 maximized: w.window.is_maximized(),
                 clipboard: self.share_clipboard,
                 dark: w.window.theme() != Some(Theme::Light),
+                zoom: zoom::percent(w.zoom),
+                editing: m.editing.clone(),
                 hover: m.hover,
                 open: matches!(m.stage, Stage::Open(_)),
             });
         w.draw(view.as_ref())
     }
 
+    // Leaving the menu in any way but Escape keeps what was typed.
     fn set_menu(&mut self, menu: Option<Menu>) {
+        let typed = self
+            .controls
+            .menu
+            .as_mut()
+            .and_then(|m| Some((m.window, m.editing.take()?)));
+        if let Some((id, text)) = typed {
+            self.commit_zoom(id, &text);
+        }
         for id in [&self.controls.menu, &menu]
             .into_iter()
             .flatten()
@@ -283,7 +338,8 @@ impl Viewer {
             let Stage::Open(close) = &mut menu.stage else {
                 return false;
             };
-            if inside {
+            // A field being typed into keeps the menu open.
+            if inside || menu.editing.is_some() {
                 *close = None;
             } else {
                 close.get_or_insert(now + CLOSE_DELAY);
@@ -315,12 +371,7 @@ impl Viewer {
                 (Zone::Away, _) => None,
             };
             if current.is_none() != next.is_none() {
-                self.set_menu(next.map(|stage| Menu {
-                    window: id,
-                    stage,
-                    hover: None,
-                    pressed: None,
-                }));
+                self.set_menu(next.map(|stage| Menu::new(id, stage)));
             } else if let (Some(stage), Some(menu)) = (next, &mut self.controls.menu) {
                 menu.stage = stage;
             }
@@ -346,6 +397,7 @@ impl Viewer {
             WindowEvent::CursorLeft { .. } => {
                 match &mut self.controls.menu {
                     Some(m) if m.window == id => match &mut m.stage {
+                        Stage::Open(_) if m.editing.is_some() => {}
                         Stage::Open(close) => {
                             close.get_or_insert(Instant::now() + CLOSE_DELAY);
                         }
@@ -369,8 +421,18 @@ impl Viewer {
                         if item == Some(Item::Drag) {
                             let _ = w.window.drag_window();
                         }
+                        let mut typed = None;
                         if let Some(m) = &mut self.controls.menu {
                             m.pressed = item;
+                            match item {
+                                Some(Item::ZoomField) => {}
+                                // A preset replaces whatever was typed.
+                                Some(Item::Zoom(_)) => m.editing = None,
+                                _ => typed = m.editing.take(),
+                            }
+                        }
+                        if let Some(text) = typed {
+                            self.commit_zoom(id, &text);
                         }
                         return true;
                     }
@@ -416,9 +478,22 @@ impl Viewer {
                     let (x, y) = w.chrome.position;
                     layout.rect.contains(x, y)
                 }),
+            WindowEvent::KeyboardInput { event, .. } if !event.state.is_pressed() => {
+                self.controls.typed.remove(&event.physical_key)
+            }
             WindowEvent::KeyboardInput { event, .. }
-                if event.state.is_pressed()
-                    && event.logical_key == Key::Named(NamedKey::Escape)
+                if self
+                    .controls
+                    .menu
+                    .as_ref()
+                    .is_some_and(|m| m.window == id && m.editing.is_some()) =>
+            {
+                self.controls.typed.insert(event.physical_key);
+                self.edit_zoom(id, event);
+                true
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.logical_key == Key::Named(NamedKey::Escape)
                     && self.open_layout(id).is_some() =>
             {
                 self.close_menu();
@@ -464,6 +539,17 @@ impl Viewer {
         };
         match item {
             Item::Drag => return,
+            Item::ZoomField => {
+                if let Some(m) = &mut self.controls.menu {
+                    m.editing.get_or_insert_default();
+                }
+                w.window.request_redraw();
+                return;
+            }
+            Item::Zoom(percent) => {
+                self.set_zoom(id, percent);
+                return;
+            }
             Item::OnTop => {
                 w.chrome.on_top = !w.chrome.on_top;
                 w.window.set_window_level(if w.chrome.on_top {
@@ -540,16 +626,121 @@ impl Viewer {
         self.controls.preferences.hides_title_bar(info)
     }
 
+    pub(super) fn app_zoom(&self, info: &Window) -> f32 {
+        self.controls.preferences.zoom(info)
+    }
+
+    fn edit_zoom(&mut self, id: u32, event: &winit::event::KeyEvent) {
+        let Some(m) = &mut self.controls.menu else {
+            return;
+        };
+        let Some(text) = &mut m.editing else {
+            return;
+        };
+        match &event.logical_key {
+            Key::Named(NamedKey::Enter) => {
+                let text = std::mem::take(text);
+                m.editing = None;
+                self.commit_zoom(id, &text);
+            }
+            Key::Named(NamedKey::Escape) => m.editing = None,
+            Key::Named(NamedKey::Backspace) => {
+                text.pop();
+            }
+            _ => {
+                let digits = event.text.iter().flat_map(|t| t.chars());
+                for ch in digits.filter(char::is_ascii_digit) {
+                    if text.len() < 3 {
+                        text.push(ch);
+                    }
+                }
+            }
+        }
+        if let Some(w) = self.windows.get(&id) {
+            w.window.request_redraw();
+        }
+    }
+
+    // Nothing typed leaves the scale as it was.
+    fn commit_zoom(&mut self, id: u32, text: &str) {
+        if let Ok(percent) = text.parse::<u16>() {
+            self.set_zoom(id, percent);
+        }
+    }
+
+    /// Show a window, the rest of its app and everything they own at a
+    /// new output scale. Main windows keep their local size, so the remote
+    /// app gets more or less room; popups keep theirs and grow or shrink.
+    fn set_zoom(&mut self, id: u32, percent: u16) {
+        let percent = percent.clamp(zoom::MIN, zoom::MAX);
+        let Some(app) = self.windows.get(&id).map(|w| w.info.app.clone()) else {
+            return;
+        };
+        let mut ids: BTreeSet<u32> = self
+            .windows
+            .iter()
+            .filter(|(key, w)| **key == id || (app.is_some() && w.info.app == app))
+            .map(|(key, _)| *key)
+            .collect();
+        loop {
+            let owned: Vec<u32> = self
+                .windows
+                .iter()
+                .filter(|(key, w)| {
+                    !ids.contains(key) && w.info.parent.is_some_and(|p| ids.contains(&p))
+                })
+                .map(|(key, _)| *key)
+                .collect();
+            if owned.is_empty() {
+                break;
+            }
+            ids.extend(owned);
+        }
+        let factor = zoom::factor(percent);
+        // Owners first, so popups are placed against their new scale.
+        let (popups, others): (Vec<u32>, Vec<u32>) = ids
+            .into_iter()
+            .partition(|id| self.windows.get(id).is_some_and(|w| w.info.popup));
+        for id in others.into_iter().chain(popups) {
+            let Some(w) = self.windows.get_mut(&id) else {
+                continue;
+            };
+            w.zoom = factor;
+            w.window.request_redraw();
+            if w.info.popup {
+                let size = zoom::local((w.info.w, w.info.h), factor);
+                let _ = w
+                    .window
+                    .request_inner_size(PhysicalSize::new(size.0, size.1));
+                let info = w.info.clone();
+                if let Some(at) = self.popup_position(&info)
+                    && let Some(w) = self.windows.get(&id)
+                {
+                    w.window.set_outer_position(at);
+                }
+                continue;
+            }
+            let next = zoom::remote(w.window.inner_size().into(), factor);
+            if w.resize.request((w.info.w, w.info.h), next) {
+                self.send(Input::Resize(id, next.0, next.1));
+            }
+        }
+        if let Some(app) = app {
+            // The choice still applies to this session if the settings
+            // folder is read-only.
+            let Controls {
+                preferences, path, ..
+            } = &mut self.controls;
+            let _ = preferences.save_zoom(path, &app, percent);
+        }
+    }
+
     // Show where the menu is when there is no title bar to look for.
     pub(super) fn remind_menu(&mut self, id: u32) {
         let hidden = self.windows.get(&id).is_some_and(|w| w.chrome.undecorated);
         if hidden && self.controls.menu.is_none() {
-            self.set_menu(Some(Menu {
-                window: id,
-                stage: Stage::Reminder(Instant::now() + REMINDER),
-                hover: None,
-                pressed: None,
-            }));
+            let stage = Stage::Reminder(Instant::now() + REMINDER);
+            self.set_menu(Some(Menu::new(id, stage)));
         }
     }
 
@@ -560,6 +751,7 @@ impl Viewer {
         if self.windows.is_empty() {
             self.controls.held.clear();
             self.controls.local.clear();
+            self.controls.typed.clear();
         }
     }
 
@@ -688,4 +880,37 @@ fn remote_gui_title_bar_is_hidden_unless_chosen_for_the_app() {
     assert!(!saved.hides_title_bar(&window("firefox")));
     std::fs::write(&path, "not json").unwrap();
     assert!(Preferences::load(&path).hides_title_bar(&window("firefox")));
+}
+
+#[test]
+fn remote_gui_output_scale_is_kept_per_app_alongside_title_bars() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("remote-gui.json");
+    let window = |app: Option<&str>| Window {
+        id: 1,
+        title: String::new(),
+        x: 0,
+        y: 0,
+        w: 800,
+        h: 600,
+        popup: false,
+        parent: None,
+        app: app.map(Into::into),
+    };
+    let mut first = Preferences::load(&path);
+    let mut second = Preferences::load(&path);
+    assert_eq!(first.zoom(&window(Some("code-oss"))), 1.);
+    first.save_zoom(&path, "code-oss", 150).unwrap();
+    second.save_title_bar(&path, "firefox", true).unwrap();
+    second.save_zoom(&path, "firefox", 135).unwrap();
+    let saved = Preferences::load(&path);
+    assert_eq!(saved.zoom(&window(Some("code-oss"))), 1.5);
+    assert_eq!(saved.zoom(&window(Some("firefox"))), 1.35);
+    assert!(!saved.hides_title_bar(&window(Some("firefox"))));
+    assert_eq!(saved.zoom(&window(None)), 1.);
+    // Back to 100% leaves no entry, and a hand-edited value is bounded.
+    first.save_zoom(&path, "code-oss", 100).unwrap();
+    assert!(!Preferences::load(&path).zoom.contains_key("code-oss"));
+    std::fs::write(&path, r#"{"zoom": {"code-oss": 5000}}"#).unwrap();
+    assert_eq!(Preferences::load(&path).zoom(&window(Some("code-oss"))), 4.);
 }
