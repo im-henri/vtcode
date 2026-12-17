@@ -274,6 +274,34 @@ fn monitor_bounds(
     (monitor.position(), monitor.size())
 }
 
+// Windows zooms and fades top-level windows in and out. Native menus and
+// tooltips don't, and remote ones should appear just as fast.
+fn instant_popup(window: &Native) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute,
+        };
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = window.window_handle()
+            && let RawWindowHandle::Win32(raw) = handle.as_raw()
+        {
+            let disable: i32 = 1;
+            // SAFETY: a live window handle and a BOOL-sized value.
+            unsafe {
+                DwmSetWindowAttribute(
+                    raw.hwnd.get() as _,
+                    DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                    (&raw const disable).cast(),
+                    size_of::<i32>() as u32,
+                );
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
 fn dialog_axis(origin: i32, parent: u32, child: u32, start: i32, span: u32) -> i32 {
     let centered = origin + (parent as i32 - child as i32) / 2;
     centered.clamp(start, start + span.saturating_sub(child) as i32)
@@ -582,6 +610,9 @@ impl Viewer {
             && let Some(p) = parent
         {
             place_dialog(&p.window, &window);
+        }
+        if info.popup {
+            instant_popup(&window);
         }
         let ctx = softbuffer::Context::new(window.clone()).map_err(describe)?;
         let surface = softbuffer::Surface::new(&ctx, window.clone()).map_err(describe)?;

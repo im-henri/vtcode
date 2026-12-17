@@ -214,6 +214,10 @@ these defaults to the private session's `XDG_CONFIG_DIRS` and removes them
 when the display ends. Personal settings still take precedence. Apps with
 their own animation controls may need a separate preference.
 
+On Windows, remote menus, drop-down lists and tooltips appear and disappear
+without the zoom and fade that Windows applies to ordinary windows, as
+native menus do. That animation is drawn locally and sends no traffic.
+
 When an application publishes an X11 window icon (`_NET_WM_ICON`), VTCode
 uses it for the local window and the Windows taskbar. The icon is sent
 when the window opens or reconnects and whenever the icon changes. Windows
