@@ -939,7 +939,7 @@ impl DiffRenderCache {
         self.aligned_target_rows
             .get(target_line)
             .copied()
-            .unwrap_or(0)
+            .unwrap_or_else(|| self.aligned_target_rows.last().copied().unwrap_or(0))
     }
 
     pub(crate) fn target_content_lines(&self) -> usize {
@@ -950,7 +950,7 @@ impl DiffRenderCache {
         self.inline_target_rows
             .get(target_line)
             .copied()
-            .unwrap_or(0)
+            .unwrap_or_else(|| self.inline_target_rows.last().copied().unwrap_or(0))
     }
 
     /// The actual target text row, excluding preceding deletions in its scroll anchor.

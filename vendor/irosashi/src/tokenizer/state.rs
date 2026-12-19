@@ -63,6 +63,10 @@ impl StateStack {
         self.0.len()
     }
 
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn top(&self) -> &StackFrame {
         self.0
             .last()
@@ -113,6 +117,7 @@ impl WorkStack {
         }
     }
 
+    #[cfg(test)]
     pub fn from_snapshot(state: &StateStack) -> Self {
         Self {
             frames: state.frames().iter().cloned().map(WorkFrame::new).collect(),
@@ -121,13 +126,40 @@ impl WorkStack {
         }
     }
 
-    /// The state to carry to the next line; the incoming snapshot itself when no
-    /// frame was pushed or popped.
-    pub fn snapshot(&self) -> StateStack {
-        match &self.source {
-            Some(source) if !self.dirty => source.clone(),
-            _ => StateStack(self.frames.iter().map(|w| w.frame.clone()).collect()),
+    /// Reuses cached frame scanner IDs when continuing from the exact previous snapshot.
+    pub fn reset_from_snapshot(&mut self, state: &StateStack) {
+        if self.source.as_ref().is_some_and(|s| s.ptr_eq(state)) && !self.dirty {
+            for frame in &mut self.frames {
+                frame.anchor_position = None;
+                frame.enter_position = None;
+            }
+            return;
         }
+        self.frames.clear();
+        self.frames
+            .extend(state.frames().iter().cloned().map(WorkFrame::new));
+        self.source = Some(state.clone());
+        self.dirty = false;
+    }
+
+    pub fn invalidate(&mut self) {
+        self.source = None;
+        self.dirty = true;
+    }
+
+    /// The state to carry to the next line; the incoming snapshot itself when no
+    /// frame was pushed or popped. Caches any newly built snapshot so the next line
+    /// reuses `WorkFrame::set`.
+    pub fn snapshot(&mut self) -> StateStack {
+        if let Some(source) = &self.source
+            && !self.dirty
+        {
+            return source.clone();
+        }
+        let snap = StateStack(self.frames.iter().map(|w| w.frame.clone()).collect());
+        self.source = Some(snap.clone());
+        self.dirty = false;
+        snap
     }
 
     pub fn top_mut(&mut self) -> &mut WorkFrame {
@@ -305,6 +337,7 @@ mod tests {
         let snap = a.snapshot();
         let b = WorkStack::from_snapshot(&snap);
         assert_eq!(b.top().enter_position, None);
+        let mut b = b;
         assert_eq!(b.snapshot(), snap);
     }
 }

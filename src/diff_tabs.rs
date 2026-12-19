@@ -1081,25 +1081,30 @@ impl App {
         self.diff_tabs.refresh_running = true;
         self.diff_tabs.refresh_generation = self.diff_tabs.refresh_generation.wrapping_add(1);
         let generation = self.diff_tabs.refresh_generation;
-        let preview = self
-            .review_mode
-            .as_ref()
-            .filter(|_| self.in_change_review())
-            .and_then(|mode| {
-                let id = self.active_diff_tab_id()?;
-                let request = requests.iter().find(|request| request.id == id)?;
-                let scroll = self.editor()?.scroll_offset;
-                Some((
-                    id,
-                    crate::highlight::DiffPreview::new(
-                        self,
-                        &request.path,
-                        mode.patch.context_lines(),
-                        &[],
-                        scroll,
-                    ),
-                ))
-            });
+        let preview = self.active_diff_tab_id().and_then(|id| {
+            let request = requests.iter().find(|request| request.id == id)?;
+            let loading_preview = self
+                .diff_tabs
+                .source_control
+                .get(&id)
+                .is_some_and(|origin| origin.loading_preview);
+            let lines = if self.in_change_review() {
+                self.review_mode.as_ref()?.patch.context_lines()
+            } else if loading_preview {
+                None
+            } else {
+                return None;
+            };
+            let scroll = if loading_preview {
+                None
+            } else {
+                Some(self.editor()?.scroll_offset)
+            };
+            Some((
+                id,
+                crate::highlight::DiffPreview::new(self, &request.path, lines, &[], scroll),
+            ))
+        });
         let root = self.explorer.root.clone();
         let size_limit = self.large_file_threshold_mb.saturating_mul(1024 * 1024);
         let sender = self.source_control_sender();

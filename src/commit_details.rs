@@ -981,7 +981,7 @@ impl App {
                 &self.workspace_file_path(&root.join(&file.path)),
                 context.changes_only.then_some(context.lines),
                 self.commit_details.review.expanded_context_for(index),
-                0,
+                None,
             )
         });
         self.background.spawn("commit-diff", move || {

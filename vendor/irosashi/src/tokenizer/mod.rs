@@ -115,6 +115,7 @@ pub struct Session {
     injection_hits: InjectionHits,
     scan_bufs: Vec<String>,
     capture_buf: CaptureBuf,
+    work_stack: WorkStack,
     generation: u64,
     stats: SessionStats,
     styles: HashMap<ThemeId, Styler>,
@@ -138,7 +139,7 @@ impl Session {
     fn with_memo(grammar: Arc<Grammar>, resolver: Arc<dyn Resolver>, memo: Memo) -> Self {
         let mut interner = ScopeInterner::new();
         let root_scopes = interner.push_names(ScopeListId::EMPTY, &grammar.scope_name);
-        let root = WorkStack::root(StackFrame {
+        let mut root = WorkStack::root(StackFrame {
             rule: RuleRef::new(Arc::clone(&grammar), ROOT_RULE_ID),
             scopes_after_name: root_scopes,
             scopes_after_content: root_scopes,
@@ -146,6 +147,7 @@ impl Session {
             while_pattern: None,
             begin_captured_eol: false,
         });
+        let initial = root.snapshot();
         let injections = injections::collect_injections(&grammar, resolver.as_ref());
         Self {
             grammar,
@@ -156,10 +158,11 @@ impl Session {
             injection_hits: Vec::new(),
             scan_bufs: vec![String::new()],
             capture_buf: Vec::new(),
+            work_stack: root,
             generation: 0,
             stats: SessionStats::default(),
             styles: HashMap::new(),
-            initial: root.snapshot(),
+            initial,
         }
     }
 
@@ -260,9 +263,6 @@ impl Session {
         buf.push_str(line);
         buf.push('\n');
 
-        let mut stack = WorkStack::from_snapshot(state);
-        let mut out = TokenBuilder::new(0);
-        out.emit_tokens = emit_tokens;
         let Session {
             grammar,
             resolver,
@@ -272,10 +272,14 @@ impl Session {
             injection_hits,
             scan_bufs,
             capture_buf,
+            work_stack,
             generation,
             stats,
             ..
         } = self;
+        work_stack.reset_from_snapshot(state);
+        let mut out = TokenBuilder::new(0);
+        out.emit_tokens = emit_tokens;
         stats.lines += 1;
         let mut cx = LineCtx {
             memo,
@@ -295,7 +299,7 @@ impl Session {
                 &mut cx,
                 &buf,
                 line.len(),
-                &mut stack,
+                work_stack,
                 &mut out,
                 0,
                 is_first_line,
@@ -308,19 +312,25 @@ impl Session {
         match result {
             Ok(Ok(())) => LineResult {
                 tokens: out.finish_clamped(line.len()),
-                state: stack.snapshot(),
+                state: self.work_stack.snapshot(),
                 diagnostic: None,
             },
-            Ok(Err(_)) => LineResult {
-                tokens: unstyled(line, state),
-                state: state.clone(),
-                diagnostic: Some(DiagnosticKind::Regex),
-            },
-            Err(_) => LineResult {
-                tokens: unstyled(line, state),
-                state: state.clone(),
-                diagnostic: Some(DiagnosticKind::Panic),
-            },
+            Ok(Err(_)) => {
+                self.work_stack.invalidate();
+                LineResult {
+                    tokens: unstyled(line, state),
+                    state: state.clone(),
+                    diagnostic: Some(DiagnosticKind::Regex),
+                }
+            }
+            Err(_) => {
+                self.work_stack.invalidate();
+                LineResult {
+                    tokens: unstyled(line, state),
+                    state: state.clone(),
+                    diagnostic: Some(DiagnosticKind::Panic),
+                }
+            }
         }
     }
 

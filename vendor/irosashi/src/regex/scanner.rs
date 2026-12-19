@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::Error;
 use crate::regex::SearchOptions;
-use crate::regex::prefilter::Prefilter;
+use crate::regex::prefilter::{LineMask, Prefilter};
 use crate::regex::raw::{Regex, Region, Search};
 use crate::regex::store::RegexStore;
 
@@ -101,6 +101,8 @@ pub(crate) struct PatternTable {
     slots: Vec<Slot>,
     region: Region,
     stats: ScanStats,
+    line_mask: LineMask,
+    line_mask_generation: Option<u64>,
 }
 
 impl Default for PatternTable {
@@ -111,6 +113,8 @@ impl Default for PatternTable {
             slots: Vec::new(),
             region: Region::new(),
             stats: ScanStats::default(),
+            line_mask: LineMask::default(),
+            line_mask_generation: None,
         }
     }
 }
@@ -279,6 +283,8 @@ impl PatternTable {
             slots,
             region,
             stats,
+            line_mask,
+            line_mask_generation,
             ..
         } = self;
         let slot = &mut slots[id];
@@ -302,13 +308,17 @@ impl PatternTable {
         }
 
         stats.searches += 1;
-        let found = if slot
-            .prefilter
-            .as_ref()
-            .is_some_and(|prefilter| !prefilter.may_match(text, start, options))
-        {
-            stats.prefilter_skips += 1;
-            Search::NotFound
+        let found = if let Some(prefilter) = slot.prefilter.as_ref() {
+            if *line_mask_generation != Some(generation) {
+                *line_mask = LineMask::of(text);
+                *line_mask_generation = Some(generation);
+            }
+            if !prefilter.may_match(text, *line_mask, start, options) {
+                stats.prefilter_skips += 1;
+                Search::NotFound
+            } else {
+                slot.regex.search(text, start, options.bits(), region)
+            }
         } else {
             slot.regex.search(text, start, options.bits(), region)
         };

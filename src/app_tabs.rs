@@ -979,10 +979,12 @@ impl App {
             self.provisional_highlight_key = None;
         }
         if let Some(diff_cache) = diff_cache {
-            self.visible_highlight_key = Some(key);
             let mut pending = [Vec::new(), Vec::new()];
+            let mut screen_pending = [Vec::new(), Vec::new()];
             let mut seen = rustc_hash::FxHashSet::default();
+            let mut screen_seen = rustc_hash::FxHashSet::default();
             for display_row in start..end {
+                let on_screen = (visible_start..visible_end).contains(&display_row);
                 let aligned_row = if inline_diff {
                     diff_cache.inline_rows[display_row].aligned_row
                 } else {
@@ -993,26 +995,47 @@ impl App {
                 for (side, (line, chars, hash)) in candidates.into_iter().enumerate() {
                     if let Some(line) = line
                         && chars <= crate::highlight::MAX_SYNTAX_LINE_CHARS
-                        && seen.insert((line, hash))
-                        && self
-                            .highlighter
-                            .highlighted_fragment_by_hash_if_cached(
-                                hash,
-                                line,
-                                Some(&file_path),
-                                language.as_deref(),
-                                &theme_key,
-                            )
-                            .is_none()
                     {
-                        pending[side].push((line, hash));
+                        if seen.insert((line, hash))
+                            && self
+                                .highlighter
+                                .highlighted_fragment_by_hash_if_cached(
+                                    hash,
+                                    line,
+                                    Some(&file_path),
+                                    language.as_deref(),
+                                    &theme_key,
+                                )
+                                .is_none()
+                        {
+                            pending[side].push((line, hash));
+                        }
+                        if on_screen
+                            && screen_seen.insert((line, hash))
+                            && self
+                                .highlighter
+                                .diff_fragment_for_display(
+                                    hash,
+                                    line,
+                                    Some(&file_path),
+                                    language.as_deref(),
+                                    &theme_key,
+                                )
+                                .is_none()
+                        {
+                            screen_pending[side].push((line, hash));
+                        }
                     }
                 }
             }
             if pending.iter().all(Vec::is_empty) {
+                self.visible_highlight_key = Some(key);
                 return;
             }
             for lines in &mut pending {
+                lines.sort_unstable_by_key(|&(line, _)| line);
+            }
+            for lines in &mut screen_pending {
                 lines.sort_unstable_by_key(|&(line, _)| line);
             }
             let context = crate::highlight::DiffHighlightContext {
@@ -1022,7 +1045,106 @@ impl App {
                 registry_generation: self.highlighter.registry_generation(),
             };
             let (syntax_set, theme_set) = self.highlighter.shared_sets();
+            let mut previewed = false;
+            if inline {
+                let deadline = std::time::Instant::now() + crate::highlight::INLINE_PASS_BUDGET;
+                if let Some(entries) = diff_cache.syntax_sources.highlight_inline_exact(
+                    &context,
+                    &diff_cache.syntax_first_lines,
+                    &pending,
+                    (&syntax_set, &theme_set),
+                    deadline,
+                ) {
+                    for (line, hash, spans) in entries {
+                        self.highlighter.insert_fragment_cached(
+                            &context.file_path,
+                            &context.theme_key,
+                            context.language.as_deref(),
+                            line,
+                            hash,
+                            spans,
+                        );
+                    }
+                    self.inline_highlight_changed = true;
+                    self.tab_window_redraw_pending |= self.has_detached_windows();
+                    self.visible_highlight_key = Some(key);
+                    return;
+                }
+                if self.provisional_highlight_key.is_none()
+                    && !screen_pending.iter().all(Vec::is_empty)
+                    && diff_cache
+                        .syntax_sources
+                        .nearest_checkpoint_distance(&context, &screen_pending)
+                        > crate::highlight::PROVISIONAL_DISTANCE_LINES
+                    && let Some(provisional) = diff_cache.syntax_sources.highlight_provisional(
+                        &context,
+                        &diff_cache.syntax_first_lines,
+                        &screen_pending,
+                        (&syntax_set, &theme_set),
+                        Some(std::time::Instant::now() + crate::highlight::INLINE_PASS_BUDGET),
+                        None,
+                    )
+                {
+                    self.highlighter.insert_provisional_fragments(
+                        &context.file_path,
+                        &context.theme_key,
+                        context.language.as_deref(),
+                        provisional,
+                    );
+                    self.inline_highlight_changed = true;
+                    self.tab_window_redraw_pending |= self.has_detached_windows();
+                    self.provisional_highlight_key = Some(key.clone());
+                    previewed = true;
+                }
+            }
             let sender = self.background.sender.clone();
+            if !previewed
+                && self.provisional_highlight_key.is_none()
+                && !screen_pending.iter().all(Vec::is_empty)
+                && diff_cache
+                    .syntax_sources
+                    .nearest_checkpoint_distance(&context, &screen_pending)
+                    > crate::highlight::PROVISIONAL_DISTANCE_LINES
+            {
+                let preview_cache = std::sync::Arc::clone(&diff_cache);
+                let preview_context = context.clone();
+                let preview_syntaxes = std::sync::Arc::clone(&syntax_set);
+                let preview_themes = std::sync::Arc::clone(&theme_set);
+                let preview_sender = sender.clone();
+                let preview_activity = self
+                    .background
+                    .activity
+                    .start("Highlighting preview", activity_path.as_deref());
+                self.provisional_highlight_key = Some(key.clone());
+                self.provisional_highlight_cancel_token =
+                    Some(self.background.submit_interactive(move |cancel| {
+                        let _activity = preview_activity.cancellable(cancel.clone()).running();
+                        if let Some(provisional) =
+                            preview_cache.syntax_sources.highlight_provisional(
+                                &preview_context,
+                                &preview_cache.syntax_first_lines,
+                                &screen_pending,
+                                (&preview_syntaxes, &preview_themes),
+                                None,
+                                Some(&cancel),
+                            )
+                            && !cancel.is_cancelled()
+                        {
+                            let _ = preview_sender.send(
+                                crate::background::BackgroundResult::HighlightFragments {
+                                    registry_generation: preview_context.registry_generation,
+                                    file_path: preview_context.file_path,
+                                    theme_key: preview_context.theme_key,
+                                    language: preview_context.language,
+                                    entries: Vec::new(),
+                                    provisional,
+                                    resume: None,
+                                },
+                            );
+                        }
+                    }));
+            }
+            self.visible_highlight_key = Some(key);
             let activity = self
                 .background
                 .activity

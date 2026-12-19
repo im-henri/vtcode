@@ -26,16 +26,16 @@ const DEFAULT_WORK_BUDGET: Duration = Duration::from_millis(40);
 /// in about a millisecond. Such passes run before painting, so the frame shows
 /// colors instead of plain text that a worker colors a frame later. Larger or
 /// slower passes go to a worker as before.
-const INLINE_PASS_LINES: usize = 400;
+pub(crate) const INLINE_PASS_LINES: usize = 400;
 #[cfg(not(test))]
-const INLINE_PASS_BUDGET: Duration = Duration::from_millis(2);
+pub(crate) const INLINE_PASS_BUDGET: Duration = Duration::from_millis(2);
 /// Unoptimized tests running in parallel would miss the deadline at random.
 #[cfg(test)]
-const INLINE_PASS_BUDGET: Duration = Duration::from_millis(250);
+pub(crate) const INLINE_PASS_BUDGET: Duration = Duration::from_millis(250);
 /// If the nearest authoritative parser checkpoint is farther away than this,
 /// paint the viewport from a fresh TextMate state while the exact state catches
 /// up in the background. The provisional spans are replaced automatically.
-const PROVISIONAL_DISTANCE_LINES: usize = 256;
+pub(crate) const PROVISIONAL_DISTANCE_LINES: usize = 256;
 // A few dozen wide lines can cost more to scan than hundreds of short ones.
 const PROVISIONAL_DISTANCE_BYTES: usize = 32 * 1024;
 const MAX_CACHED_LINES_PER_DOCUMENT: usize = 5_000;
@@ -559,17 +559,6 @@ fn shift_line(line: usize, delta: i128, new_line_count: usize) -> Option<usize> 
     }
 }
 
-/// TextMate states contain no absolute line counters. A shifted suffix can be
-/// reused once its rule stack and scopes converge in the same parser session.
-fn states_converge_after_shift(
-    current: &TextMateState,
-    _current_line_offset: i128,
-    previous: &TextMateState,
-    _previous_line_offset: i128,
-) -> bool {
-    current == previous
-}
-
 #[derive(Clone)]
 pub(crate) struct HighlightJob {
     document_generation: u64,
@@ -816,6 +805,8 @@ impl HighlightJob {
         let mut stale_index = 0usize;
         let mut text = String::new();
         let mut lines = rope.lines_at(line);
+        let mut parsed = 0usize;
+        let mut locked = state.lock();
 
         while line < hard_end {
             // Avoid an extra result and worker handoff for cheap viewports.
@@ -827,7 +818,11 @@ impl HighlightJob {
             // few lines when an expensive grammar exhausts the normal slice.
             let inside_visible = self.missing.contains(&line);
             let cancel = cancelled();
-            if cancel || (!self.provisional && !inside_visible && started.elapsed() >= budget) {
+            let over_budget = !self.provisional
+                && !inside_visible
+                && (parsed & 15 == 0)
+                && started.elapsed() >= budget;
+            if cancel || over_budget {
                 // A slice that ran out of time resumes exactly here instead
                 // of re-parsing up to a checkpoint interval next time.
                 if !cancel
@@ -835,7 +830,7 @@ impl HighlightJob {
                     && line > self.parse_start
                     && checkpoints.last().is_none_or(|&(last, _, _)| last != line)
                 {
-                    checkpoints.push((line, self.start_line_offset, Arc::new(state.clone())));
+                    checkpoints.push((line, self.start_line_offset, Arc::new(locked.checkpoint())));
                 }
                 break;
             }
@@ -860,19 +855,14 @@ impl HighlightJob {
                 let may_converge = self.invalidated_through.is_some_and(|dirty| line > dirty);
                 if may_converge
                     && stale_here.is_some_and(|(_, previous)| {
-                        states_converge_after_shift(
-                            &state,
-                            self.start_line_offset,
-                            &previous.state,
-                            previous.line_offset(line),
-                        )
+                        locked.matches(&previous.state)
                     })
                 {
                     converged_at = Some(line);
-                    checkpoints.push((line, self.start_line_offset, Arc::new(state.clone())));
+                    checkpoints.push((line, self.start_line_offset, Arc::new(locked.checkpoint())));
                     break;
                 }
-                checkpoints.push((line, self.start_line_offset, Arc::new(state.clone())));
+                checkpoints.push((line, self.start_line_offset, Arc::new(locked.checkpoint())));
             }
 
             let rope_line = lines.next().expect("bounded by the rope's line count");
@@ -882,7 +872,7 @@ impl HighlightJob {
                     Highlighter::normalize_line_for_highlighting(&mut text);
                     let hash = Highlighter::line_hash(&text);
                     let mut comment_ranges = Vec::new();
-                    let spans = state
+                    let spans = locked
                         .line(&text, true, &mut comment_ranges)
                         .into_iter()
                         .map(|(style, text)| (style, text.to_owned()))
@@ -898,15 +888,33 @@ impl HighlightJob {
                 // Carrying a partially parsed state into later lines would be
                 // misleading. A fresh state gives fast, deterministic recovery
                 // on the next ordinary line.
-                state = state.initial();
+                locked.reset_to_initial();
                 line += 1;
+                parsed += 1;
+                continue;
+            }
+
+            if !inside_visible {
+                let bare = if let Some(source) = rope_line.as_str() {
+                    source.trim_end_matches(['\n', '\r'])
+                } else {
+                    text.clear();
+                    for chunk in rope_line.chunks() {
+                        text.push_str(chunk);
+                    }
+                    text.trim_end_matches(['\n', '\r'])
+                };
+                locked.advance_bare(bare);
+                line += 1;
+                parsed += 1;
                 continue;
             }
 
             // TextMate consumes bare lines. Only display spans and hashes need
             // a normalized LF. Most rows already occupy a contiguous rope slice.
             let source = if let Some(source) = rope_line.as_str()
-                && (!inside_visible || (source.ends_with('\n') && !source.ends_with("\r\n")))
+                && source.ends_with('\n')
+                && !source.ends_with("\r\n")
             {
                 source
             } else {
@@ -918,26 +926,25 @@ impl HighlightJob {
                 &text
             };
             let mut comment_ranges = Vec::new();
-            let ranges = state.line(source, inside_visible, &mut comment_ranges);
-            if inside_visible {
-                let spans: HighlightSpans = ranges
-                    .into_iter()
-                    .map(|(style, text)| (style, text.to_owned()))
-                    .collect();
-                entries.push(HighlightEntry {
-                    line,
-                    hash: Highlighter::line_hash(source),
-                    span_char_lengths: span_char_lengths(&spans),
-                    comment_ranges,
-                    spans,
-                });
-            }
+            let ranges = locked.line(source, true, &mut comment_ranges);
+            let spans: HighlightSpans = ranges
+                .into_iter()
+                .map(|(style, text)| (style, text.to_owned()))
+                .collect();
+            entries.push(HighlightEntry {
+                line,
+                hash: Highlighter::line_hash(source),
+                span_char_lengths: span_char_lengths(&spans),
+                comment_ranges,
+                spans,
+            });
             line += 1;
+            parsed += 1;
         }
 
         if converged_at.is_none() {
             if checkpoints.last().map(|(at, _, _)| *at) != Some(line) {
-                checkpoints.push((line, self.start_line_offset, Arc::new(state.clone())));
+                checkpoints.push((line, self.start_line_offset, Arc::new(locked.checkpoint())));
             }
             let may_converge = self.invalidated_through.is_some_and(|dirty| line > dirty);
             if may_converge
@@ -945,18 +952,12 @@ impl HighlightJob {
                     .stale_checkpoints
                     .iter()
                     .find(|(candidate, _)| *candidate == line)
-                    .is_some_and(|(_, previous)| {
-                        states_converge_after_shift(
-                            &state,
-                            self.start_line_offset,
-                            &previous.state,
-                            previous.line_offset(line),
-                        )
-                    })
+                    .is_some_and(|(_, previous)| locked.matches(&previous.state))
             {
                 converged_at = Some(line);
             }
         }
+        drop(locked);
 
         HighlightBatch {
             document_generation: self.document_generation,

@@ -1614,6 +1614,7 @@ impl App {
             .map(Path::to_owned)
             .or_else(|| self.repository_hint_for_path(&target.file_path));
         let sender = self.source_control_sender();
+        let preview = crate::highlight::DiffPreview::new(self, &target.file_path, None, &[], None);
         self.bg_git_compare_running = true;
         self.status_message = format!("Preparing diff: {file_name}...");
         if let Some(remote) = self.remote_workspace.clone() {
@@ -1655,6 +1656,7 @@ impl App {
                         comparison_target.len_lines(),
                         algorithm,
                     );
+                    preview.prepare(&render_cache, None, &sender);
                     Ok(crate::background::PreparedGitCompare {
                         source_revisions,
                         target_snapshot,
@@ -1720,6 +1722,7 @@ impl App {
                     comparison_target.len_lines(),
                     algorithm,
                 );
+                preview.prepare(&render_cache, None, &sender);
                 let file_name = relative
                     .file_name()
                     .and_then(|name| name.to_str())

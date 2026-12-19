@@ -1069,3 +1069,256 @@ fn windows_language_paths_match_git_slashes_and_keep_file_case_distinct() {
         assert!(!App::same_open_path(Path::new(right), Path::new(left)));
     }
 }
+
+fn independent_rust_line_spans(source: &str, target_line: usize, theme_key: &str) -> Vec<(crate::textmate::Style, String)> {
+    let highlighter = crate::highlight::Highlighter::new();
+    let (syntaxes, themes) = highlighter.shared_sets();
+    let syntax = crate::highlight::select_syntax(&syntaxes, None, Some("Rust"), "");
+    let theme = crate::highlight::select_theme(&themes, theme_key).unwrap();
+    let mut state = crate::highlight::TextMateState::new(syntax, theme);
+    for (idx, raw) in source.lines().enumerate() {
+        let mut line = raw.to_owned();
+        crate::highlight::Highlighter::normalize_line_for_highlighting(&mut line);
+        if idx == target_line {
+            return state
+                .line(&line, true, &mut Vec::new())
+                .into_iter()
+                .map(|(style, text)| (style, text.to_owned()))
+                .collect();
+        }
+        state.line(&line, false, &mut Vec::new());
+    }
+    panic!("line {target_line} out of range");
+}
+
+#[test]
+fn large_staged_diff_near_eof_highlights_immediately_and_converges_exactly() {
+    let prefix: String = (0..19_900)
+        .map(|i| format!("fn item_{i}() {{ let val = {i}; }}\n"))
+        .collect();
+    let base = format!("{prefix}fn target() {{\n    let msg = \"before\";\n}}\n");
+    let staged = format!("{prefix}fn target() {{\n    let msg = \"staged\";\n}}\n");
+    let target_line = 19_901usize;
+
+    for preview in [true, false] {
+        for mode in [DiffMode::SideBySide, DiffMode::Inline] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("big.rs");
+            std::fs::write(&path, &base).unwrap();
+            init_git_fixture(dir.path());
+            commit_fixture_files(dir.path(), &["big.rs"], "initial");
+            std::fs::write(&path, &staged).unwrap();
+            let repo = git2::Repository::open(dir.path()).unwrap();
+            let mut index = repo.index().unwrap();
+            index.add_path(std::path::Path::new("big.rs")).unwrap();
+            index.write().unwrap();
+
+            let mut app = App::new(dir.path().to_owned());
+            app.enable_preview_tabs = preview;
+            app.preferred_diff_mode = mode;
+            app.syntax_theme = "dark-plus".into();
+            app.open_source_control_diff_tab(&path, false, true);
+            settle_diff(&mut app);
+
+            let row_idx = app.diff_render_cache.aligned_row_for_target_line(target_line);
+            let row = &app.diff_render_cache.rows[row_idx];
+            let left_line = row.left_line.unwrap();
+            let right_line = row.right_line.unwrap();
+            let left_hash = row.left_highlight_hash();
+            let right_hash = row.right_highlight_hash();
+            let highlight_path = app.editor().unwrap().highlight_path().to_owned();
+            let language = app.editor().unwrap().syntax_language_token().map(str::to_owned);
+
+            // Must have real syntax colors immediately after opening (via DiffPreview / provisional).
+            let immediate = app
+                .highlighter
+                .diff_fragment_for_display(
+                    right_hash,
+                    right_line,
+                    Some(&highlight_path),
+                    language.as_deref(),
+                    &app.syntax_theme,
+                )
+                .expect("staged diff near EOF must have colors immediately");
+            assert!(
+                immediate.windows(2).any(|pair| pair[0].0.foreground != pair[1].0.foreground),
+                "immediate colors must be real syntax highlighting (preview={preview}, inline={})",
+                mode == DiffMode::Inline
+            );
+
+            // Trigger viewport refresh and wait for exact catch-up on both sides.
+            app.refresh_visible_highlights_async();
+            app.wait_for_background(Duration::from_secs(30), |app| {
+                app.highlighter
+                    .highlighted_fragment_by_hash_if_cached(
+                        left_hash,
+                        left_line,
+                        Some(&highlight_path),
+                        language.as_deref(),
+                        &app.syntax_theme,
+                    )
+                    .is_some()
+                    && app
+                        .highlighter
+                        .highlighted_fragment_by_hash_if_cached(
+                            right_hash,
+                            right_line,
+                            Some(&highlight_path),
+                            language.as_deref(),
+                            &app.syntax_theme,
+                        )
+                        .is_some()
+            });
+
+            let exact_left = app
+                .highlighter
+                .highlighted_fragment_by_hash_if_cached(
+                    left_hash,
+                    left_line,
+                    Some(&highlight_path),
+                    language.as_deref(),
+                    &app.syntax_theme,
+                )
+                .unwrap();
+            let exact_right = app
+                .highlighter
+                .highlighted_fragment_by_hash_if_cached(
+                    right_hash,
+                    right_line,
+                    Some(&highlight_path),
+                    language.as_deref(),
+                    &app.syntax_theme,
+                )
+                .unwrap();
+            assert_eq!(
+                exact_left.as_ref(),
+                &independent_rust_line_spans(&base, left_line, &app.syntax_theme)
+            );
+            assert_eq!(
+                exact_right.as_ref(),
+                &independent_rust_line_spans(&staged, right_line, &app.syntax_theme)
+            );
+        }
+    }
+}
+
+#[test]
+fn diff_unchanged_run_convergence_matches_independent_parse_and_respects_divergent_state() {
+    let head_prefix: String = (0..50).map(|i| format!("let a_{i} = {i};\n")).collect();
+    let middle: String = (51..5_000).map(|i| format!("let m_{i} = {i};\n")).collect();
+    let tail_old = "let result = \"old\";\n";
+    let tail_new = "let result = \"new\";\n";
+    let target_line = 5_000usize;
+
+    // Case A: convergent — single-line change at line 50 leaves parser state identical.
+    // Case B: divergent — line 50 opens an unclosed block comment on the right side only.
+    for (name, right_hunk1) in [
+        ("convergent", "let changed = 123;\n"),
+        ("divergent", "/* unclosed comment opened on right\n"),
+    ] {
+        let base = format!("{head_prefix}let original = 0;\n{middle}{tail_old}");
+        let staged = format!("{head_prefix}{right_hunk1}{middle}{tail_new}");
+        let (_dir, path, mut app) = fixture_with_source(&base, &staged, &staged);
+        app.execute_editor_command(&crate::app_menu::language_command_id("Rust"));
+        app.syntax_theme = "dark-plus".into();
+        app.open_source_control_diff_tab(&path, false, true);
+        settle_diff(&mut app);
+
+        let highlight_path = app.editor().unwrap().highlight_path().to_owned();
+        let language = app.editor().unwrap().syntax_language_token().map(str::to_owned);
+        let row_idx = app.diff_render_cache.aligned_row_for_target_line(target_line);
+        let row = &app.diff_render_cache.rows[row_idx];
+        let left_line = row.left_line.unwrap();
+        let right_line = row.right_line.unwrap();
+        let left_hash = row.left_highlight_hash();
+        let right_hash = row.right_highlight_hash();
+
+        // First highlight hunk 1 so side 0 builds checkpoints across `middle`.
+        let h1_row = &app.diff_render_cache.rows[50];
+        let pending_h1 = [
+            vec![(h1_row.left_line.unwrap(), h1_row.left_highlight_hash())],
+            vec![(h1_row.right_line.unwrap(), h1_row.right_highlight_hash())],
+        ];
+        let (syntaxes, themes) = app.highlighter.shared_sets();
+        let context = crate::highlight::DiffHighlightContext {
+            file_path: highlight_path.clone(),
+            theme_key: app.syntax_theme.clone(),
+            language: language.clone(),
+            registry_generation: app.highlighter.registry_generation(),
+        };
+        let cancel = crate::background::CancellationToken::new();
+        let (_, _) = app.diff_render_cache.syntax_sources.highlight(
+            &context,
+            &app.diff_render_cache.syntax_first_lines,
+            &pending_h1,
+            (&syntaxes, &themes),
+            &cancel,
+            None,
+        );
+
+        // Now highlight hunk 2 at line 5,000; side 0 populates checkpoints in `middle`.
+        app.editor_mut().unwrap().scroll_offset = target_line;
+        app.refresh_visible_highlights_async();
+        app.wait_for_background(Duration::from_secs(30), |app| {
+            app.highlighter
+                .highlighted_fragment_by_hash_if_cached(
+                    left_hash,
+                    left_line,
+                    Some(&highlight_path),
+                    language.as_deref(),
+                    &app.syntax_theme,
+                )
+                .is_some()
+                && app
+                    .highlighter
+                    .highlighted_fragment_by_hash_if_cached(
+                        right_hash,
+                        right_line,
+                        Some(&highlight_path),
+                        language.as_deref(),
+                        &app.syntax_theme,
+                    )
+                    .is_some()
+        });
+
+        let exact_left = app
+            .highlighter
+            .highlighted_fragment_by_hash_if_cached(
+                left_hash,
+                left_line,
+                Some(&highlight_path),
+                language.as_deref(),
+                &app.syntax_theme,
+            )
+            .unwrap();
+        let exact_right = app
+            .highlighter
+            .highlighted_fragment_by_hash_if_cached(
+                right_hash,
+                right_line,
+                Some(&highlight_path),
+                language.as_deref(),
+                &app.syntax_theme,
+            )
+            .unwrap();
+        assert_eq!(
+            exact_left.as_ref(),
+            &independent_rust_line_spans(&base, left_line, &app.syntax_theme),
+            "{name}: left side mismatch at line {left_line}"
+        );
+        assert_eq!(
+            exact_right.as_ref(),
+            &independent_rust_line_spans(&staged, right_line, &app.syntax_theme),
+            "{name}: right side mismatch at line {right_line}"
+        );
+        if name == "divergent" {
+            // In divergent case, right side is inside the block comment (uniform color),
+            // whereas left side is normal code (multiple colors).
+            assert!(exact_left.windows(2).any(|p| p[0].0.foreground != p[1].0.foreground));
+            assert!(
+                exact_right.windows(2).all(|p| p[0].0.foreground == p[1].0.foreground),
+                "right side must remain highlighted as block comment"
+            );
+        }
+    }
+}

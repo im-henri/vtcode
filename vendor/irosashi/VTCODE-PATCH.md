@@ -23,7 +23,11 @@ The scanner skips a regex search that cannot match, using `src/regex/prefilter.r
 It derives the text every match must contain (a literal run, or one of up to six
 alternatives such as the three backticks of a Markdown fence) and whether a
 match must start a line. Constructs it does not fully understand derive nothing.
-A skipped search reports no match, exactly as the engine would. To check a
+A skipped search reports no match, exactly as the engine would. It also caches a
+per-line 128-bit ASCII `LineMask` to evaluate required ASCII bytes, positive
+character classes (`[0-9]`, `[A-Z]`, `\d`/`\w`/`\s` on pure-ASCII lines), and
+multi-branch alternations without a branch-count cap. `Session` reuses its
+`WorkStack` and cached scanner context IDs across consecutive lines. To check a
 change, compare `examples/diff_tokens.rs` output before and after over a mixed
 corpus, and time it with `examples/bench_lines.rs`.
 
