@@ -1745,6 +1745,7 @@ fn draw_hover(f: &mut Frame, app: &mut App) {
         HoverTarget::Status("saved") => "File saved".into(),
         HoverTarget::Status(_) => return,
         HoverTarget::Activity(index) => {
+            let extension_command;
             let (label, command) = match index {
                 0 => ("Explorer".into(), "toggle_explorer"),
                 1 => ("Search".into(), "global_search"),
@@ -1769,11 +1770,14 @@ fn draw_hover(f: &mut Frame, app: &mut App) {
                 }
                 3 => ("Remote".into(), "remote"),
                 crate::ui_chrome::ACTIVITY_SETTINGS_INDEX => ("Settings".into(), "settings"),
-                crate::ui_chrome::CUSTOM_ACTIVITY_INDEX => {
-                    (app.custom_view_title(), "extension_views")
-                }
                 crate::ui_chrome::ACTIVITY_OVERFLOW_INDEX => ("More Views".into(), ""),
-                _ => return,
+                _ => {
+                    extension_command = app.extension_activity_command(index);
+                    (
+                        app.extension_activity_title(index).to_owned(),
+                        extension_command.as_str(),
+                    )
+                }
             };
             hint_with_shortcut(app, &label, command)
         }

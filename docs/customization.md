@@ -50,8 +50,11 @@ you can also open **Browse → Files** and choose a remote folder or file list
 before opening a file.
 Use Ctrl+click or F12 to follow a definition, Shift+F12 for references, and
 Alt+Left to return. Available features depend on the provider. Extensions
-can also contribute sidebar views. Open **View: Show Extension Views** or
-click **◈** in the activity bar. Click a tab or press Tab to switch views.
+can also contribute sidebar views. Each such extension has its own button in
+the activity bar, such as **RTL** or **C++**, and its own **View: Show …**
+command. Right-click the activity bar to choose which extensions keep a button
+(`sidebar.hiddenExtensions` in `settings.json`). Buttons that do not fit are in
+the **⌄** menu. Click a tab or press Tab to switch between one extension's views.
 Type to filter, including inside folded sections. Press Enter to open a result
 or toggle a heading. **Pin** holds a language view while you follow links.
 With the sidebar focused and the filter empty, Space toggles the pin.

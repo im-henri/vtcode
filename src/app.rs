@@ -134,7 +134,9 @@ pub(crate) struct App {
     pub show_activity_bar: bool,
     pub(crate) activity_bar_position: crate::settings::ActivityBarPosition,
     pub sidebar_view: SidebarView,
+    /// The active extension's sidebar. The others wait in `sidebar_containers`.
     pub(crate) custom_sidebar: crate::extension_sidebar::State,
+    pub(crate) sidebar_containers: crate::extension_sidebar::containers::Containers,
     pub show_open_editors: bool,
     pub(crate) open_editors_scroll_offset: usize,
     pub(crate) open_editors_scroll_anchor: Option<(usize, u64)>,
@@ -893,7 +895,7 @@ pub(crate) struct App {
     pub(crate) menu_dropdown_scroll: usize,
     pub(crate) menu_rendered: Option<usize>,
     // Activity bar
-    pub activity_bar_selected: usize, // 0=Explorer, 1=Search, 2=SourceControl, 3=Remote, 4=Extensions, usize::MAX=None
+    pub activity_bar_selected: usize, // 0=Explorer, 1=Search, 2=SourceControl, 3=Remote, 4=Extensions, 6..=one per extension sidebar, usize::MAX=None
     pub activity_bar_area: Option<ratatui::layout::Rect>,
     pub(crate) empty_folder: crate::ui_empty_folder::State,
     pub menu_bar_area: Option<ratatui::layout::Rect>,
@@ -1338,6 +1340,7 @@ impl App {
             activity_bar_position: Default::default(),
             sidebar_view: SidebarView::Explorer,
             custom_sidebar: Default::default(),
+            sidebar_containers: Default::default(),
             show_open_editors: false,
             open_editors_scroll_offset: 0,
             open_editors_scroll_anchor: None,

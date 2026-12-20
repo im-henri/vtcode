@@ -50,6 +50,9 @@ pub(crate) struct ExtensionManifest {
     /// In-process language provider implemented by the main Wasm module.
     #[serde(default)]
     pub language_server: Option<LanguageServer>,
+    /// The activity bar button that holds this extension's `sidebar_views`.
+    #[serde(default)]
+    pub sidebar: SidebarContainer,
     #[serde(default)]
     pub sidebar_views: Vec<SidebarView>,
     /// Native editor context actions. Resolving the menu never calls the guest.
@@ -104,6 +107,18 @@ pub(crate) enum DefaultScope {
     Folder,
     /// The whole workspace, for languages whose headers live elsewhere.
     Workspace,
+}
+
+/// Every extension with sidebar views gets one container of its own. Both
+/// fields are optional: VTCode derives them from the extension's name.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SidebarContainer {
+    /// A symbol or short text, at most three cells wide.
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -544,6 +559,7 @@ pub(crate) fn record_changed(
         || existing_manifest.enabled != discovered.manifest.enabled
         || existing_manifest.api_version != discovered.manifest.api_version
         || existing_manifest.language_server != discovered.manifest.language_server
+        || existing_manifest.sidebar != discovered.manifest.sidebar
         || existing_manifest.sidebar_views != discovered.manifest.sidebar_views
         || existing_manifest.editor_context_menu != discovered.manifest.editor_context_menu
         || existing_manifest_mtime != discovered.manifest_mtime
@@ -635,6 +651,7 @@ mod tests {
             api_version: api.into(),
             lsp: None,
             language_server: None,
+            sidebar: Default::default(),
             sidebar_views: Vec::new(),
             editor_context_menu: Vec::new(),
             bundle: None,

@@ -1,22 +1,26 @@
 use crossterm::event::{MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::{ActivePane, App, ContextMenuItem, SidebarView};
-use crate::ui_chrome::{ACTIVITY_SETTINGS_INDEX, TOP_ACTIVITY_ICONS, activity_overflow_button};
+use crate::ui_chrome::{
+    ACTIVITY_SETTINGS_INDEX, CUSTOM_ACTIVITY_INDEX, TOP_ACTIVITY_ICONS, activity_overflow_button,
+};
 
 pub(crate) const DEFAULT_AUTO_HIDE_ANIMATION_MS: u64 = 180;
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
-const ACTIVITY_MENU_ITEMS: [(&str, &str); 7] = [
+const ACTIVITY_MENU_ITEMS: [(&str, &str); 6] = [
     ("Explorer", "activity_bar_explorer"),
     ("Search", "activity_bar_search"),
     ("Source Control", "activity_bar_source_control"),
     ("Remote", "activity_bar_remote"),
     ("Extensions", "activity_bar_extensions"),
     ("Settings", "activity_bar_settings"),
-    ("Extension Views", "activity_bar_custom"),
 ];
+/// Menu rows for extensions share this ID and are told apart by position.
+const ACTIVITY_EXTENSION_ID: &str = "activity_bar_custom";
 
 pub(crate) fn activity_menu_index(id: &str) -> Option<usize> {
     ACTIVITY_MENU_ITEMS
@@ -229,11 +233,17 @@ impl App {
             1 => SidebarView::Search,
             3 => SidebarView::Remote,
             4 => SidebarView::Extensions,
-            crate::ui_chrome::CUSTOM_ACTIVITY_INDEX if self.offer_custom_views() => {
+            _ if self
+                .extension_activity_buttons()
+                .iter()
+                .any(|button| button.index == index) =>
+            {
                 SidebarView::Custom
             }
             _ => return,
         };
+        let same_extension =
+            view != SidebarView::Custom || index == self.active_extension_activity();
         self.activity_bar_selected = index;
         if view != SidebarView::Search {
             self.global_search_active = false;
@@ -243,6 +253,7 @@ impl App {
             && self.search_focus_field == 0;
         if self.sidebar_is_visible()
             && self.sidebar_view == view
+            && same_extension
             && (view != SidebarView::Search || search_focused)
         {
             self.show_explorer = false;
@@ -258,7 +269,7 @@ impl App {
             SidebarView::Search => self.focus_global_search(),
             SidebarView::Remote => self.open_remote_sidebar(),
             SidebarView::Extensions => self.open_extensions_sidebar(),
-            SidebarView::Custom => self.open_custom_views(),
+            SidebarView::Custom => self.open_extension_sidebar(index - CUSTOM_ACTIVITY_INDEX),
             SidebarView::Settings | SidebarView::SourceControl => unreachable!(),
         }
         if self.show_explorer {
@@ -267,28 +278,36 @@ impl App {
     }
 
     pub(crate) fn open_activity_overflow(&mut self) {
-        let Some((button, visible)) = activity_overflow_button(self) else {
+        let Some((button, hidden)) = activity_overflow_button(self) else {
             return;
         };
-        self.context_menu_items = ACTIVITY_MENU_ITEMS
+        // Align titles after the widest short name, up to three cells.
+        let cells = hidden
             .iter()
-            .take(TOP_ACTIVITY_ICONS.len() + usize::from(self.offer_custom_views()))
-            .enumerate()
-            .skip(visible)
-            .map(|(index, &(label, id))| ContextMenuItem {
-                label: format!(
-                    "{}  {label}",
-                    TOP_ACTIVITY_ICONS
-                        .get(index)
-                        .copied()
-                        .unwrap_or(crate::ui_chrome::CUSTOM_ACTIVITY_ICON)
-                ),
-                shortcut: String::new(),
-                id,
-                separator_after: false,
+            .filter(|&&index| index >= CUSTOM_ACTIVITY_INDEX)
+            .map(|&index| self.extension_activity_icon(index).width())
+            .max()
+            .unwrap_or(1);
+        self.context_menu_items = hidden
+            .into_iter()
+            .map(|index| {
+                let (label, id) = ACTIVITY_MENU_ITEMS.get(index).copied().unwrap_or_else(|| {
+                    (self.extension_activity_title(index), ACTIVITY_EXTENSION_ID)
+                });
+                let icon = TOP_ACTIVITY_ICONS
+                    .get(index)
+                    .copied()
+                    .unwrap_or_else(|| self.extension_activity_icon(index));
+                let gap = " ".repeat(cells + 2 - icon.width());
+                ContextMenuItem {
+                    label: format!("{icon}{gap}{label}"),
+                    shortcut: String::new(),
+                    id,
+                    separator_after: false,
+                }
             })
             .collect();
-        self.context_menu_pos = (button.x, button.bottom());
+        self.context_menu_pos = self.activity_overflow_anchor(button);
         self.context_menu_inner = None;
         self.context_menu_selected = 0;
         self.context_menu_scroll = 0;
@@ -296,19 +315,35 @@ impl App {
         crate::mouse_overlay::capture_context_menu_button(self, button);
     }
 
+    /// Drop below the top bar, and open beside the left one.
+    fn activity_overflow_anchor(&self, button: Rect) -> (u16, u16) {
+        match self.activity_bar_position {
+            crate::settings::ActivityBarPosition::Top => (button.x, button.bottom()),
+            crate::settings::ActivityBarPosition::Left => (button.right(), button.y),
+        }
+    }
+
+    /// The bar item behind the selected row of the overflow menu.
+    pub(crate) fn selected_activity_menu_item(&self, id: &str) -> Option<usize> {
+        if id != ACTIVITY_EXTENSION_ID {
+            return activity_menu_index(id);
+        }
+        let (_, hidden) = activity_overflow_button(self)?;
+        hidden.get(self.context_menu_selected).copied()
+    }
+
     pub(crate) fn activity_overflow_menu_open(&self) -> bool {
         self.context_menu_active
-            && self
-                .context_menu_items
-                .first()
-                .is_some_and(|item| activity_menu_index(item.id).is_some())
+            && self.context_menu_items.first().is_some_and(|item| {
+                item.id == ACTIVITY_EXTENSION_ID || activity_menu_index(item.id).is_some()
+            })
     }
 
     pub(crate) fn dismiss_moved_activity_overflow(&mut self) {
         if self.activity_overflow_menu_open()
-            && activity_overflow_button(self).is_none_or(|(button, visible)| {
-                self.context_menu_pos != (button.x, button.bottom())
-                    || self.context_menu_items[0].id != ACTIVITY_MENU_ITEMS[visible].1
+            && activity_overflow_button(self).is_none_or(|(button, hidden)| {
+                self.context_menu_pos != self.activity_overflow_anchor(button)
+                    || self.context_menu_items.len() != hidden.len()
             })
         {
             self.context_menu_active = false;

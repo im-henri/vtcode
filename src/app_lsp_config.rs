@@ -111,7 +111,7 @@ impl App {
         let previous = std::mem::replace(&mut self.lsp_manager, manager);
         self.background
             .spawn("lsp-shutdown", move || drop(previous));
-        self.custom_sidebar.invalidate();
+        self.invalidate_extension_sidebars();
         self.clear_lsp_syncs();
         self.pending_lsp_workspace_edits.clear();
         self.lsp_suggestions = Default::default();

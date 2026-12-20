@@ -306,12 +306,19 @@ impl Header {
         let Some(view) = s.views.get(s.current) else {
             return;
         };
-        let title = if s.grouped() {
+        let title = if s.views.len() > 1 {
             &view.provider
         } else {
             &view.title
         };
-        let prefix = if self.title.start == 0 { " ◈ " } else { "" };
+        // Repeat a symbol from the activity bar. A short name would only
+        // stutter in front of the full title.
+        let icon = app.extension_activity_icon(app.active_extension_activity());
+        let prefix = match icon.width() {
+            _ if self.title.start > 0 => String::new(),
+            1 => format!(" {icon} "),
+            _ => " ".into(),
+        };
         let name = clip(title, self.title.len().saturating_sub(prefix.width()));
         f.render_widget(
             Paragraph::new(Line::from(vec![

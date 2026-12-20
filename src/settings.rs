@@ -188,6 +188,12 @@ pub struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     pub extension_marketplaces: Option<Vec<String>>,
+    /// Extension IDs whose activity bar buttons are hidden.
+    #[serde(
+        rename = "sidebar.hiddenExtensions",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub hidden_sidebar_extensions: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_output_detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -592,6 +598,10 @@ impl Settings {
                 .extension_marketplaces
                 .clone()
                 .or_else(|| self.extension_marketplaces.clone()),
+            hidden_sidebar_extensions: other
+                .hidden_sidebar_extensions
+                .clone()
+                .or_else(|| self.hidden_sidebar_extensions.clone()),
             chat_output_detail: other
                 .chat_output_detail
                 .clone()

@@ -1067,6 +1067,7 @@ mod tests {
             api_version: "0.1".to_string(),
             lsp: None,
             language_server: None,
+            sidebar: Default::default(),
             sidebar_views: Vec::new(),
             editor_context_menu: Vec::new(),
             bundle: None,

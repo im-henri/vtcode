@@ -721,14 +721,14 @@ pub(crate) fn menu_dropdown_anchor_x(app: &App) -> u16 {
 }
 
 #[derive(Clone, Copy)]
-struct ActivityLabel([&'static str; 3]);
+struct ActivityLabel<'a>([&'a str; 3]);
 
-const ACTIVITY_LABEL_EXPLORER: ActivityLabel = ActivityLabel(["EXPL", "ORER", ""]);
-const ACTIVITY_LABEL_SEARCH: ActivityLabel = ActivityLabel(["SEAR", "CH", ""]);
-const ACTIVITY_LABEL_SOURCE_CONTROL: ActivityLabel = ActivityLabel(["SRC", "CTRL", ""]);
-const ACTIVITY_LABEL_EXTENSIONS: ActivityLabel = ActivityLabel(["", "EXTS", ""]);
-const ACTIVITY_LABEL_REMOTE: ActivityLabel = ActivityLabel(["REMO", "TE", ""]);
-const ACTIVITY_LABEL_SETTINGS: ActivityLabel = ActivityLabel(["SETT", "INGS", ""]);
+const ACTIVITY_LABEL_EXPLORER: ActivityLabel<'static> = ActivityLabel(["EXPL", "ORER", ""]);
+const ACTIVITY_LABEL_SEARCH: ActivityLabel<'static> = ActivityLabel(["SEAR", "CH", ""]);
+const ACTIVITY_LABEL_SOURCE_CONTROL: ActivityLabel<'static> = ActivityLabel(["SRC", "CTRL", ""]);
+const ACTIVITY_LABEL_EXTENSIONS: ActivityLabel<'static> = ActivityLabel(["", "EXTS", ""]);
+const ACTIVITY_LABEL_REMOTE: ActivityLabel<'static> = ActivityLabel(["REMO", "TE", ""]);
+const ACTIVITY_LABEL_SETTINGS: ActivityLabel<'static> = ActivityLabel(["SETT", "INGS", ""]);
 pub(crate) const ACTIVITY_SETTINGS_INDEX: usize = 5;
 
 fn git_status_color(
@@ -2463,9 +2463,24 @@ pub(crate) fn draw_menu_dropdown(f: &mut Frame, app: &mut App) {
 pub(crate) const TOP_ACTIVITY_ICONS: [&str; 6] = ["▤", "⌕", "⑂", "↗", "▦", "⚙"];
 const TOP_ACTIVITY_BUTTON_WIDTH: u16 = 3;
 pub(crate) const CUSTOM_ACTIVITY_INDEX: usize = TOP_ACTIVITY_ICONS.len();
-pub(crate) const ACTIVITY_OVERFLOW_INDEX: usize = CUSTOM_ACTIVITY_INDEX + 1;
-pub(crate) const CUSTOM_ACTIVITY_ICON: &str = "◈";
+// `usize::MAX` means that no item is selected.
+pub(crate) const ACTIVITY_OVERFLOW_INDEX: usize = usize::MAX - 1;
 const ACTIVITY_OVERFLOW_ICON: &str = "⌄";
+
+/// An extension's button. Indices start at `CUSTOM_ACTIVITY_INDEX`.
+#[derive(Clone, Copy)]
+pub(crate) struct ActivityButton {
+    pub index: usize,
+    /// Width of its icon or short name.
+    pub cells: u16,
+}
+
+/// What the bar shows and what its overflow menu lists, in bar order.
+#[derive(Default)]
+pub(crate) struct ActivityLayout {
+    pub regions: Vec<(Rect, usize)>,
+    pub hidden: Vec<usize>,
+}
 
 pub(crate) fn sidebar_activity_header(app: &App, sidebar: Rect) -> Option<Rect> {
     let header = explorer_section_area(
@@ -2478,51 +2493,105 @@ pub(crate) fn sidebar_activity_header(app: &App, sidebar: Rect) -> Option<Rect> 
     (!header.is_empty()).then_some(header)
 }
 
-struct TopActivityLayout {
-    visible: usize,
-    start_x: u16,
-    button_width: u16,
-    overflow: Option<Rect>,
-}
-
-fn top_activity_layout(area: Rect, custom: bool) -> TopActivityLayout {
-    let icon_count = TOP_ACTIVITY_ICONS.len() + usize::from(custom);
-    let wide_width = TOP_ACTIVITY_BUTTON_WIDTH + 1;
-    let button_width = if area.width >= icon_count as u16 * wide_width {
+fn top_activity_layout(area: Rect, extensions: &[ActivityButton]) -> ActivityLayout {
+    let icon_count = TOP_ACTIVITY_ICONS.len();
+    let extension_width = |button: &ActivityButton| usize::from(button.cells) + 2;
+    let extension_total: usize = extensions.iter().map(extension_width).sum();
+    let wide_width = usize::from(TOP_ACTIVITY_BUTTON_WIDTH) + 1;
+    let width = usize::from(area.width);
+    let button_width = if width >= icon_count * wide_width + extension_total {
         wide_width
     } else {
-        TOP_ACTIVITY_BUTTON_WIDTH
+        usize::from(TOP_ACTIVITY_BUTTON_WIDTH)
     };
-    let slots = usize::from(area.width / button_width);
-    let needs_overflow = slots < icon_count;
-    let visible = if needs_overflow {
-        slots.saturating_sub(1)
-    } else {
-        icon_count
-    };
-    let icons_width = visible as u16 * button_width;
-    let overflow_width = if needs_overflow {
-        area.width.min(button_width)
-    } else {
+    let overflow_width = if width >= icon_count * button_width + extension_total {
         0
+    } else {
+        width.min(button_width)
     };
-    let start_x = area.x + (area.width - icons_width - overflow_width) / 2;
-    let overflow = (needs_overflow && !area.is_empty())
-        .then(|| Rect::new(start_x + icons_width, area.y, overflow_width, 1));
-    TopActivityLayout {
-        visible,
-        start_x,
-        button_width,
-        overflow,
+    let mut layout = ActivityLayout::default();
+    let mut used = 0;
+    for (index, button_width) in (0..icon_count)
+        .map(|index| (index, button_width))
+        .chain(extensions.iter().map(|b| (b.index, extension_width(b))))
+    {
+        // Keep the bar's order: nothing moves ahead of a hidden button.
+        if layout.hidden.is_empty() && used + button_width + overflow_width <= width {
+            let button = Rect::new(area.x + used as u16, area.y, button_width as u16, 1);
+            layout.regions.push((button, index));
+            used += button_width;
+        } else {
+            layout.hidden.push(index);
+        }
+    }
+    if !layout.hidden.is_empty() {
+        let button = Rect::new(area.x + used as u16, area.y, overflow_width as u16, 1);
+        layout.regions.push((button, ACTIVITY_OVERFLOW_INDEX));
+        used += overflow_width;
+    }
+    let margin = (width - used) as u16 / 2;
+    for (button, _) in &mut layout.regions {
+        button.x += margin;
+    }
+    layout
+}
+
+fn left_activity_layout(area: Rect, extensions: &[ActivityButton]) -> ActivityLayout {
+    let items: Vec<usize> = (0..ACTIVITY_SETTINGS_INDEX)
+        .chain(extensions.iter().map(|button| button.index))
+        .collect();
+    let height_for = |count: usize| area.height / (count as u16 + 1);
+    // Extensions may squeeze the bar, but never down to unreadable labels.
+    let readable = height_for(ACTIVITY_SETTINGS_INDEX).min(2);
+    let height = height_for(items.len()).max(readable).clamp(1, 3);
+    let slots = usize::from((area.height - height) / height);
+    let overflow = !extensions.is_empty() && items.len() > slots && slots > 0;
+    let visible = (slots - usize::from(overflow)).min(items.len());
+    let row = |slot: usize| Rect::new(area.x, area.y + slot as u16 * height, area.width, height);
+    let mut layout = ActivityLayout {
+        regions: items[..visible]
+            .iter()
+            .enumerate()
+            .map(|(slot, &index)| (row(slot), index))
+            .collect(),
+        hidden: Vec::new(),
+    };
+    if overflow {
+        layout.hidden = items[visible..].to_vec();
+        layout.regions.push((row(visible), ACTIVITY_OVERFLOW_INDEX));
+    }
+    layout.regions.push((
+        Rect::new(area.x, area.bottom() - height, area.width, height),
+        ACTIVITY_SETTINGS_INDEX,
+    ));
+    layout
+}
+
+pub(crate) fn activity_layout(
+    area: Rect,
+    position: crate::settings::ActivityBarPosition,
+    extensions: &[ActivityButton],
+) -> ActivityLayout {
+    if area.is_empty() {
+        return ActivityLayout::default();
+    }
+    match position {
+        crate::settings::ActivityBarPosition::Top => top_activity_layout(area, extensions),
+        crate::settings::ActivityBarPosition::Left => left_activity_layout(area, extensions),
     }
 }
 
-pub(crate) fn activity_overflow_button(app: &App) -> Option<(Rect, usize)> {
-    if app.activity_bar_position != crate::settings::ActivityBarPosition::Top {
-        return None;
-    }
-    let layout = top_activity_layout(app.activity_bar_area?, app.offer_custom_views());
-    Some((layout.overflow?, layout.visible))
+/// The "more" button and the items that its menu lists.
+pub(crate) fn activity_overflow_button(app: &App) -> Option<(Rect, Vec<usize>)> {
+    let ActivityLayout { regions, hidden } = activity_layout(
+        app.activity_bar_area?,
+        app.activity_bar_position,
+        &app.extension_activity_buttons(),
+    );
+    regions
+        .into_iter()
+        .find(|&(_, index)| index == ACTIVITY_OVERFLOW_INDEX)
+        .map(|(button, _)| (button, hidden))
 }
 
 #[cfg(test)]
@@ -2530,67 +2599,20 @@ pub(crate) fn activity_item_regions(
     area: Rect,
     position: crate::settings::ActivityBarPosition,
 ) -> Vec<(Rect, usize)> {
-    activity_regions(area, position, false)
-}
-
-pub(crate) fn activity_regions(
-    area: Rect,
-    position: crate::settings::ActivityBarPosition,
-    custom: bool,
-) -> Vec<(Rect, usize)> {
-    if area.is_empty() {
-        return Vec::new();
-    }
-    if position == crate::settings::ActivityBarPosition::Top {
-        let TopActivityLayout {
-            visible,
-            start_x,
-            button_width,
-            overflow,
-        } = top_activity_layout(area, custom);
-        return (0..visible)
-            .map(|index| {
-                (
-                    Rect::new(
-                        start_x + index as u16 * button_width,
-                        area.y,
-                        button_width,
-                        1,
-                    ),
-                    index,
-                )
-            })
-            .chain(overflow.map(|button| (button, ACTIVITY_OVERFLOW_INDEX)))
-            .collect();
-    }
-    let count = ACTIVITY_SETTINGS_INDEX + usize::from(custom);
-    let height = (area.height / (count as u16 + 1)).clamp(1, 3);
-    let visible = count.min(usize::from((area.height - height) / height));
-    let mut regions: Vec<_> = (0..visible)
-        .map(|index| {
-            (
-                Rect::new(area.x, area.y + index as u16 * height, area.width, height),
-                if index == ACTIVITY_SETTINGS_INDEX {
-                    CUSTOM_ACTIVITY_INDEX
-                } else {
-                    index
-                },
-            )
-        })
-        .collect();
-    regions.push((
-        Rect::new(area.x, area.bottom() - height, area.width, height),
-        ACTIVITY_SETTINGS_INDEX,
-    ));
-    regions
+    activity_layout(area, position, &[]).regions
 }
 
 pub(crate) fn activity_item_at(app: &App, col: u16, row: u16) -> Option<usize> {
     let point = (col, row).into();
     let area = app.activity_bar_area.filter(|area| area.contains(point))?;
-    activity_regions(area, app.activity_bar_position, app.offer_custom_views())
-        .into_iter()
-        .find_map(|(item, index)| item.contains(point).then_some(index))
+    activity_layout(
+        area,
+        app.activity_bar_position,
+        &app.extension_activity_buttons(),
+    )
+    .regions
+    .into_iter()
+    .find_map(|(item, index)| item.contains(point).then_some(index))
 }
 
 enum ActivityBadge {
@@ -2643,7 +2665,7 @@ fn draw_top_activity_button(
     style: Style,
     badge: Option<(ActivityBadge, Style)>,
 ) {
-    let padding = (area.width - 1) / 2;
+    let padding = area.width.saturating_sub(icon.width() as u16) / 2;
     let mut spans = vec![
         Span::raw(crate::helpers::spaces(usize::from(padding))),
         Span::styled(icon, style),
@@ -2675,13 +2697,11 @@ pub(crate) fn draw_activity_bar(f: &mut Frame, app: &App, area: Rect) {
         }
     };
     f.render_widget(Paragraph::new("").style(Style::default().bg(bg)), area);
-    let custom = app.offer_custom_views();
-    for (item_area, index) in activity_regions(area, position, custom) {
+    let ActivityLayout { regions, hidden } =
+        activity_layout(area, position, &app.extension_activity_buttons());
+    for (item_area, index) in regions {
         let active = if index == ACTIVITY_OVERFLOW_INDEX {
-            app.activity_overflow_menu_open()
-                || (top_activity_layout(area, custom).visible
-                    ..TOP_ACTIVITY_ICONS.len() + usize::from(custom))
-                    .any(is_active)
+            app.activity_overflow_menu_open() || hidden.iter().copied().any(is_active)
         } else {
             is_active(index)
         };
@@ -2717,13 +2737,13 @@ pub(crate) fn draw_activity_bar(f: &mut Frame, app: &App, area: Rect) {
             } else {
                 style
             };
-            let icon = TOP_ACTIVITY_ICONS.get(index).copied().unwrap_or(
-                if index == CUSTOM_ACTIVITY_INDEX {
-                    CUSTOM_ACTIVITY_ICON
-                } else {
-                    ACTIVITY_OVERFLOW_ICON
-                },
-            );
+            let icon = match index {
+                ACTIVITY_OVERFLOW_INDEX => ACTIVITY_OVERFLOW_ICON,
+                _ => TOP_ACTIVITY_ICONS
+                    .get(index)
+                    .copied()
+                    .unwrap_or_else(|| app.extension_activity_icon(index)),
+            };
             draw_top_activity_button(
                 f,
                 item_area,
@@ -2734,6 +2754,7 @@ pub(crate) fn draw_activity_bar(f: &mut Frame, app: &App, area: Rect) {
             continue;
         }
 
+        let caption;
         let label = match index {
             0 => ACTIVITY_LABEL_EXPLORER,
             1 => ACTIVITY_LABEL_SEARCH,
@@ -2741,8 +2762,11 @@ pub(crate) fn draw_activity_bar(f: &mut Frame, app: &App, area: Rect) {
             4 => ACTIVITY_LABEL_EXTENSIONS,
             3 => ACTIVITY_LABEL_REMOTE,
             ACTIVITY_SETTINGS_INDEX => ACTIVITY_LABEL_SETTINGS,
-            CUSTOM_ACTIVITY_INDEX => ActivityLabel(["◈", "VIEW", ""]),
-            _ => continue,
+            ACTIVITY_OVERFLOW_INDEX => ActivityLabel([ACTIVITY_OVERFLOW_ICON, "MORE", ""]),
+            _ => {
+                caption = app.extension_activity_caption(index);
+                ActivityLabel([app.extension_activity_icon(index), &caption, ""])
+            }
         };
         f.render_widget(
             Paragraph::new("").style(Style::default().bg(cell_bg)),

@@ -121,11 +121,10 @@ pub(crate) fn editor(app: &mut App, position: (usize, usize)) {
         {
             continue;
         }
-        let caption = manifest
-            .sidebar_views
-            .first()
-            .and_then(|v| v.title.split_once(" · "))
-            .map_or(manifest.name.as_str(), |(name, _)| name);
+        let caption = match manifest.sidebar.icon.trim() {
+            icon if icon.width() > 1 => icon,
+            _ => manifest.name.as_str(),
+        };
         let hint = clip(caption, 16);
         for item in &manifest.editor_context_menu {
             let patterns = if item.file_patterns.is_empty() {
@@ -157,11 +156,7 @@ pub(crate) fn editor(app: &mut App, position: (usize, usize)) {
                     Action::Command(id.clone())
                 }
                 EditorMenuAction::View(id)
-                    if app
-                        .custom_sidebar
-                        .views
-                        .iter()
-                        .any(|v| v.owner == manifest.id && v.id == *id) =>
+                    if manifest.sidebar_views.iter().any(|view| view.id == *id) =>
                 {
                     Action::View(id.clone(), None)
                 }
@@ -215,15 +210,17 @@ pub(crate) fn resume_sources(app: &mut App) -> bool {
     let Some(launch) = app.workspaces.source_launch.take() else {
         return false;
     };
-    let root = &app.explorer.root;
+    let root = &app.explorer.root.clone();
     if crate::portable::workspace_dir(root) != crate::portable::workspace_dir(&launch.root) {
         return false;
     }
     let Some(index) = app
-        .custom_sidebar
-        .views
-        .iter()
-        .position(|v| v.source_browser && v.owner == launch.owner)
+        .select_extension_container(&launch.owner)
+        .then(|| {
+            let views = &app.custom_sidebar.views;
+            views.iter().position(|view| view.source_browser)
+        })
+        .flatten()
     else {
         app.notify("The source browser is unavailable in this workspace");
         return true;
@@ -815,19 +812,18 @@ pub(crate) fn execute(app: &mut App) {
             navigation::open_source(app, &loc);
         }
         Action::View(id, loc) => {
-            let Some(index) = app
-                .custom_sidebar
-                .views
-                .iter()
-                .position(|v| v.owner == owner && v.id == id)
-            else {
-                return;
-            };
             if let Some(loc) = loc
                 && !jump(app, &loc)
             {
                 return;
             }
+            let Some(index) = app
+                .select_extension_container(&owner)
+                .then(|| app.custom_sidebar.views.iter().position(|v| v.id == id))
+                .flatten()
+            else {
+                return;
+            };
             if let Some((line, col)) = menu.position
                 && let Some(ed) = app.editor_mut()
             {

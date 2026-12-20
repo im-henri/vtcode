@@ -26,7 +26,7 @@ impl App {
             return false;
         }
         if self.lsp_manager.refresh_wasm_sources(&changes, rescan) {
-            self.custom_sidebar.invalidate();
+            self.invalidate_extension_sidebars();
             self.lsp_document_links_last_version = u64::MAX;
             self.lsp_document_links.clear();
             // A port declaration or project membership can change while the

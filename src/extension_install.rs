@@ -106,6 +106,20 @@ fn validate_manifest_source(
         if manifest.main.is_empty() || manifest.api_version != "3" {
             return Err("Language servers and sidebar views require a Wasm main and API 3".into());
         }
+        let sidebar = &manifest.sidebar;
+        if unicode_width::UnicodeWidthStr::width(sidebar.icon.as_str()) > 3
+            || sidebar.title.len() > 40
+            || sidebar
+                .icon
+                .chars()
+                .chain(sidebar.title.chars())
+                .any(char::is_control)
+        {
+            return Err(
+                "A sidebar needs an icon of at most three cells and a short, single-line title"
+                    .into(),
+            );
+        }
         let mut ids = std::collections::HashSet::new();
         for view in &manifest.sidebar_views {
             if view.id.trim().is_empty()

@@ -173,10 +173,25 @@ impl LanguageServer for Notes {
 
 ### Extension views in the sidebar
 
-Declare one or more `sidebarViews` with unique IDs. Open **Extension Views**
-from the activity bar or **View: Show Extension Views** from the palette.
-Click a tab or press Tab to switch views. A title such as `HDL · Trace` uses
-`Trace` as its tab label. Type to filter, use arrows to select, press Enter to
+Declare one or more `sidebarViews` with unique IDs. Every extension with
+sidebar views gets its own activity bar button, sidebar title and
+**View: Show …** command. Views of different extensions never share a tab row,
+and each extension keeps its selected view, filter, pin and scroll position
+while another one is open.
+
+```json
+"sidebar": { "icon": "RTL", "title": "RTL Navigator" }
+```
+
+Both fields are optional. `icon` is a symbol or short text of at most three
+cells. Text is easier to tell apart when many extensions are installed.
+Without it VTCode shortens the extension's name: `RTL Navigator` becomes `RTL`
+and `C/C++ Navigator` becomes `C++`. `title` defaults to the extension's name.
+Older VTCode releases ignore `sidebar`. Users can right-click the activity bar
+to hide a button. Buttons that do not fit move to its **⌄** menu.
+
+Click a tab or press Tab to switch views. Keep view titles short and leave out
+the extension's name: the sidebar already shows it. Type to filter, use arrows to select, press Enter to
 jump or fold, and press Esc to clear or return to the editor. Click **Pin** or
 press Space with an empty filter to hold a language view while navigating.
 Unpin to resume updates. Switching tabs clears the pin unless both views
@@ -188,7 +203,7 @@ The primary row remembers the last selected view in each group. Hover a
 tab to preview its description. Click the description or type to filter.
 In grouped views each search word can match the section, label or detail.
 Clearing a search restores the selection and scroll position.
-Ungrouped manifests retain the single tab row when no groups are present.
+Without groups all views share a single tab row.
 
 ```json
 "sidebarViews": [

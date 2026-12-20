@@ -229,7 +229,7 @@ impl App {
             return false;
         }
         let changed =
-            self.custom_sidebar.requested || !manager.records.is_empty() || !notices.is_empty();
+            self.sidebar_containers.requested || !manager.records.is_empty() || !notices.is_empty();
         self.extension_manager = *manager;
         let install_changed = self.finish_extension_install_scan(generation);
         if changed {
@@ -247,7 +247,7 @@ impl App {
         self.rebuild_keybinding_settings_cache();
         self.refresh_open_extension_view_tabs();
         self.refresh_language_servers(false);
-        if std::mem::take(&mut self.custom_sidebar.requested) {
+        if std::mem::take(&mut self.sidebar_containers.requested) {
             if self.has_custom_views() {
                 self.open_custom_views();
             } else {
@@ -318,13 +318,15 @@ impl App {
             }
         }
         self.refresh_custom_views();
-        if self.offer_custom_views() {
-            commands.push(PaletteCommand {
-                name: "View: Show Extension Views".into(),
-                shortcut: String::new(),
-                id: "extension_views".into(),
-            });
-        }
+        commands.extend(
+            self.extension_sidebar_commands()
+                .into_iter()
+                .map(|(name, id)| PaletteCommand {
+                    name,
+                    shortcut: String::new(),
+                    id: id.into(),
+                }),
+        );
         self.extension_palette_action_map.clear();
         let start_index = commands.len();
         let extension_commands = self.extension_palette_commands();

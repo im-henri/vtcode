@@ -1,3 +1,4 @@
+pub(crate) mod containers;
 mod controls;
 pub(crate) mod menu;
 mod navigation;
@@ -95,7 +96,6 @@ struct View {
 
 #[derive(Default)]
 pub(crate) struct State {
-    pub(crate) requested: bool,
     previous_view: Option<usize>,
     workspace_files: bool,
     reveal_current: bool,
@@ -378,18 +378,6 @@ impl State {
 }
 
 impl App {
-    // A window with no folder discovers extensions lazily. Let the activity
-    // button initiate discovery without eagerly starting any providers.
-    pub(crate) fn offer_custom_views(&self) -> bool {
-        self.has_custom_views()
-            || (!self.has_open_folder()
-                && (self.extension_scan_generation == 0 || self.bg_extension_scan_running))
-    }
-
-    pub(crate) fn has_custom_views(&self) -> bool {
-        !self.custom_sidebar.views.is_empty()
-    }
-
     fn active_source_matches(&self, index: usize) -> bool {
         let Some(language) = self
             .custom_sidebar
@@ -412,89 +400,6 @@ impl App {
                     .iter()
                     .any(|c| c.language == language && c.handles_file(path))
             })
-    }
-
-    pub(crate) fn custom_view_title(&self) -> String {
-        self.custom_sidebar
-            .views
-            .get(self.custom_sidebar.current)
-            .map_or_else(|| "Extension Views".into(), |v| v.title.clone())
-    }
-
-    pub(crate) fn refresh_custom_views(&mut self) {
-        let mut views = Vec::new();
-        for record in &self.extension_manager.records {
-            if record.state != crate::extensions::ExtensionState::Loaded
-                || record.user_unloaded
-                || !record.manifest.enabled
-            {
-                continue;
-            }
-            for view in &record.manifest.sidebar_views {
-                views.push(View {
-                    owner: record.manifest.id.clone(),
-                    id: view.id.clone(),
-                    title: view.title.clone(),
-                    provider: record.manifest.name.clone(),
-                    group: view.group.trim().to_owned(),
-                    description: view.description.trim().to_owned(),
-                    source_first: view.source_first,
-                    source_browser: view.source_browser
-                        && record
-                            .manifest
-                            .language_server
-                            .as_ref()
-                            .is_some_and(|ls| ls.source_scope.is_some()),
-                    file_lists: record
-                        .manifest
-                        .language_server
-                        .as_ref()
-                        .and_then(|ls| ls.source_scope.as_ref())
-                        .is_some_and(|scope| !scope.file_list_patterns.is_empty()),
-                    share_trail: view.share_trail,
-                    inspect: view.inspect,
-                    language: record
-                        .manifest
-                        .language_server
-                        .as_ref()
-                        .map(|s| s.language.clone()),
-                });
-            }
-        }
-        if self.custom_sidebar.views != views {
-            self.custom_sidebar = State {
-                requested: self.custom_sidebar.requested,
-                groups: controls::groups(&views),
-                views,
-                ..Default::default()
-            };
-        }
-        if !self.has_custom_views() && self.sidebar_view == SidebarView::Custom {
-            self.sidebar_view = SidebarView::Explorer;
-            self.sync_activity_bar_selection();
-        }
-    }
-
-    pub(crate) fn open_custom_views(&mut self) {
-        if !self.has_custom_views() {
-            if self.offer_custom_views() {
-                self.custom_sidebar.requested = true;
-                self.start_empty_window_extension_services();
-            }
-            return;
-        }
-        if !self.custom_sidebar.pinned
-            && let Some(index) = self.custom_sidebar.files_index()
-            && !self.active_source_matches(index)
-        {
-            self.custom_sidebar.select_view(index);
-        }
-        self.sidebar_view = SidebarView::Custom;
-        self.global_search_active = false;
-        self.active_pane = ActivePane::Explorer;
-        self.reveal_sidebar();
-        self.sync_activity_bar_selection();
-        self.poll_custom_sidebar();
     }
 
     pub(crate) fn poll_custom_sidebar(&mut self) -> bool {
@@ -1751,7 +1656,9 @@ mod tests {
             let area = Rect::new(0, 0, 34, 25);
             app.activity_bar_position = pos;
             app.activity_bar_area = Some(area);
-            let button = crate::ui_chrome::activity_regions(area, pos, true)
+            let buttons = app.extension_activity_buttons();
+            let button = crate::ui_chrome::activity_layout(area, pos, &buttons)
+                .regions
                 .into_iter()
                 .find(|(_, id)| *id == crate::ui_chrome::CUSTOM_ACTIVITY_INDEX)
                 .unwrap()

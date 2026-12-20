@@ -709,6 +709,9 @@ impl App {
                 }
             }
             "extension_views" => self.open_custom_views(),
+            id if id.starts_with(crate::extension_sidebar::containers::COMMAND_PREFIX) => {
+                self.open_extension_sidebar_command(id);
+            }
             "extensions" => {
                 if self.sidebar_view == crate::app::SidebarView::Extensions
                     && self.sidebar_is_visible()

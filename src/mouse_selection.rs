@@ -529,6 +529,13 @@ pub(crate) fn handle_middle_button_down(app: &mut App, col: u16, row: u16) {
 /// Handle right mouse button down events (context menus for tabs, source
 /// control, explorer, and editor).
 pub(crate) fn handle_right_button_down(app: &mut App, col: u16, row: u16) {
+    if app
+        .activity_bar_area
+        .is_some_and(|area| area.contains((col, row).into()))
+    {
+        app.open_activity_context_menu(col, row);
+        return;
+    }
     if app.show_terminal_sidebar {
         if let Some(index) = app
             .terminal_sidebar_tab_areas

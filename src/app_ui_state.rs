@@ -310,7 +310,7 @@ impl App {
             SidebarView::SourceControl => 2,
             SidebarView::Extensions => 4,
             SidebarView::Remote => 3,
-            SidebarView::Custom => crate::ui_chrome::CUSTOM_ACTIVITY_INDEX,
+            SidebarView::Custom => self.active_extension_activity(),
             SidebarView::Settings => usize::MAX,
         };
     }

@@ -176,6 +176,7 @@ impl App {
         Settings {
             acp_agents: self.settings_effective.acp_agents.clone(),
             extension_marketplaces: self.settings_effective.extension_marketplaces.clone(),
+            hidden_sidebar_extensions: self.settings_effective.hidden_sidebar_extensions.clone(),
             lsp_enabled: Some(self.lsp_enabled),
             source_control_enabled: Some(self.source_control_enabled),
             source_control_show_untracked: Some(self.sc_visibility.untracked),
@@ -1292,6 +1293,23 @@ impl App {
         self.settings_effective.status_bar_items = effective.status_bar_items;
     }
 
+    pub(crate) fn set_sidebar_extension_hidden(&mut self, owner: &str, hide: bool) {
+        use crate::settings::SettingsScope;
+        // Edit the layer that is in effect, so the bar always responds.
+        let (scope, mut target) = if self.settings_workspace.hidden_sidebar_extensions.is_some() {
+            (SettingsScope::Workspace, self.settings_workspace.clone())
+        } else {
+            (SettingsScope::Global, self.settings_global.clone())
+        };
+        let hidden = target.hidden_sidebar_extensions.get_or_insert_default();
+        hidden.retain(|id| id != owner);
+        if hide {
+            hidden.push(owner.to_owned());
+        }
+        self.settings_effective.hidden_sidebar_extensions = Some(hidden.clone());
+        self.write_settings_scope(scope, target);
+    }
+
     fn copy_json_setting_field(target: &mut Settings, source: &Settings, key: &str) -> bool {
         let Ok(mut target_value) = serde_json::to_value(&*target) else {
             return false;
@@ -1826,13 +1844,13 @@ impl App {
         // Serialize theme name
         let theme_str = self.committed_theme_key().to_string();
         let sidebar_str = match self.editor_sidebar().0 {
-            SidebarView::Explorer => "explorer",
-            SidebarView::Search => "search",
-            SidebarView::SourceControl => "source-control",
-            SidebarView::Settings => "settings",
-            SidebarView::Extensions => "extensions",
-            SidebarView::Remote => "remote",
-            SidebarView::Custom => "custom",
+            SidebarView::Explorer => "explorer".to_owned(),
+            SidebarView::Search => "search".to_owned(),
+            SidebarView::SourceControl => "source-control".to_owned(),
+            SidebarView::Settings => "settings".to_owned(),
+            SidebarView::Extensions => "extensions".to_owned(),
+            SidebarView::Remote => "remote".to_owned(),
+            SidebarView::Custom => self.extension_sidebar_session_key(),
         };
         crate::session::Session {
             recovery_lease: Default::default(),
@@ -1872,7 +1890,7 @@ impl App {
             minimap_width: Some(self.minimap_width),
             sidebar_right: Some(self.sidebar_right),
             theme: Some(theme_str),
-            sidebar_view: Some(sidebar_str.to_string()),
+            sidebar_view: Some(sidebar_str),
             sc_graph_collapsed: self.sc_graph_collapsed,
             sc_visibility: self.sc_visibility,
             repositories: self.saved_repositories(),
@@ -2071,7 +2089,10 @@ impl App {
                 "settings" => SidebarView::Settings,
                 "extensions" => SidebarView::Extensions,
                 "remote" => SidebarView::Remote,
-                "custom" => SidebarView::Custom,
+                key if key == "custom" || key.starts_with("custom:") => {
+                    self.restore_extension_sidebar(key.strip_prefix("custom:"));
+                    SidebarView::Custom
+                }
                 _ => SidebarView::Explorer,
             };
         }
