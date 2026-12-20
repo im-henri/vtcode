@@ -129,6 +129,14 @@ const FINE_QUALITY: u8 = 90;
 // Typical compressed size of a photo per pixel, without loss.
 const EXACT_BYTES: f64 = 1.3;
 
+// Show a repaint in pieces if it takes longer than this to send.
+const PATIENCE: Duration = Duration::from_millis(200);
+
+// Apps may draw a window with several requests. After a change larger than a
+// typed character, wait until nothing is drawn for a moment, but not forever.
+const QUIET: Duration = Duration::from_micros(1500);
+const DRAWING: Duration = Duration::from_millis(8);
+
 // The best preview that can arrive without a noticeable delay, or None if
 // there is time for exact pixels.
 fn preview_quality(flow: &flow::Flow, pixels: usize) -> Option<u8> {
@@ -271,6 +279,13 @@ struct Pace {
     limit: usize,
 }
 
+impl Pace {
+    // Whether sending this many pixels would noticeably delay a keystroke.
+    fn slow(flow: &flow::Flow, pixels: usize) -> bool {
+        flow.seconds(pixels as f64 * 0.1) > 0.03
+    }
+}
+
 // Previews at this quality are hard to tell from the original in motion.
 const MOTION_QUALITY: u8 = 85;
 
@@ -278,12 +293,33 @@ struct Surface {
     info: Window,
     pixmap: u32,
     damage: u32,
+    // The window as it was when the current repaint began. Apps keep drawing
+    // while it is sent, and the viewer must not mix two of their frames.
+    snapshot: u32,
+    gc: u32,
+    // Nothing was copied to the snapshot yet.
+    blank: bool,
     visible: bool,
-    // Damage was reported but not collected while the window was hidden.
+    // Damage was reported that is not part of a repaint yet.
     stale: bool,
+    // What the repaint being copied covers. Set while the app may still be
+    // drawing it: when that began, and when to look again.
+    region: u32,
+    drawing: Option<(Instant, Instant)>,
+    // Damage was reported since the last copy.
+    drawn: bool,
+    // What is left to send of the current repaint, and when it began.
     dirty: BTreeMap<Tile, Dirty>,
+    began: Instant,
     // Dirty tiles in the order to send them. Rebuilt after new damage.
     order: VecDeque<Tile>,
+    // How many tiles at the front are small changes away from any others,
+    // such as a typed character beside a video.
+    separate: usize,
+    // The viewer has some, but not all, of the remaining tiles.
+    partial: bool,
+    // The last frame told the viewer to keep showing the previous repaint.
+    held: bool,
     planned: bool,
     repaint: u64,
     // The newest pixels sent for each tile, before any loss.
@@ -403,6 +439,15 @@ impl Surface {
         }
     }
 
+    fn overdue(&self, now: Instant) -> bool {
+        now - self.began > PATIENCE
+    }
+
+    // Whether the viewer would show a mix of two frames right now.
+    fn incomplete(&self, now: Instant) -> bool {
+        self.partial && !self.dirty.is_empty() && !self.overdue(now)
+    }
+
     fn request<'a>(
         &self,
         c: &'a X,
@@ -415,7 +460,7 @@ impl Surface {
         let Some(shm) = shared else {
             return Ok(Capture::Inline(c.get_image(
                 format,
-                self.pixmap,
+                self.snapshot,
                 x,
                 y,
                 area.w,
@@ -425,7 +470,7 @@ impl Surface {
         };
         let offset = (slot * SLOT) as u32;
         let cookie = c.shm_get_image(
-            self.pixmap,
+            self.snapshot,
             x,
             y,
             area.w,
@@ -497,17 +542,24 @@ impl Surface {
             }
         }
         // Send small changes first. They are usually the response to input.
+        // The edge of a larger change belongs to it.
+        let shift = |col: u16| self.scroll.get(&col).copied().unwrap_or(0);
+        let large = |row: u16, col: u16| {
+            let tile = self.dirty.get(&(row, col));
+            tile.is_some_and(|dirty| dirty.lines.len() > 32 || shift(col) != 0)
+        };
         let mut order: Vec<_> = self
             .dirty
             .iter()
             .map(|(&(row, col), dirty)| {
-                let shift = self.scroll.get(&col).copied().unwrap_or(0);
-                let place = if shift < 0 { u16::MAX - row } else { row };
-                let large = dirty.lines.len() > 32 || shift != 0;
-                ((large, dirty.since, place, col), (row, col))
+                let place = if shift(col) < 0 { u16::MAX - row } else { row };
+                let joined = (row.saturating_sub(1)..=row + 1)
+                    .any(|r| (col.saturating_sub(1)..=col + 1).any(|c| large(r, c)));
+                ((joined, dirty.since, place, col), (row, col))
             })
             .collect();
         order.sort_unstable_by_key(|(key, _)| *key);
+        self.separate = order.iter().filter(|(key, _)| !key.0).count();
         self.order = order.into_iter().map(|(_, tile)| tile).collect();
         self.repaint += 1;
         Ok(())
@@ -785,6 +837,15 @@ impl Surface {
         }
     }
 
+    fn waiting(&self) -> bool {
+        self.stale || !self.dirty.is_empty()
+    }
+
+    // The app may still be drawing.
+    fn settling(&self, now: Instant) -> bool {
+        self.dirty.is_empty() && self.drawing.is_some_and(|(_, look)| look > now)
+    }
+
     fn dirty_pixels(&self) -> usize {
         self.dirty
             .iter()
@@ -807,6 +868,10 @@ impl Surface {
         } else {
             PIPELINE
         };
+        let depth = match self.separate {
+            0 => depth,
+            n => depth.min(n),
+        };
         let mut requests = Vec::with_capacity(depth);
         for (slot, &tile) in self.order.iter().take(depth).enumerate() {
             let mut area = self.area(tile);
@@ -821,6 +886,8 @@ impl Surface {
         for (area, request) in requests {
             let tile = self.order.pop_front().unwrap();
             self.dirty.remove(&tile);
+            self.partial |= self.separate == 0;
+            self.separate = self.separate.saturating_sub(1);
             let Some(pixels) = self.receive(request, area)? else {
                 continue;
             };
@@ -1250,20 +1317,26 @@ impl Desktop {
                     let now = Instant::now();
                     let deadline = now + Duration::from_millis(9);
                     let order = self.repaint_order();
-                    let dirty: usize = order.iter().map(|id| self.windows[id].dirty_pixels()).sum();
-                    let refine = dirty == 0
+                    let repaint = order.iter().any(|id| self.windows[id].waiting());
+                    let refine = !repaint
                         && order
                             .iter()
                             .any(|id| self.windows[id].refinement_due().is_some_and(|t| t <= now));
                     // Refinements leave room for a response to input.
-                    let room = if dirty > 0 {
+                    let room = if repaint {
                         self.flow.room()
                     } else if refine {
                         self.flow.spare_room()
                     } else {
                         0
                     };
-                    blocked = (dirty > 0 || refine) && room == 0;
+                    blocked = (repaint || refine) && room == 0;
+                    if room > 0 {
+                        for &id in &order {
+                            self.begin_repaint(id, now)?;
+                        }
+                    }
+                    let dirty = order.iter().map(|id| self.windows[id].dirty_pixels()).sum();
                     let pace = Pace {
                         extended,
                         quality: preview_quality(&self.flow, dirty),
@@ -1277,9 +1350,16 @@ impl Desktop {
                         work = false;
                         for id in &order {
                             let s = self.windows.get_mut(id).unwrap();
+                            let mut pause = false;
                             if !s.dirty.is_empty() {
                                 s.plan(&self.c, shared.as_ref())?;
+                                let separate = s.separate > 0;
                                 s.capture(&self.c, shared.as_ref(), &mut batch, &pace)?;
+                                // Let the viewer show a typed character now
+                                // if the rest will take a while.
+                                pause = separate
+                                    && s.separate == 0
+                                    && Pace::slow(&self.flow, s.dirty_pixels());
                             } else if !refine || !s.refine(&mut batch, &pace, &self.flow)? {
                                 continue;
                             }
@@ -1287,14 +1367,29 @@ impl Desktop {
                             if batch.len() >= room || refine {
                                 size += flush_batch(out, &mut encoder, &mut batch)?;
                             }
-                            if size >= room || Instant::now() >= deadline {
+                            if pause || size >= room || Instant::now() >= deadline {
                                 work = false;
                                 break;
                             }
                         }
                     }
+                    // The last tiles of a repaint may turn out unchanged. The
+                    // viewer still has to hear that it is complete.
+                    let changed = size > 0 || batch.len() > 0;
+                    let end = Instant::now();
+                    let release = |s: &Surface| s.held && !s.incomplete(end);
+                    let send = changed || order.iter().any(|id| release(&self.windows[id]));
+                    if extended && send {
+                        for &id in &order {
+                            let s = self.windows.get_mut(&id).unwrap();
+                            s.held = s.incomplete(end);
+                            if s.held {
+                                wire::hold(batch.bytes(), id);
+                            }
+                        }
+                    }
                     size += flush_batch(out, &mut encoder, &mut batch)?;
-                    if size > 0 {
+                    if send {
                         self.next_frame = (self.next_frame + 1) & wire::SEQ_MASK;
                         wire::present(out, self.next_frame)?;
                         self.flow.sent(self.next_frame, size, Instant::now());
@@ -1330,8 +1425,12 @@ impl Desktop {
                     .values()
                     .filter(|s| s.visible)
                     .filter_map(|s| {
-                        if !s.dirty.is_empty() {
-                            Some(next)
+                        if s.waiting() {
+                            Some(
+                                s.drawing
+                                    .filter(|_| s.dirty.is_empty())
+                                    .map_or(next, |(_, look)| look.max(next)),
+                            )
                         } else {
                             s.refinement_due().map(|due| due.max(next))
                         }
@@ -1358,7 +1457,7 @@ impl Desktop {
         let mut order: Vec<_> = self
             .windows
             .values()
-            .filter(|s| s.visible && (!s.dirty.is_empty() || !s.lossy.is_empty()))
+            .filter(|s| s.visible && (s.waiting() || !s.lossy.is_empty()))
             .map(|s| s.info.id)
             .collect();
         let front = |id: &u32| *id == self.focus || self.windows[id].info.popup;
@@ -1367,25 +1466,72 @@ impl Desktop {
         order
     }
 
-    // Collect what changed since the last call. The server reports nothing
-    // more about a window until then.
-    fn collect_damage(&mut self, id: u32) -> Result<()> {
+    // Copy what changed since the last repaint, once that one is complete. If
+    // it takes long, the newest pixels matter more than a single moment.
+    fn begin_repaint(&mut self, id: u32, now: Instant) -> Result<()> {
         let Some(s) = self.windows.get_mut(&id) else {
             return Ok(());
         };
-        s.stale = !s.visible;
-        if s.stale {
+        if !s.stale || !s.visible || s.settling(now) || (!s.dirty.is_empty() && !s.overdue(now)) {
             return Ok(());
         }
-        self.c.damage_subtract(s.damage, NONE, self.region)?;
-        if let Ok(region) = self.c.xfixes_fetch_region(self.region)?.reply() {
-            if region.rectangles.len() > 256 {
-                s.mark(region.extents);
+        let fresh = s.dirty.is_empty();
+        let (w, h) = (s.info.w, s.info.h);
+        if s.drawn || s.drawing.is_none() {
+            s.drawn = false;
+            // The list of changes and the pixels must be from the same moment.
+            self.c.grab_server()?;
+            if s.drawing.is_some() {
+                self.c.damage_subtract(s.damage, NONE, self.region)?;
+                self.c
+                    .xfixes_union_region(s.region, self.region, s.region)?;
             } else {
-                for rect in region.rectangles {
-                    s.mark(rect);
-                }
+                self.c.damage_subtract(s.damage, NONE, s.region)?;
             }
+            if !s.blank {
+                self.c.xfixes_set_gc_clip_region(s.gc, s.region, 0, 0)?;
+            }
+            self.c
+                .copy_area(s.pixmap, s.snapshot, s.gc, 0, 0, 0, 0, w, h)?;
+            self.c.ungrab_server()?;
+            if let Some((began, look)) = &mut s.drawing
+                && now < *began + DRAWING
+            {
+                *look = now + QUIET;
+                self.c.flush()?;
+                return Ok(());
+            }
+        }
+        let full = x::Rectangle {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        };
+        let mut changes = vec![full];
+        if !std::mem::take(&mut s.blank) {
+            let Ok(region) = self.c.xfixes_fetch_region(s.region)?.reply() else {
+                return Ok(());
+            };
+            changes = region.rectangles;
+            let pixels = |r: &x::Rectangle| u32::from(r.width) * u32::from(r.height);
+            let large = changes.iter().map(pixels).sum::<u32>() > 8 * 1024;
+            if fresh && s.drawing.is_none() && large {
+                s.drawing = Some((now, now + QUIET));
+                return Ok(());
+            }
+            if changes.len() > 256 {
+                changes = vec![region.extents];
+            }
+        }
+        if fresh {
+            s.began = now;
+            s.partial = false;
+        }
+        s.stale = false;
+        s.drawing = None;
+        for rect in changes {
+            s.mark(rect);
         }
         Ok(())
     }
@@ -1584,6 +1730,13 @@ impl Desktop {
             self.c.free_pixmap(pixmap)?;
             return Ok(());
         }
+        let (snapshot, gc) = (self.c.generate_id()?, self.c.generate_id()?);
+        let region = self.c.generate_id()?;
+        self.c.xfixes_create_region(region, &[])?;
+        self.c
+            .create_pixmap(g.depth, snapshot, self.root, g.width, g.height)?;
+        let options = x::CreateGCAux::new().graphics_exposures(0);
+        self.c.create_gc(gc, snapshot, &options)?;
         self.c.change_window_attributes(
             id,
             &x::ChangeWindowAttributesAux::new().event_mask(x::EventMask::PROPERTY_CHANGE),
@@ -1616,14 +1769,24 @@ impl Desktop {
                 .or_else(|| (a.override_redirect && self.focus != 0).then_some(self.focus)),
         };
         wire::send(out, &Update::Show(info.clone()))?;
-        let mut s = Surface {
+        let s = Surface {
             info,
             pixmap,
             damage,
+            snapshot,
+            gc,
+            blank: true,
             visible: true,
-            stale: false,
+            stale: true,
+            region,
+            drawing: None,
+            drawn: false,
             dirty: Default::default(),
+            began: Instant::now(),
             order: Default::default(),
+            separate: 0,
+            partial: false,
+            held: false,
             planned: false,
             repaint: 0,
             previous: Default::default(),
@@ -1632,12 +1795,6 @@ impl Desktop {
             spare: Vec::new(),
             scroll: Default::default(),
         };
-        s.mark(x::Rectangle {
-            x: 0,
-            y: 0,
-            width: g.width,
-            height: g.height,
-        });
         self.windows.insert(id, s);
         // A resize replaces the composite pixmap, but the window is still
         // mapped. Raising it here would steal focus from a different app.
@@ -1658,6 +1815,9 @@ impl Desktop {
         if let Some(s) = self.windows.remove(&id) {
             self.c.damage_destroy(s.damage)?;
             self.c.free_pixmap(s.pixmap)?;
+            self.c.free_gc(s.gc)?;
+            self.c.free_pixmap(s.snapshot)?;
+            self.c.xfixes_destroy_region(s.region)?;
             return Ok(true);
         }
         Ok(false)
@@ -1732,12 +1892,11 @@ impl Desktop {
                 }
             }
             Event::DamageNotify(e) => {
-                if self
-                    .windows
-                    .get(&e.drawable)
-                    .is_some_and(|s| s.damage == e.damage)
+                if let Some(s) = self.windows.get_mut(&e.drawable)
+                    && s.damage == e.damage
                 {
-                    self.collect_damage(e.drawable)?;
+                    s.stale = true;
+                    s.drawn = true;
                 }
             }
             Event::ClientMessage(e) if e.type_ == self.atoms._NET_ACTIVE_WINDOW => {
@@ -2127,9 +2286,6 @@ impl Desktop {
             Input::Visible(id, visible) => {
                 if let Some(s) = self.windows.get_mut(&id) {
                     s.visible = visible;
-                    if s.stale {
-                        self.collect_damage(id)?;
-                    }
                 }
             }
             // Frames are applied in order, so either covers all earlier ones.

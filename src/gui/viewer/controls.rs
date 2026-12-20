@@ -607,8 +607,8 @@ impl Viewer {
                 }
                 if let Some(cb) = &mut self.clipboard {
                     let _ = cb.set_image(arboard::ImageData {
-                        width: w.info.w.into(),
-                        height: w.info.h.into(),
+                        width: w.size.0.into(),
+                        height: w.size.1.into(),
                         bytes: bytes.into(),
                     });
                 }

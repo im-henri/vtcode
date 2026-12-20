@@ -24,6 +24,7 @@ use winit::{
 
 mod controls;
 mod menu;
+mod screen;
 mod zoom;
 
 // A small VT monogram for applications without an X11 icon. Draw it once
@@ -53,10 +54,17 @@ fn vtcode_icon() -> Option<Icon> {
 
 struct Local {
     window: Arc<Native>,
-    surface: softbuffer::Surface<Arc<Native>, Arc<Native>>,
+    screen: screen::Screen,
     info: Window,
     icon: Option<Icon>,
+    // What the server has sent so far, and where it differs from `pixels`.
+    incoming: Vec<u32>,
+    arrived: Vec<softbuffer::Rect>,
+    // The server is in the middle of a repaint.
+    held: bool,
+    // The last complete picture, its size and what was not drawn yet.
     pixels: Vec<u32>,
+    size: (u16, u16),
     dirty: Vec<softbuffer::Rect>,
     shown: bool,
     // Minimized or covered, as last reported to the server.
@@ -103,10 +111,10 @@ impl Resize {
 }
 // Keep distant patches separate when a single bounding box would repaint
 // thousands of unchanged pixels. Bound the number of native blits per frame.
-fn record_damage(dirty: &mut Vec<softbuffer::Rect>, a: wire::Area) {
+fn record_damage(dirty: &mut Vec<softbuffer::Rect>, a: softbuffer::Rect) {
     const MAX_RECTS: usize = 8;
-    let (mut x, mut y) = (u32::from(a.x), u32::from(a.y));
-    let (mut w, mut h) = (u32::from(a.w), u32::from(a.h));
+    let (mut x, mut y) = (a.x, a.y);
+    let (mut w, mut h) = (a.width.get(), a.height.get());
     let full = dirty.len() == MAX_RECTS;
     dirty.retain(|prev| {
         let (pw, ph) = (prev.width.get(), prev.height.get());
@@ -128,6 +136,28 @@ fn record_damage(dirty: &mut Vec<softbuffer::Rect>, a: wire::Area) {
 }
 
 impl Local {
+    // Show what has arrived.
+    fn complete(&mut self) {
+        let size = (self.info.w, self.info.h);
+        let arrived = std::mem::take(&mut self.arrived);
+        if self.size != size {
+            self.size = size;
+            self.pixels.clone_from(&self.incoming);
+            self.drawn = None;
+            self.dirty.clear();
+            return;
+        }
+        for a in arrived {
+            let left = a.y as usize * usize::from(size.0) + a.x as usize;
+            for row in 0..a.height.get() as usize {
+                let i = left + row * usize::from(size.0);
+                let row = i..i + a.width.get() as usize;
+                self.pixels[row.clone()].copy_from_slice(&self.incoming[row]);
+            }
+            record_damage(&mut self.dirty, a);
+        }
+    }
+
     fn draw(&mut self, menu: Option<&menu::View>) -> io::Result<()> {
         let size = self.window.inner_size();
         let (Some(width), Some(height)) =
@@ -135,10 +165,8 @@ impl Local {
         else {
             return Ok(());
         };
-        self.surface.resize(width, height).map_err(describe)?;
-        let mut frame = self.surface.buffer_mut().map_err(describe)?;
-        let sw = self.info.w as usize;
-        let sh = self.info.h as usize;
+        let mut frame = self.screen.frame(width, height)?;
+        let (sw, sh) = (usize::from(self.size.0), usize::from(self.size.1));
         let dw = size.width as usize;
         let dh = size.height as usize;
         let geometry = Some((sw, sh, dw, dh));
@@ -159,7 +187,7 @@ impl Local {
         // buffers use a full copy. So does the menu, which blends with the
         // pixels below it.
         let covered = std::mem::replace(&mut self.covered, menu.is_some());
-        if frame.age() == 1
+        if frame.retained()
             && !self.dirty.is_empty()
             && !covered
             && menu.is_none()
@@ -195,7 +223,7 @@ impl Local {
             self.dirty.clear();
             if !damage.is_empty() {
                 self.window.pre_present_notify();
-                frame.present_with_damage(&damage).map_err(describe)?;
+                frame.present(Some(&damage))?;
             }
             return Ok(());
         }
@@ -209,7 +237,7 @@ impl Local {
             menu::paint(&mut frame, size.into(), scale, view);
         }
         self.window.pre_present_notify();
-        frame.present().map_err(describe)?;
+        frame.present(None)?;
         self.dirty.clear();
         Ok(())
     }
@@ -459,6 +487,7 @@ impl ClipboardActions {
 
 struct Viewer {
     windows: BTreeMap<u32, Local>,
+    graphics: screen::Graphics,
     fallback_icon: Option<Icon>,
     window_icons: bool,
     compact_pointer: bool,
@@ -595,7 +624,7 @@ impl Viewer {
             .windows
             .iter()
             .filter(|(id, _)| **id != info.id)
-            .map(|(_, w)| w.pixels.len())
+            .map(|(_, w)| w.incoming.len())
             .sum::<usize>();
         if others + count > wire::MAX_PIXELS * 3 {
             return Err(io::Error::other("Remote windows exceed memory limit"));
@@ -619,8 +648,9 @@ impl Viewer {
                         .window
                         .request_inner_size(PhysicalSize::new(size.0, size.1));
                 }
-                w.pixels = vec![0; count];
-                w.dirty.clear();
+                // Keep drawing the old size until the new one is here.
+                w.incoming = vec![0; count];
+                w.arrived.clear();
             }
             if info.popup
                 && let Some(p) = position
@@ -685,15 +715,18 @@ impl Viewer {
         if info.popup {
             instant_popup(&window);
         }
-        let ctx = softbuffer::Context::new(window.clone()).map_err(describe)?;
-        let surface = softbuffer::Surface::new(&ctx, window.clone()).map_err(describe)?;
+        let screen = screen::Screen::new(&window, &self.graphics)?;
         let hide_title_bar = self.hides_title_bar(&info);
         let id = info.id;
         let mut local = Local {
             window,
-            surface,
+            screen,
+            size: (info.w, info.h),
             info,
             icon: None,
+            incoming: vec![0; count],
+            arrived: Vec::new(),
+            held: false,
             pixels: vec![0; count],
             dirty: Vec::new(),
             shown: false,
@@ -757,15 +790,33 @@ impl Viewer {
                         patch => patch,
                     };
                     if let Some(w) = self.windows.get_mut(&id) {
-                        patch.apply(a, w.info.w, w.info.h, &mut w.pixels)?;
-                        record_damage(&mut w.dirty, a);
+                        if patch == wire::Patch::Hold {
+                            w.held = true;
+                            continue;
+                        }
+                        patch.apply(a, w.info.w, w.info.h, &mut w.incoming)?;
+                        let size = |v: u16| NonZeroU32::new(v.into());
+                        if let (Some(width), Some(height)) = (size(a.w), size(a.h)) {
+                            let (x, y) = (a.x.into(), a.y.into());
+                            let a = softbuffer::Rect {
+                                x,
+                                y,
+                                width,
+                                height,
+                            };
+                            record_damage(&mut w.arrived, a);
+                        }
                     }
                 }
             }
             Update::Present(seq) => {
                 let mut opened = None;
                 let mut raise = None;
-                for w in self.windows.values_mut().filter(|w| !w.dirty.is_empty()) {
+                for w in self.windows.values_mut() {
+                    if std::mem::take(&mut w.held) || w.arrived.is_empty() {
+                        continue;
+                    }
+                    w.complete();
                     if !w.shown {
                         w.window.set_visible(true);
                         w.shown = true;
@@ -1091,6 +1142,7 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
     });
     let mut viewer = Viewer {
         windows: Default::default(),
+        graphics: Default::default(),
         fallback_icon: vtcode_icon(),
         window_icons: supported.window_icons,
         compact_pointer,
@@ -1114,7 +1166,12 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
 #[test]
 fn remote_gui_damage_keeps_distant_edits_separate_and_bounds_blits() {
     let mut dirty = Vec::new();
-    let mark = |x, y| wire::Area { x, y, w: 8, h: 12 };
+    let mark = |x, y| softbuffer::Rect {
+        x,
+        y,
+        width: NonZeroU32::new(8).unwrap(),
+        height: NonZeroU32::new(12).unwrap(),
+    };
     record_damage(&mut dirty, mark(2, 4));
     record_damage(&mut dirty, mark(10, 4));
     record_damage(&mut dirty, mark(1500, 900));
@@ -1128,10 +1185,10 @@ fn remote_gui_damage_keeps_distant_edits_separate_and_bounds_blits() {
         .into_iter()
         .chain((1..=16).map(|i| mark(50 * i, 50 * i)))
     {
-        assert!(dirty.iter().any(|r| r.x <= u32::from(a.x)
-            && r.y <= u32::from(a.y)
-            && r.x + r.width.get() >= u32::from(a.x + a.w)
-            && r.y + r.height.get() >= u32::from(a.y + a.h)));
+        assert!(dirty.iter().any(|r| r.x <= a.x
+            && r.y <= a.y
+            && r.x + r.width.get() >= a.x + a.width.get()
+            && r.y + r.height.get() >= a.y + a.height.get()));
     }
 }
 

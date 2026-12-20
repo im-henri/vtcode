@@ -345,6 +345,13 @@ fn remote_gui_opt_in_formats_render_exactly_and_remember_earlier_pages() {
     assert!(wire::take(&mut &batch[..18]).is_err());
     batch[12] = 99;
     assert!(wire::take(&mut &batch[..]).is_err());
+    let mut batch = Vec::new();
+    wire::hold(&mut batch, 5);
+    wire::copy_rows(&mut batch, 5, area, 0);
+    let mut rest = &batch[..];
+    let (id, _, patch) = wire::take(&mut rest).unwrap();
+    assert_eq!((id, patch), (5, wire::Patch::Hold));
+    assert_eq!(wire::take(&mut rest).unwrap().2, wire::Patch::Rows(0));
 }
 
 #[test]

@@ -706,14 +706,21 @@ fn previews_and_hidden_windows(viewer: &mut Viewer, c: &RustConnection, root: u3
             })
             .collect()
     };
-    let draw = |pixels: &[u32]| {
+    let put = |pixels: &[u32], pause: Duration| {
         let bytes: Vec<u8> = pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
-        c.grab_server().unwrap();
         for (i, rows) in bytes.chunks(usize::from(W) * 4 * 100).enumerate() {
             let y = (i * 100) as i16;
             c.put_image(ImageFormat::Z_PIXMAP, id, gc, W, 100, 0, y, 0, 24, rows)
                 .unwrap();
+            if !pause.is_zero() {
+                c.flush().unwrap();
+                thread::sleep(pause);
+            }
         }
+    };
+    let draw = |pixels: &[u32]| {
+        c.grab_server().unwrap();
+        put(pixels, Duration::ZERO);
         c.ungrab_server().unwrap().check().unwrap();
     };
     let mut rendered = vec![0; usize::from(W) * usize::from(H)];
@@ -756,6 +763,57 @@ fn previews_and_hidden_windows(viewer: &mut Viewer, c: &RustConnection, root: u3
     let (_, _, previews, copies) = last;
     assert!(previews > 0, "motion was sent without previews");
     assert!(copies > 0, "scrolled photos were sent again");
+
+    // Each frame has blocks of its own color all over and is drawn in three
+    // steps. None of it may be shown half finished.
+    const COLORS: [u32; 4] = [0xff0000, 0x00ff00, 0x0000ff, 0xffffff];
+    let blocks = || (30..usize::from(H)).step_by(60).map(|y| y * usize::from(W));
+    let (mut frames, mut torn, mut held) = (0, 0, false);
+    for frame in 0..20u32 {
+        let mut pixels = photo(frame * 11, 0);
+        for at in blocks() {
+            for row in 0..24 {
+                let left = at + row * usize::from(W);
+                for x in [20, 190, 360] {
+                    pixels[left + x..][..24].fill(COLORS[frame as usize % 4]);
+                }
+            }
+        }
+        put(&pixels, Duration::from_micros(500));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(40) {
+            let Ok((msg, data)) = viewer.frames.recv_timeout(Duration::from_millis(5)) else {
+                continue;
+            };
+            let mut batch = data.as_slice();
+            while matches!(msg, Update::Pixels) && !batch.is_empty() {
+                held |= wire::take(&mut batch).unwrap().2 == wire::Patch::Hold;
+            }
+            let (_, shown, ..) = show(&msg, &data);
+            let Update::Present(seq) = msg else { continue };
+            viewer.send(Input::Ack(seq));
+            if std::mem::take(&mut held) {
+                continue;
+            }
+            let near = |p: u32| {
+                let off = |c: u32| -> u32 {
+                    let part = |s: u32| (p >> s & 255).abs_diff(c >> s & 255);
+                    part(0) + part(8) + part(16)
+                };
+                COLORS.iter().position(|c| off(*c) < 150)
+            };
+            let mut seen: Vec<_> = blocks()
+                .flat_map(|at| [32, 202, 372].map(|x| at + 12 * usize::from(W) + x))
+                .map(|i| near(shown[i]))
+                .collect();
+            seen.dedup();
+            frames += 1;
+            torn += usize::from(seen.len() > 1);
+        }
+    }
+    // A busy machine may take so long that showing progress is better.
+    assert!(frames >= 5, "{frames} frames");
+    assert!(torn * 5 <= frames, "{torn} of {frames} frames were torn");
 
     viewer.send(Input::Visible(id, false));
     thread::sleep(Duration::from_millis(100));

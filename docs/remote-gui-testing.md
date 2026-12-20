@@ -128,6 +128,38 @@ the X server and capture processes. Results describe these workloads only.
 network conditions separately through the SSH test, including under
 simultaneous load. Record the machine and build profile with results.
 
+## Tearing
+
+Measured on 2026-12-20 against `5283a8fe`. A frame is torn if it shows parts
+of two of the app's frames. The test apps draw blocks in a different color
+on each frame, all over the window, and the client looks for more than one
+of these colors whenever the server says to show a frame.
+
+- The server copies a window to a snapshot when a repaint begins and sends
+  all of it from there. After a change larger than a typed character it
+  first waits until nothing is drawn for 1.5 ms, at most 8 ms in total,
+  since some apps draw a window in several steps.
+- A large repaint takes several messages. The server marks the incomplete
+  ones with `Hold`, and the viewer keeps showing the last complete picture.
+  After 200 ms it shows the progress instead. Full-window video on a 2 Mbps
+  link therefore still tears.
+- On Windows the viewer presents through a Direct3D swap chain. It used to
+  copy up to eight rectangles to the window while the desktop could be
+  composed in between. It falls back to that if Direct3D is missing.
+
+| Full-window animation, 30 frames/s | Torn before | Torn after |
+|---|---:|---:|
+| Scrolling text, 10 Mbps, 40 ms | 1 of 151 | 0 of 151 |
+| Scrolling text at 60 frames/s, 1 Gbps | 279 of 325 | 0 of 300 |
+| Moving photo, 50 Mbps, 20 ms | 123 of 285 | 0 of 290 |
+| Moving photo, 10 Mbps, 40 ms | 94 of 220 | 0 of 224 |
+| Text drawn in steps, 50 Mbps, 20 ms | 149 of 300 | 0 of 151 |
+| Moving photo in Firefox, 50 Mbps, 20 ms | 138 of 317 | 0 of 293 |
+
+The counts after the change include held frames. The table covers what the
+server asks the viewer to show. It does not include the copy to the screen,
+which was not measured. Typing latency and data use stayed the same.
+
 ## Previews, flow control and long history
 
 Measured on 2026-12-20 against `d9fba5f4`. A second review of Xpra led to

@@ -463,6 +463,7 @@ const HEIGHT_FLAGS: u16 = COLUMNS | EXTENDED;
 const RGB: u8 = 0;
 const PREDICTED: u8 = 1;
 const JPEG: u8 = 2;
+const HOLD: u8 = 3;
 #[cfg(any(test, target_os = "linux"))]
 fn header(batch: &mut Vec<u8>, id: u32, a: Area, flags: u16) {
     batch.extend_from_slice(&id.to_be_bytes());
@@ -577,6 +578,16 @@ fn extended_header(batch: &mut Vec<u8>, id: u32, a: Area) {
     let h = a.h | EXTENDED;
     header(batch, id, Area { h, ..a }, 0);
 }
+/// The next `Present` comes in the middle of a repaint of this window. Keep
+/// showing its last complete picture.
+#[cfg(any(test, target_os = "linux"))]
+pub fn hold(batch: &mut Vec<u8>, id: u32) {
+    let (x, y, w, h) = (0, 0, 1, 1);
+    extended_header(batch, id, Area { x, y, w, h });
+    // Padded to the smallest batch.
+    batch.extend_from_slice(&[HOLD, 0]);
+}
+
 /// An approximation to be replaced by exact pixels later.
 #[cfg(any(test, target_os = "linux"))]
 pub fn preview(batch: &mut Vec<u8>, id: u32, a: Area, data: &[u8]) {
@@ -602,6 +613,8 @@ pub enum Patch<'a> {
     Rows(u16),
     Fill(u32),
     Mask([u32; 2], &'a [u8]),
+    // Changes no pixels. The window's repaint is incomplete.
+    Hold,
 }
 impl Patch<'_> {
     /// Decode a format that takes real work to the rows of an Rgb patch.
@@ -622,6 +635,7 @@ impl Patch<'_> {
         let width = usize::from(a.w);
         let start = |y: u16| usize::from(y) * stride + usize::from(a.x);
         match self {
+            Self::Hold => {}
             Self::Fill(color) => {
                 for dy in 0..a.h {
                     let i = start(a.y + dy);
@@ -726,6 +740,8 @@ pub fn take<'a>(batch: &mut &'a [u8]) -> io::Result<(u32, Area, Patch<'a>)> {
         let (size, tail) = if format == JPEG {
             let (len, tail) = tail.split_first_chunk().ok_or_else(bad)?;
             (u32::from_be_bytes(*len) as usize, tail)
+        } else if format == HOLD {
+            (1, tail)
         } else {
             (area.bytes() / 4 * 3, tail)
         };
@@ -735,6 +751,7 @@ pub fn take<'a>(batch: &mut &'a [u8]) -> io::Result<(u32, Area, Patch<'a>)> {
             RGB => Patch::Rgb(p),
             PREDICTED => Patch::Predicted(p),
             JPEG => Patch::Jpeg(p),
+            HOLD => Patch::Hold,
             _ => return Err(bad()),
         };
         return Ok((id, area, patch));
