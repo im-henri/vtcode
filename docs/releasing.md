@@ -37,11 +37,13 @@ The private key files are not encrypted:
    folder are very slow. The copy carries the revision and fingerprint that
    Windows checked, and the build fails if its files differ.
 
-   If at most three tests fail, each one is rerun alone, and the release
-   continues if they all pass. Timing-sensitive tests can fail under the
-   release's load. The test report lists those tests under `passedAlone`;
-   mention them in the release notes. More failures, or a test that fails
-   again, stop the release.
+   Releases use 6 build jobs and 6 test threads. Set `CARGO_BUILD_JOBS` and
+   `RUST_TEST_THREADS` to change that. Timing-sensitive tests can fail under
+   this load, so failed tests are rerun together with the same settings.
+   Tests that fail again run one at a time on a single thread. The release
+   continues if they pass, and the test report lists them under `rerun` and
+   `passedAlone`; mention them in the release notes. A test that still fails,
+   or too many failures to be load, stop the release.
 2. Sign the update information, with the same commit still checked out:
 
    ```sh

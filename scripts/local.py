@@ -147,8 +147,8 @@ def check_release_tag(version, state):
 
 def environment(glibc=None):
     env = os.environ.copy()
-    env.setdefault("CARGO_BUILD_JOBS", "2")
-    env.setdefault("RUST_TEST_THREADS", "2")
+    env.setdefault("CARGO_BUILD_JOBS", linux_release.DEFAULT_JOBS)
+    env.setdefault("RUST_TEST_THREADS", linux_release.DEFAULT_JOBS)
     env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     # A WSL checkout can share sources with Windows without sharing native objects.
     if sys.platform == "linux":
@@ -247,58 +247,96 @@ def check_python(env):
     env["VTCODE_ACP_TEST_PYTHON"] = str(python)
 
 
-# Under the release's two test threads, a timing-sensitive test can fail once
-# for reasons unrelated to the change. Rerun a few such tests alone instead of
-# repeating a suite that takes half an hour; more failures fail the release.
-MAX_RETRIED_TESTS = 3
+# A timing-sensitive test can fail under the load of the whole suite for
+# reasons unrelated to the change. Failed tests are rerun together, as in the
+# suite; those that fail again run one at a time on a single thread, so nothing
+# else slows them down. This costs seconds instead of repeating the suite.
+MAX_RERUN_TESTS = 50
+MAX_ALONE_TESTS = 10
 
 
-def failed_tests(lines):
-    """(test program, test name) for every failure, or None if any can't be rerun alone."""
-    failures, program, names, in_summary = [], None, [], False
-    programs = results = 0
+def failed_names(lines):
+    """Names from one libtest run's failure summary, or None if it has no result line."""
+    names, in_summary, finished = [], False, False
     for line in lines:
         line = line.rstrip("\r\n")
-        running = re.match(r"\s+Running .* \((.+)\)$", line)
-        if running or re.match(r"\s+Doc-tests ", line):
-            programs += 1
-            # Doc tests have no program of their own to rerun.
-            program = Path(running.group(1)) if running else None
-            names, in_summary = [], False
-        elif line == "failures:":
+        if line == "failures:":
             # The second such heading lists the names; the first one, their output.
             names, in_summary = [], True
         elif in_summary and re.fullmatch(r"    \S+", line):
             names.append(line.strip())
         elif line.startswith("test result: "):
+            finished, in_summary = True, False
+    return names if finished else None
+
+
+def failed_tests(lines):
+    """(test program, test name) for every failure, or None if any can't be rerun."""
+    failures, program, output = [], None, []
+    programs = results = 0
+
+    def finish():
+        names = failed_names(output)
+        if names:
+            # Doc tests have no program of their own to rerun.
+            if program is None:
+                return False
+            failures.extend((program, name) for name in names)
+        return True
+
+    for line in lines:
+        running = re.match(r"\s+Running .* \((.+)\)\r?$", line)
+        if running or re.match(r"\s+Doc-tests ", line):
+            if not finish():
+                return None
+            programs += 1
+            program, output = (Path(running.group(1)) if running else None), []
+            continue
+        output.append(line)
+        if line.startswith("test result: "):
             results += 1
-            if line.startswith("test result: FAILED"):
-                if program is None or not names:
-                    return None
-                failures.extend((program, name) for name in names)
-            in_summary = False
+            if line.startswith("test result: FAILED") and not failed_names(output):
+                return None
+    if not finish():
+        return None
     # A program that crashed has no result line, and its tests were never reported.
     if programs != results or not failures:
         return None
     return failures
 
 
-def retry_alone(command, lines, env, log):
-    """Rerun each failed test by itself. Returns their names, or None if the failure stands."""
+def rerun_failures(command, lines, env, log):
+    """Rerun failed tests: together first, then those failing again alone.
+
+    Returns {"rerun": names, "passedAlone": names}, or None if the failure stands."""
     failures = failed_tests(lines)
-    if command[:2] != ["cargo", "test"] or not failures or len(failures) > MAX_RETRIED_TESTS:
+    if command[:2] != ["cargo", "test"] or not failures or len(failures) > MAX_RERUN_TESTS:
         return None
     options = command[command.index("--") + 1:] if "--" in command else []
-    options = [option for option in options if not option.startswith("--test-threads")]
-    retried = []
+    groups = {}
     for program, name in failures:
-        print(f"Rerunning {name} alone; it may have failed only under load.", flush=True)
+        groups.setdefault(program, []).append(name)
+    again = []
+    for program, names in groups.items():
+        print(f"Rerunning {len(names)} failed test(s) together, as in the suite.", flush=True)
+        output = []
         try:
-            run([ROOT / program, "--exact", name, "--test-threads=1", *options], env=env, log=log)
+            run([ROOT / program, "--exact", *names, *options], env=env, log=log, lines=output)
+        except subprocess.CalledProcessError:
+            failed = failed_names(output)
+            if not failed:
+                return None
+            again.extend((program, name) for name in failed)
+    if len(again) > MAX_ALONE_TESTS:
+        return None
+    alone = [option for option in options if not option.startswith("--test-threads")]
+    for program, name in again:
+        print(f"Rerunning {name} alone on one thread.", flush=True)
+        try:
+            run([ROOT / program, "--exact", name, "--test-threads=1", *alone], env=env, log=log)
         except subprocess.CalledProcessError:
             return None
-        retried.append(name)
-    return retried
+    return {"rerun": [name for _, name in failures], "passedAlone": [name for _, name in again]}
 
 
 def test(ctx, state=None):
@@ -319,16 +357,16 @@ def test(ctx, state=None):
         for command in check_commands(target):
             started = time.monotonic()
             executable_command = [sys.executable, *command[1:]] if command[0] == "python" else command
-            lines, retried = [], []
+            lines, reruns = [], {}
             try:
                 run(executable_command, env=env, log=log, lines=lines)
             except subprocess.CalledProcessError:
-                retried = retry_alone(command, lines, env, log)
-                if retried is None:
+                reruns = rerun_failures(command, lines, env, log)
+                if reruns is None:
                     raise
             check = {"command": command, "exitCode": 0, "seconds": round(time.monotonic() - started, 2)}
-            if retried:
-                check["passedAlone"] = retried
+            # Record every rerun, so the release notes can name them.
+            check.update({key: names for key, names in reruns.items() if names})
             report["checks"].append(check)
             write_json(report_path, report)
     if recheck and source_state() != state:

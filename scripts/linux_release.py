@@ -17,6 +17,9 @@ import linux_abi
 # workspace settings paths. Use a distinct root for strict build-path checks.
 CONTAINER_WORKSPACE = "/vtcode-release-source"
 CONTAINER_OUTPUT = "/vtcode-release-output"
+# Build jobs and test threads unless CARGO_BUILD_JOBS or RUST_TEST_THREADS say
+# otherwise. Matches local.py; more makes a release louder and busier.
+DEFAULT_JOBS = "6"
 
 
 # Where WSL keeps the copy of the sources, relative to its home folder.
@@ -118,6 +121,6 @@ def build(root, run, args, snapshot=None):
          *output_mount,
          "--workdir", CONTAINER_WORKSPACE, "--env", "HOME=/cache/home",
          "--env", "CARGO_HOME=/cache/cargo", "--env", "CARGO_TARGET_DIR=/cache/target",
-         "--env", f"CARGO_BUILD_JOBS={os.environ.get('CARGO_BUILD_JOBS', '2')}",
-         "--env", f"RUST_TEST_THREADS={os.environ.get('RUST_TEST_THREADS', '2')}",
+         "--env", f"CARGO_BUILD_JOBS={os.environ.get('CARGO_BUILD_JOBS', DEFAULT_JOBS)}",
+         "--env", f"RUST_TEST_THREADS={os.environ.get('RUST_TEST_THREADS', DEFAULT_JOBS)}",
          image, *release_args])
