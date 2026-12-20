@@ -150,7 +150,7 @@ compressed without the previous line's pixels.
   also use compact binary key records. The next input can carry the last
   frame's receipt. Continuous output still gets regular feedback.
 - The display compressor keeps up to 512 KiB of pixel history for the
-  connection. Short multicolor strips store the three color channels
+  connection. Current versions [keep 8 MiB](remote-gui-testing.md#previews-flow-control-and-long-history). Short multicolor strips store the three color channels
   column by column. Repeated glyphs can match even when they move along
   the line. No font or application knowledge is required.
 - Xvfb can write into a private shared-memory segment. The server checks

@@ -67,6 +67,9 @@ ureq = { version = "3.4", features = ["platform-verifier"] }
 zeroize = "1.9"
 url = "2"
 zstd = "0.13"
+# Previews of photos and video in remote GUI windows. The encoder is only
+# needed on the Linux side.
+zune-jpeg = "0.5"
 winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
 softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen"] }
 ab_glyph = "0.2"
@@ -95,6 +98,9 @@ libgit2-sys = { path = "vendor/libgit2-sys" }
 # See vendor/ratatui-core/VTCODE-PATCH.md.
 ratatui-core = { path = "vendor/ratatui-core" }
 
+[dev-dependencies]
+jpeg-encoder = { version = "0.6", features = ["simd"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_System_Com", "Win32_System_Registry", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_IO", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm"] }
 windows = { version = "0.58", features = ["implement", "Win32_UI_Accessibility", "Win32_System_Com", "Win32_System_Ole"] }
@@ -105,6 +111,7 @@ libc = "0.2"
 signal-hook = { version = "0.3.18", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+jpeg-encoder = { version = "0.6", features = ["simd"] }
 tar = { version = "0.4", default-features = false }
 x11rb = { version = "0.13", features = ["xinput", "composite", "damage", "xtest", "xfixes", "shm"] }
 

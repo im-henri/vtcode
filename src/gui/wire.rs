@@ -2,6 +2,10 @@
 //! peer-supplied size for an allocation or a slice.
 use super::*;
 use serde::de::DeserializeOwned;
+
+#[path = "codec.rs"]
+pub mod codec;
+
 pub const MAX_DIM: u16 = 8192;
 pub const MAX_PIXELS: usize = 32 * 1024 * 1024;
 pub const MAX_CLIP: usize = 1024 * 1024;
@@ -9,7 +13,7 @@ pub const MAX_BLOCK: usize = 1024 * 1024;
 pub const ICON_SIZE: u16 = 64;
 const MAX_CONTROL: usize = MAX_CLIP * 6 + 64;
 const VERSION: u8 = 5;
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Hello {
     version: u8,
     error: Option<String>,
@@ -22,6 +26,9 @@ pub struct Hello {
     pub manual_clipboard: bool,
     #[serde(default)]
     pub window_actions: bool,
+    // Understands Adaptive and Visible.
+    #[serde(default)]
+    pub adaptive: bool,
 }
 impl Hello {
     pub fn new(error: Option<String>) -> Self {
@@ -32,6 +39,7 @@ impl Hello {
             compact_pointer: true,
             manual_clipboard: true,
             window_actions: true,
+            adaptive: true,
         }
     }
     pub fn check(self) -> io::Result<()> {
@@ -126,6 +134,16 @@ pub enum Update {
     Copied(u64, String),
     Cursor(Cursor),
     CursorRef(u8),
+    // A cursor whose compressed shape follows. Read as an ordinary Cursor.
+    CursorImage {
+        width: u16,
+        height: u16,
+        x: u16,
+        y: u16,
+        len: u32,
+    },
+    // The next batch starts a new compression history of full length.
+    Restart,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cursor {
@@ -144,14 +162,32 @@ pub fn remember_cursor<T>(cache: &mut Vec<T>, cursor: T) {
 }
 #[cfg(any(test, target_os = "linux"))]
 impl Cursor {
-    pub fn send(self, out: &mut impl Write, cache: &mut Option<Vec<Self>>) -> io::Result<()> {
+    pub fn send(
+        self,
+        out: &mut impl Write,
+        cache: &mut Option<Vec<Self>>,
+        adaptive: bool,
+    ) -> io::Result<()> {
         if let Some(cache) = cache {
             if let Some(index) = cache.iter().position(|c| *c == self) {
                 return send(out, &Update::CursorRef(index as u8));
             }
             remember_cursor(cache, self.clone());
         }
-        send(out, &Update::Cursor(self))
+        if !adaptive {
+            return send(out, &Update::Cursor(self));
+        }
+        let bytes: Vec<u8> = self.argb.iter().flat_map(|p| p.to_le_bytes()).collect();
+        let packed = zstd::bulk::compress(&bytes, 3)?;
+        let image = Update::CursorImage {
+            width: self.width,
+            height: self.height,
+            x: self.x,
+            y: self.y,
+            len: packed.len() as u32,
+        };
+        send(out, &image)?;
+        out.write_all(&packed)
     }
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -159,6 +195,10 @@ pub enum Input {
     WindowIcons,
     CacheCursors,
     WindowActions,
+    // The viewer reads every patch format, previews and a long history.
+    Adaptive,
+    // A minimized window needs no pixels until it is shown again.
+    Visible(u32, bool),
     // The local window is maximized or covers the whole screen.
     State(u32, bool, bool),
     Dpi(u16),
@@ -274,6 +314,10 @@ pub fn present(out: &mut impl Write, seq: u64) -> io::Result<()> {
 // immediately so a lone key does not wait for the next update. Never feed
 // input, clipboard contents or other control traffic into this dictionary.
 const WINDOW_LOG: u32 = 19;
+// Half a megabyte holds about four tiles of text. A longer history also
+// covers whole windows, so going back to an earlier page, tab or menu
+// costs little. Long matches are found separately, at a low fixed cost.
+const LONG_WINDOW_LOG: u32 = 23;
 #[cfg(any(test, target_os = "linux"))]
 pub struct Encoder(zstd::stream::write::Encoder<'static, Vec<u8>>);
 #[cfg(any(test, target_os = "linux"))]
@@ -282,6 +326,14 @@ impl Encoder {
         let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 2)?;
         encoder.window_log(WINDOW_LOG)?;
         Ok(Self(encoder))
+    }
+    /// Switch to the long history once the viewer is known to accept it.
+    pub fn restart(&mut self, out: &mut impl Write) -> io::Result<()> {
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3)?;
+        encoder.long_distance_matching(true)?;
+        encoder.window_log(LONG_WINDOW_LOG)?;
+        self.0 = encoder;
+        send(out, &Update::Restart)
     }
     pub fn send_batch(&mut self, out: &mut impl Write, batch: &[u8]) -> io::Result<usize> {
         if !(14..=MAX_BLOCK).contains(&batch.len()) {
@@ -307,8 +359,11 @@ impl Encoder {
 pub struct Decoder(zstd::stream::raw::Decoder<'static>);
 impl Decoder {
     pub fn new() -> io::Result<Self> {
+        Self::with_window(WINDOW_LOG)
+    }
+    fn with_window(log: u32) -> io::Result<Self> {
         let mut decoder = zstd::stream::raw::Decoder::new()?;
-        decoder.set_parameter(zstd::stream::raw::DParameter::WindowLogMax(WINDOW_LOG))?;
+        decoder.set_parameter(zstd::stream::raw::DParameter::WindowLogMax(log))?;
         Ok(Self(decoder))
     }
     pub fn read_update(&mut self, r: &mut impl Read) -> io::Result<(Update, Vec<u8>)> {
@@ -338,6 +393,41 @@ impl Decoder {
                 }
                 return Ok((update, pixels));
             }
+            if let Update::CursorImage {
+                width,
+                height,
+                x,
+                y,
+                len,
+            } = update
+            {
+                if !(1..=128).contains(&width)
+                    || !(1..=128).contains(&height)
+                    || !(1..=80 * 1024).contains(&len)
+                {
+                    return Err(io::Error::other("Invalid cursor dimensions"));
+                }
+                let expected = usize::from(width) * usize::from(height) * 4;
+                let mut packed = vec![0; len as usize];
+                r.read_exact(&mut packed)?;
+                let bytes = zstd::bulk::decompress(&packed, expected)?;
+                if bytes.len() != expected {
+                    return Err(io::Error::other("Incomplete cursor"));
+                }
+                let (words, _) = bytes.as_chunks::<4>();
+                let argb = words.iter().map(|&p| u32::from_le_bytes(p)).collect();
+                let cursor = Cursor {
+                    width,
+                    height,
+                    x,
+                    y,
+                    argb,
+                };
+                return Ok((Update::Cursor(cursor), Vec::new()));
+            }
+            if let Update::Restart = update {
+                *self = Self::with_window(LONG_WINDOW_LOG)?;
+            }
             return Ok((update, Vec::new()));
         }
         let len = (tag & !(BINARY | COMPRESSED)) as usize;
@@ -366,6 +456,13 @@ const SOLID: u16 = COPY_ROWS | TWO_COLORS;
 // In short strips keep each glyph's columns contiguous across scanlines.
 // Retain all three channels for subpixel antialiasing and omit X padding.
 const COLUMNS: u16 = 1 << 15;
+// The first byte of the data names one of the formats below. Only sent to
+// viewers that opted in.
+const EXTENDED: u16 = 1 << 14;
+const HEIGHT_FLAGS: u16 = COLUMNS | EXTENDED;
+const RGB: u8 = 0;
+const PREDICTED: u8 = 1;
+const JPEG: u8 = 2;
 #[cfg(any(test, target_os = "linux"))]
 fn header(batch: &mut Vec<u8>, id: u32, a: Area, flags: u16) {
     batch.extend_from_slice(&id.to_be_bytes());
@@ -374,7 +471,7 @@ fn header(batch: &mut Vec<u8>, id: u32, a: Area, flags: u16) {
     }
 }
 #[cfg(any(test, target_os = "linux"))]
-pub fn append(batch: &mut Vec<u8>, id: u32, a: Area, pixels: &[u8]) {
+pub fn append(batch: &mut Vec<u8>, id: u32, a: Area, pixels: &[u8], extended: bool) {
     debug_assert_eq!(pixels.len(), a.bytes());
     // Whitespace between lines often repeats the same scanline, even
     // with a border or multiple background colors. Isolate those runs
@@ -399,7 +496,7 @@ pub fn append(batch: &mut Vec<u8>, id: u32, a: Area, pixels: &[u8]) {
                 }
                 // Avoid fragmenting striped graphics into tiny patches.
                 if cuts.len() >= 16 {
-                    return append_patch(batch, id, a, pixels);
+                    return append_patch(batch, id, a, pixels, extended);
                 }
             }
             y = end;
@@ -411,15 +508,15 @@ pub fn append(batch: &mut Vec<u8>, id: u32, a: Area, pixels: &[u8]) {
                 h: end - top,
                 ..a
             };
-            append_patch(batch, id, strip, &pixels[row(top)..row(end)]);
+            append_patch(batch, id, strip, &pixels[row(top)..row(end)], extended);
             top = end;
         }
         return;
     }
-    append_patch(batch, id, a, pixels);
+    append_patch(batch, id, a, pixels, extended);
 }
 #[cfg(any(test, target_os = "linux"))]
-fn append_patch(batch: &mut Vec<u8>, id: u32, a: Area, pixels: &[u8]) {
+fn append_patch(batch: &mut Vec<u8>, id: u32, a: Area, pixels: &[u8], extended: bool) {
     // Grayscale/antialiased glyphs and images fall back as soon as a
     // third color is encountered. Store a bit per pixel for two-color UI.
     let (words, _) = pixels.as_chunks::<4>();
@@ -458,10 +555,35 @@ fn append_patch(batch: &mut Vec<u8>, id: u32, a: Area, pixels: &[u8]) {
                 batch.extend_from_slice(&p[..3]);
             }
         }
+    } else if extended {
+        extended_header(batch, id, a);
+        if codec::photographic(pixels) {
+            batch.push(PREDICTED);
+            codec::residuals(pixels, a.w.into(), batch);
+        } else {
+            batch.push(RGB);
+            batch.reserve(words.len() * 3);
+            for p in words {
+                batch.extend_from_slice(&p[..3]);
+            }
+        }
     } else {
         header(batch, id, a, 0);
         batch.extend_from_slice(pixels);
     }
+}
+#[cfg(any(test, target_os = "linux"))]
+fn extended_header(batch: &mut Vec<u8>, id: u32, a: Area) {
+    let h = a.h | EXTENDED;
+    header(batch, id, Area { h, ..a }, 0);
+}
+/// An approximation to be replaced by exact pixels later.
+#[cfg(any(test, target_os = "linux"))]
+pub fn preview(batch: &mut Vec<u8>, id: u32, a: Area, data: &[u8]) {
+    extended_header(batch, id, a);
+    batch.push(JPEG);
+    batch.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    batch.extend_from_slice(data);
 }
 #[cfg(any(test, target_os = "linux"))]
 pub fn copy_rows(batch: &mut Vec<u8>, id: u32, a: Area, source_y: u16) {
@@ -473,11 +595,24 @@ pub fn copy_rows(batch: &mut Vec<u8>, id: u32, a: Area, source_y: u16) {
 pub enum Patch<'a> {
     Pixels(&'a [u8]),
     Columns(&'a [u8]),
+    // Packed BGR rows.
+    Rgb(&'a [u8]),
+    Predicted(&'a [u8]),
+    Jpeg(&'a [u8]),
     Rows(u16),
     Fill(u32),
     Mask([u32; 2], &'a [u8]),
 }
 impl Patch<'_> {
+    /// Decode a format that takes real work to the rows of an Rgb patch.
+    pub fn expand(&self, a: Area) -> Option<io::Result<Vec<u8>>> {
+        match self {
+            Self::Predicted(data) => Some(codec::restore(data, a)),
+            Self::Jpeg(data) => Some(codec::unjpeg(data, a)),
+            _ => None,
+        }
+    }
+
     pub fn apply(self, a: Area, w: u16, h: u16, pixels: &mut [u32]) -> io::Result<()> {
         let invalid = || io::Error::other("Pixel block outside window");
         let stride = usize::from(w);
@@ -515,6 +650,23 @@ impl Patch<'_> {
                     for &[b, g, r] in column.as_chunks::<3>().0 {
                         pixels[i] = u32::from_le_bytes([b, g, r, 0]);
                         i += stride;
+                    }
+                }
+            }
+            Self::Predicted(_) | Self::Jpeg(_) => {
+                let rows = self.expand(a).unwrap()?;
+                Patch::Rgb(&rows).apply(a, w, h, pixels)?;
+            }
+            Self::Rgb(bytes) => {
+                if bytes.len() != a.bytes() / 4 * 3 {
+                    return Err(invalid());
+                }
+                for (dy, line) in bytes.chunks_exact(width * 3).enumerate() {
+                    let offset = start(a.y) + dy * stride;
+                    for (dst, &[b, g, r]) in
+                        pixels[offset..].iter_mut().zip(line.as_chunks::<3>().0)
+                    {
+                        *dst = u32::from_le_bytes([b, g, r, 0]);
                     }
                 }
             }
@@ -558,15 +710,34 @@ pub fn take<'a>(batch: &mut &'a [u8]) -> io::Result<(u32, Area, Patch<'a>)> {
         x: word(4),
         y: word(6),
         w: word(8) & !SOLID,
-        h: word(10) & !COLUMNS,
+        h: word(10) & !HEIGHT_FLAGS,
     };
     if !area.fits(MAX_DIM, MAX_DIM) {
         return Err(bad());
     }
     let kind = word(8) & SOLID;
     let columns = word(10) & COLUMNS != 0;
-    if columns && kind != 0 {
+    let extended = word(10) & EXTENDED != 0;
+    if (columns || extended) && (kind != 0 || columns == extended) {
         return Err(bad());
+    }
+    if extended {
+        let (&format, tail) = tail.split_first().ok_or_else(bad)?;
+        let (size, tail) = if format == JPEG {
+            let (len, tail) = tail.split_first_chunk().ok_or_else(bad)?;
+            (u32::from_be_bytes(*len) as usize, tail)
+        } else {
+            (area.bytes() / 4 * 3, tail)
+        };
+        let (p, next) = tail.split_at_checked(size).ok_or_else(bad)?;
+        *batch = next;
+        let patch = match format {
+            RGB => Patch::Rgb(p),
+            PREDICTED => Patch::Predicted(p),
+            JPEG => Patch::Jpeg(p),
+            _ => return Err(bad()),
+        };
+        return Ok((id, area, patch));
     }
     let size = match kind {
         COPY_ROWS => 2,

@@ -1070,7 +1070,11 @@ fn windows_language_paths_match_git_slashes_and_keep_file_case_distinct() {
     }
 }
 
-fn independent_rust_line_spans(source: &str, target_line: usize, theme_key: &str) -> Vec<(crate::textmate::Style, String)> {
+fn independent_rust_line_spans(
+    source: &str,
+    target_line: usize,
+    theme_key: &str,
+) -> Vec<(crate::textmate::Style, String)> {
     let highlighter = crate::highlight::Highlighter::new();
     let (syntaxes, themes) = highlighter.shared_sets();
     let syntax = crate::highlight::select_syntax(&syntaxes, None, Some("Rust"), "");
@@ -1120,14 +1124,20 @@ fn large_staged_diff_near_eof_highlights_immediately_and_converges_exactly() {
             app.open_source_control_diff_tab(&path, false, true);
             settle_diff(&mut app);
 
-            let row_idx = app.diff_render_cache.aligned_row_for_target_line(target_line);
+            let row_idx = app
+                .diff_render_cache
+                .aligned_row_for_target_line(target_line);
             let row = &app.diff_render_cache.rows[row_idx];
             let left_line = row.left_line.unwrap();
             let right_line = row.right_line.unwrap();
             let left_hash = row.left_highlight_hash();
             let right_hash = row.right_highlight_hash();
             let highlight_path = app.editor().unwrap().highlight_path().to_owned();
-            let language = app.editor().unwrap().syntax_language_token().map(str::to_owned);
+            let language = app
+                .editor()
+                .unwrap()
+                .syntax_language_token()
+                .map(str::to_owned);
 
             // Must have real syntax colors immediately after opening (via DiffPreview / provisional).
             let immediate = app
@@ -1141,7 +1151,9 @@ fn large_staged_diff_near_eof_highlights_immediately_and_converges_exactly() {
                 )
                 .expect("staged diff near EOF must have colors immediately");
             assert!(
-                immediate.windows(2).any(|pair| pair[0].0.foreground != pair[1].0.foreground),
+                immediate
+                    .windows(2)
+                    .any(|pair| pair[0].0.foreground != pair[1].0.foreground),
                 "immediate colors must be real syntax highlighting (preview={preview}, inline={})",
                 mode == DiffMode::Inline
             );
@@ -1225,8 +1237,14 @@ fn diff_unchanged_run_convergence_matches_independent_parse_and_respects_diverge
         settle_diff(&mut app);
 
         let highlight_path = app.editor().unwrap().highlight_path().to_owned();
-        let language = app.editor().unwrap().syntax_language_token().map(str::to_owned);
-        let row_idx = app.diff_render_cache.aligned_row_for_target_line(target_line);
+        let language = app
+            .editor()
+            .unwrap()
+            .syntax_language_token()
+            .map(str::to_owned);
+        let row_idx = app
+            .diff_render_cache
+            .aligned_row_for_target_line(target_line);
         let row = &app.diff_render_cache.rows[row_idx];
         let left_line = row.left_line.unwrap();
         let right_line = row.right_line.unwrap();
@@ -1314,9 +1332,15 @@ fn diff_unchanged_run_convergence_matches_independent_parse_and_respects_diverge
         if name == "divergent" {
             // In divergent case, right side is inside the block comment (uniform color),
             // whereas left side is normal code (multiple colors).
-            assert!(exact_left.windows(2).any(|p| p[0].0.foreground != p[1].0.foreground));
             assert!(
-                exact_right.windows(2).all(|p| p[0].0.foreground == p[1].0.foreground),
+                exact_left
+                    .windows(2)
+                    .any(|p| p[0].0.foreground != p[1].0.foreground)
+            );
+            assert!(
+                exact_right
+                    .windows(2)
+                    .all(|p| p[0].0.foreground == p[1].0.foreground),
                 "right side must remain highlighted as block comment"
             );
         }

@@ -70,15 +70,15 @@ impl Viewer {
         wire::send_input(input, &event).unwrap();
         input.flush().unwrap();
     }
-    // Read one unacknowledged repaint of the test window.
-    fn tile(&self) -> (u64, Vec<u8>) {
+    // Read one unacknowledged repaint of the test window, if there is one.
+    fn tile(&self, wait: Duration) -> Option<(u64, Vec<u8>)> {
         let mut pixels = vec![];
         let start = Instant::now();
         loop {
             let (msg, data) = self
                 .frames
-                .recv_timeout(WAIT.saturating_sub(start.elapsed()))
-                .unwrap();
+                .recv_timeout(wait.saturating_sub(start.elapsed()))
+                .ok()?;
             match msg {
                 Update::Pixels => {
                     let mut batch = data.as_slice();
@@ -89,11 +89,12 @@ impl Viewer {
                     body.apply(area, 256, 128, &mut rgb).unwrap();
                     pixels.extend(rgb.into_iter().flat_map(u32::to_le_bytes));
                 }
-                Update::Present(seq) => return (seq, pixels),
+                Update::Present(seq) => return Some((seq, pixels)),
                 _ => {}
             }
         }
     }
+    #[track_caller]
     fn until(&mut self, mut done: impl FnMut(&Update, &[u8]) -> bool) {
         let start = Instant::now();
         loop {
@@ -386,12 +387,13 @@ fn private_display_input_damage_and_reconnect() {
     });
     viewer.until(|msg, _| matches!(msg, Update::Present(_)));
 
-    // Withhold acknowledgements like a slow client. A busy region may
-    // lose detail, but a quiet one must converge without further damage.
+    // Withhold acknowledgements like a stalled connection. The server must
+    // stop instead of queueing frames, and skip to the newest one later. A
+    // viewer that didn't ask for previews gets exact pixels throughout.
     let mut pending = Vec::new();
     let mut image = vec![0; 256 * 128 * 4];
     let mut seed = 12345678u32;
-    for frame in 0..3 {
+    loop {
         for pixel in image.as_chunks_mut::<4>().0 {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             pixel.copy_from_slice(&(seed >> 8).to_le_bytes());
@@ -400,24 +402,19 @@ fn private_display_input_damage_and_reconnect() {
             .unwrap()
             .check()
             .unwrap();
-        let (seq, received) = viewer.tile();
+        let Some((seq, received)) = viewer.tile(Duration::from_millis(500)) else {
+            break;
+        };
         pending.push(seq);
-        assert_eq!(received.len(), image.len());
-        assert_eq!(received == image, frame < 2);
+        assert!(received == image);
+        assert!(pending.len() < 8, "too much unacknowledged data");
     }
-    thread::sleep(Duration::from_millis(250));
-    assert!(
-        viewer
-            .frames
-            .try_iter()
-            .all(|(m, _)| !matches!(m, Update::Pixels | Update::Present(_)))
-    );
-    // One cumulative acknowledgement must free the entire three-frame
-    // window, including the earlier unacknowledged updates.
+    assert!(pending.len() >= 2, "stopped after {}", pending.len());
+    // One cumulative acknowledgement must free the entire window, including
+    // the earlier unacknowledged updates.
     viewer.send(Input::Ack(*pending.last().unwrap()));
-    let (seq, refined) = viewer.tile();
-    assert_eq!(refined.len(), image.len());
-    assert!(refined == image);
+    let (seq, latest) = viewer.tile(WAIT).unwrap();
+    assert!(latest == image);
     viewer.send(Input::Ack(seq));
 
     for down in [true, false] {
@@ -487,6 +484,8 @@ fn private_display_input_damage_and_reconnect() {
         matches!(msg, Update::Icon {id:w, width:0, height:0, len:0} if *w == id) && rgba.is_empty()
     });
     window_actions(&mut viewer, &c, id);
+    previews_and_hidden_windows(&mut viewer, &c, root);
+    viewer.send(Input::Focus(id, true));
     // An invalid icon advertised by a client cannot tear down the display.
     set_icon(&[u32::MAX, u32::MAX, 0xff000000]);
     // Resizing an inactive window must not steal focus or interrupt
@@ -662,6 +661,131 @@ fn window_actions(viewer: &mut Viewer, c: &RustConnection, id: u32) {
         });
         assert_eq!(got, Some(expected));
     }
+}
+
+// Moving photos may be approximate, also after scrolling, but they must become
+// exact once they stop. Nothing is sent for a window nobody can see.
+fn previews_and_hidden_windows(viewer: &mut Viewer, c: &RustConnection, root: u32) {
+    const W: u16 = 400;
+    const H: u16 = 300;
+    let id = c.generate_id().unwrap();
+    c.create_window(
+        0,
+        id,
+        root,
+        30,
+        40,
+        W,
+        H,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::default(),
+    )
+    .unwrap();
+    let gc = c.generate_id().unwrap();
+    c.create_gc(gc, id, &CreateGCAux::default()).unwrap();
+    c.map_window(id).unwrap().check().unwrap();
+    viewer.until(|msg, _| matches!(msg, Update::Show(w) if w.id == id));
+    viewer.send(Input::Adaptive);
+    viewer.until(|msg, _| matches!(msg, Update::Restart));
+
+    // Smooth shapes with the slight grain of a camera.
+    let photo = |phase: u32, scroll: u32| -> Vec<u32> {
+        let wave = |v: u32| 128. + 90. * (v as f32 / 37.).sin();
+        (0..u32::from(H))
+            .flat_map(|y| {
+                (0..u32::from(W)).map(move |x| {
+                    let row = y + scroll;
+                    let grain = (x.wrapping_mul(7919) ^ row.wrapping_mul(104_729) ^ phase)
+                        .wrapping_mul(2_654_435_761)
+                        >> 29;
+                    let rgb = [x + phase, row + 2 * phase, x + row].map(|v| wave(v) as u32 + grain);
+                    rgb[0] << 16 | rgb[1] << 8 | rgb[2]
+                })
+            })
+            .collect()
+    };
+    let draw = |pixels: &[u32]| {
+        let bytes: Vec<u8> = pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
+        c.grab_server().unwrap();
+        for (i, rows) in bytes.chunks(usize::from(W) * 4 * 100).enumerate() {
+            let y = (i * 100) as i16;
+            c.put_image(ImageFormat::Z_PIXMAP, id, gc, W, 100, 0, y, 0, 24, rows)
+                .unwrap();
+        }
+        c.ungrab_server().unwrap().check().unwrap();
+    };
+    let mut rendered = vec![0; usize::from(W) * usize::from(H)];
+    let (mut previews, mut copies) = (0, 0);
+    let mut show = |msg: &Update, mut batch: &[u8]| {
+        if matches!(msg, Update::Pixels) {
+            while !batch.is_empty() {
+                let (window, area, patch) = wire::take(&mut batch).unwrap();
+                if window != id {
+                    continue;
+                }
+                previews += usize::from(matches!(patch, wire::Patch::Jpeg(_)));
+                copies += usize::from(matches!(patch, wire::Patch::Rows(_)));
+                patch.apply(area, W, H, &mut rendered).unwrap();
+            }
+        }
+        (
+            matches!(msg, Update::Present(_)),
+            rendered.clone(),
+            previews,
+            copies,
+        )
+    };
+    let mut last = (false, vec![], 0, 0);
+    for frame in 0..14u32 {
+        draw(&photo(frame.min(9), frame.saturating_sub(9) * 17));
+        viewer.until(|msg, data| {
+            last = show(msg, data);
+            last.0
+        });
+        thread::sleep(Duration::from_millis(25));
+    }
+    let expected = photo(9, 4 * 17);
+    while last.1 != expected {
+        viewer.until(|msg, data| {
+            last = show(msg, data);
+            last.0
+        });
+    }
+    let (_, _, previews, copies) = last;
+    assert!(previews > 0, "motion was sent without previews");
+    assert!(copies > 0, "scrolled photos were sent again");
+
+    viewer.send(Input::Visible(id, false));
+    thread::sleep(Duration::from_millis(100));
+    for phase in 20..24 {
+        draw(&photo(phase, 0));
+        thread::sleep(Duration::from_millis(30));
+    }
+    while let Ok((msg, data)) = viewer.frames.recv_timeout(Duration::from_millis(200)) {
+        if matches!(msg, Update::Pixels) {
+            let mut batch = data.as_slice();
+            while !batch.is_empty() {
+                assert_ne!(
+                    wire::take(&mut batch).unwrap().0,
+                    id,
+                    "drew a hidden window"
+                );
+            }
+        }
+        if let Update::Present(seq) = msg {
+            viewer.send(Input::Ack(seq));
+        }
+    }
+    viewer.send(Input::Visible(id, true));
+    let expected = photo(23, 0);
+    viewer.until(|msg, data| {
+        let (presented, rendered, ..) = show(msg, data);
+        presented && rendered == expected
+    });
+    c.destroy_window(id).unwrap().check().unwrap();
+    viewer.until(|msg, _| matches!(msg, Update::Hide(hidden) if *hidden == id));
 }
 
 fn clipboard_roundtrip(viewer: &mut Viewer, c: &RustConnection, id: u32) {

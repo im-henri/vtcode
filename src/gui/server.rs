@@ -1,8 +1,8 @@
 //! A compositing manager for the private X display. X11 replies stay on the
 //! compute node. Dirty tiles accumulate locally while the viewer is behind.
 use super::{
-    display,
-    wire::{self, Area, Input, Update, Window},
+    display, flow,
+    wire::{self, Area, Input, Update, Window, codec},
     *,
 };
 use anyhow::Result;
@@ -10,6 +10,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs::File,
+    ops::Range,
     os::{
         fd::AsRawFd,
         unix::{fs::FileExt, net::UnixStream},
@@ -120,7 +121,30 @@ const TILE_WIDTH: u16 = 256;
 const TILE_HEIGHT: u16 = 128;
 const PIPELINE: usize = 8;
 const SLOT: usize = TILE_WIDTH as usize * TILE_HEIGHT as usize * 4;
-const BATCH_LIMIT: usize = 96 * 1024;
+
+// How long a photo stays unchanged before its exact pixels are sent.
+const SETTLE: Duration = Duration::from_millis(150);
+// A better preview to send when exact pixels would take too long.
+const FINE_QUALITY: u8 = 90;
+// Typical compressed size of a photo per pixel, without loss.
+const EXACT_BYTES: f64 = 1.3;
+
+// The best preview that can arrive without a noticeable delay, or None if
+// there is time for exact pixels.
+fn preview_quality(flow: &flow::Flow, pixels: usize) -> Option<u8> {
+    let pixels = pixels as f64;
+    if flow.seconds(pixels * EXACT_BYTES) < 0.08 {
+        return None;
+    }
+    let fits = |&&(_, bytes): &&(u8, f64)| flow.seconds(pixels * bytes) < 0.12;
+    let choices = [(85, 0.16), (70, 0.1), (50, 0.08)];
+    Some(
+        choices
+            .iter()
+            .find(fits)
+            .map_or(35, |(quality, _)| *quality),
+    )
+}
 
 // Coalesce verified copies before compression. Adjacent columns are
 // independent. Adjacent rows can only become one memmove if the first
@@ -215,18 +239,62 @@ impl SharedImages {
         })
     }
 }
+// Row and column of a tile.
+type Tile = (u16, u16);
+
+struct Dirty {
+    lines: Range<u16>,
+    // The repaint that first touched the tile. New damage keeps it, so that
+    // continuous motion at the top cannot starve the bottom.
+    since: u64,
+}
+
+// Rows the viewer only has an approximation of, one bit each.
+struct Lossy {
+    rows: u128,
+    quality: u8,
+    due: Instant,
+}
+
+// Detailed pixels that keep changing, such as a video.
+struct Motion {
+    count: u8,
+    last: Instant,
+}
+
+// How to encode one frame.
+struct Pace {
+    // Formats only a recent viewer understands, including previews.
+    extended: bool,
+    // Set when exact photos would take noticeably long to arrive.
+    quality: Option<u8>,
+    limit: usize,
+}
+
+// Previews at this quality are hard to tell from the original in motion.
+const MOTION_QUALITY: u8 = 85;
+
 struct Surface {
     info: Window,
     pixmap: u32,
     damage: u32,
-    dirty: VecDeque<(u16, u16)>,
-    queued: BTreeMap<(u16, u16), std::ops::Range<u16>>,
-    refresh: BTreeMap<(u16, u16), Instant>,
-    previous: BTreeMap<(u16, u16), Vec<u8>>,
+    visible: bool,
+    // Damage was reported but not collected while the window was hidden.
+    stale: bool,
+    dirty: BTreeMap<Tile, Dirty>,
+    // Dirty tiles in the order to send them. Rebuilt after new damage.
+    order: VecDeque<Tile>,
+    planned: bool,
+    repaint: u64,
+    // The newest pixels sent for each tile, before any loss.
+    previous: BTreeMap<Tile, Vec<u8>>,
+    lossy: BTreeMap<Tile, Lossy>,
+    motion: BTreeMap<Tile, Motion>,
     // Recycle the displaced tile for the next shared-memory read.
     spare: Vec<u8>,
-    // Source y minus destination y, used only to propose the next match.
-    scroll: i16,
+    // Source y minus destination y in each column, used only to propose
+    // matches and to read from the leading edge of a scroll first.
+    scroll: BTreeMap<u16, i16>,
 }
 
 // Track the largest gap between edits while narrowing a repaint. Two small
@@ -325,12 +393,251 @@ fn crop(tile: Area, area: Area, pixels: &[u8]) -> Cow<'_, [u8]> {
     Cow::Owned(data)
 }
 impl Surface {
+    fn area(&self, (row, col): Tile) -> Area {
+        let (x, y) = (col * TILE_WIDTH, row * TILE_HEIGHT);
+        Area {
+            x,
+            y,
+            w: TILE_WIDTH.min(self.info.w - x),
+            h: TILE_HEIGHT.min(self.info.h - y),
+        }
+    }
+
+    fn request<'a>(
+        &self,
+        c: &'a X,
+        shared: Option<&'a SharedImages>,
+        slot: usize,
+        area: Area,
+    ) -> Result<Capture<'a>> {
+        let (x, y) = (area.x as i16, area.y as i16);
+        let format = x::ImageFormat::Z_PIXMAP;
+        let Some(shm) = shared else {
+            return Ok(Capture::Inline(c.get_image(
+                format,
+                self.pixmap,
+                x,
+                y,
+                area.w,
+                area.h,
+                u32::MAX,
+            )?));
+        };
+        let offset = (slot * SLOT) as u32;
+        let cookie = c.shm_get_image(
+            self.pixmap,
+            x,
+            y,
+            area.w,
+            area.h,
+            u32::MAX,
+            format.into(),
+            shm.id,
+            offset,
+        )?;
+        Ok(Capture::Shared(cookie, &shm.file, offset))
+    }
+
+    // None if the window was unmapped or resized during the capture.
+    fn receive(&mut self, request: Capture<'_>, area: Area) -> Result<Option<Vec<u8>>> {
+        let reply = match request {
+            Capture::Shared(cookie, file, offset) => match cookie.reply() {
+                Ok(image) if image.size as usize == area.bytes() => {
+                    let mut pixels = std::mem::take(&mut self.spare);
+                    pixels.resize(area.bytes(), 0);
+                    file.read_exact_at(&mut pixels, offset.into())?;
+                    Ok(pixels)
+                }
+                Ok(_) => return Ok(None),
+                Err(error) => Err(error),
+            },
+            Capture::Inline(cookie) => cookie.reply().map(|reply| reply.data),
+        };
+        match reply {
+            Ok(pixels) if pixels.len() == area.bytes() => Ok(Some(pixels)),
+            Ok(_) | Err(x11rb::errors::ReplyError::X11Error(_)) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    // Decide the order of this repaint. A row copy needs its source intact
+    // in the viewer, so find out which way each column moves beforehand.
+    fn plan(&mut self, c: &X, shared: Option<&SharedImages>) -> Result<()> {
+        if self.planned {
+            return Ok(());
+        }
+        self.planned = true;
+        let mut columns: BTreeMap<u16, Vec<u16>> = BTreeMap::new();
+        for (tile, dirty) in &self.dirty {
+            if dirty.lines.len() > 32 && self.previous.contains_key(tile) {
+                columns.entry(tile.1).or_default().push(tile.0);
+            }
+        }
+        self.scroll.retain(|col, _| columns.contains_key(col));
+        // One tile in the middle tells. Smaller repaints find their own
+        // motion, and their order matters little.
+        let probes: Vec<Tile> = columns
+            .iter()
+            .filter(|(_, rows)| rows.len() >= 2)
+            .map(|(&col, rows)| (rows[rows.len() / 2], col))
+            .collect();
+        for probes in probes.chunks(PIPELINE) {
+            let mut requests = Vec::with_capacity(probes.len());
+            for (slot, &tile) in probes.iter().enumerate() {
+                let area = self.area(tile);
+                requests.push((tile, area, self.request(c, shared, slot, area)?));
+            }
+            for (tile, area, request) in requests {
+                let Some(pixels) = self.receive(request, area)? else {
+                    continue;
+                };
+                let shift = self.column_motion(tile, area, &pixels);
+                self.scroll.insert(tile.1, shift);
+                self.spare = pixels;
+            }
+        }
+        // Send small changes first. They are usually the response to input.
+        let mut order: Vec<_> = self
+            .dirty
+            .iter()
+            .map(|(&(row, col), dirty)| {
+                let shift = self.scroll.get(&col).copied().unwrap_or(0);
+                let place = if shift < 0 { u16::MAX - row } else { row };
+                let large = dirty.lines.len() > 32 || shift != 0;
+                ((large, dirty.since, place, col), (row, col))
+            })
+            .collect();
+        order.sort_unstable_by_key(|(key, _)| *key);
+        self.order = order.into_iter().map(|(_, tile)| tile).collect();
+        self.repaint += 1;
+        Ok(())
+    }
+
+    // How far the content of this tile moved, or 0. The old position can be
+    // anywhere in the column, for example after turning a page by half.
+    fn column_motion(&self, tile: Tile, area: Area, pixels: &[u8]) -> i16 {
+        let Some(old) = self.previous.get(&tile) else {
+            return 0;
+        };
+        let Some((changed, _)) = changes(area, old, pixels) else {
+            return self.scroll.get(&tile.1).copied().unwrap_or(0);
+        };
+        let verify = |guess: i16| {
+            let (shift, runs) = self.moved_rows(area, changed, old, pixels, guess)?;
+            let rows: u16 = runs.iter().map(|run| run.h).sum();
+            (rows >= 32.max(changed.h / 3)).then_some(shift)
+        };
+        let guess = self.scroll.get(&tile.1).copied().unwrap_or(0);
+        if let Some(shift) = verify(guess) {
+            return shift;
+        }
+        // Look for the row with the most detail. It is the least likely to
+        // match by accident.
+        let stride = usize::from(area.w) * 4;
+        let detail = |line: &[u8]| {
+            let (p, _) = line.as_chunks::<4>();
+            p.windows(2).filter(|pair| pair[0] != pair[1]).count()
+        };
+        let top = usize::from(changed.y - area.y);
+        let Some((row, count)) = pixels
+            .chunks_exact(stride)
+            .enumerate()
+            .skip(top)
+            .take(changed.h.into())
+            .map(|(row, line)| (row, detail(line)))
+            .max_by_key(|(_, count)| *count)
+        else {
+            return 0;
+        };
+        if count < 8 {
+            return 0;
+        }
+        let line = &pixels[row * stride..][..stride];
+        let y = i32::from(area.y) + row as i32;
+        let mut matches: Vec<i16> = self
+            .previous
+            .iter()
+            .filter(|((_, col), _)| *col == tile.1)
+            .flat_map(|(&(tile_row, _), old)| {
+                let first = i32::from(tile_row * TILE_HEIGHT);
+                old.chunks_exact(stride)
+                    .enumerate()
+                    .filter(|(_, other)| *other == line)
+                    .map(move |(i, _)| (first + i as i32 - y) as i16)
+            })
+            .filter(|shift| *shift != 0)
+            .collect();
+        matches.sort_unstable_by_key(|shift| shift.unsigned_abs());
+        matches.into_iter().take(4).find_map(verify).unwrap_or(0)
+    }
+
+    // Which of these rows the viewer only has an approximation of, as bits
+    // starting from the first one.
+    fn lossy_rows(&self, col: u16, y: u16, h: u16) -> u128 {
+        if self.lossy.is_empty() {
+            return 0;
+        }
+        (0..h).fold(0, |bits, i| {
+            let row = y + i;
+            let lossy = self
+                .lossy
+                .get(&(row / TILE_HEIGHT, col))
+                .is_some_and(|l| l.rows >> (row % TILE_HEIGHT) & 1 != 0);
+            bits | u128::from(lossy) << i
+        })
+    }
+
+    // Copies of an approximation are no better than their source.
+    fn copied_rows(&mut self, tile: Tile, dest: Area, source: u16) {
+        let bits = self.lossy_rows(tile.1, source, dest.h);
+        let quality = if bits == 0 {
+            MOTION_QUALITY
+        } else {
+            let end = (source + dest.h - 1) / TILE_HEIGHT;
+            (source / TILE_HEIGHT..=end)
+                .filter_map(|row| self.lossy.get(&(row, tile.1)))
+                .map(|l| l.quality)
+                .min()
+                .unwrap_or(MOTION_QUALITY)
+        };
+        self.exact_rows(tile, dest);
+        if bits != 0 {
+            let shift = dest.y % TILE_HEIGHT;
+            self.approximate(tile, bits << shift, quality, Instant::now() + SETTLE);
+        }
+    }
+
+    fn exact_rows(&mut self, tile: Tile, part: Area) {
+        if let Some(lossy) = self.lossy.get_mut(&tile) {
+            lossy.rows &= !rows_mask(part);
+            if lossy.rows == 0 {
+                self.lossy.remove(&tile);
+            }
+        }
+    }
+
+    fn approximate(&mut self, tile: Tile, rows: u128, quality: u8, due: Instant) {
+        let lossy = self.lossy.entry(tile).or_insert(Lossy {
+            rows: 0,
+            quality,
+            due,
+        });
+        lossy.quality = if lossy.rows & !rows == 0 {
+            quality
+        } else {
+            lossy.quality.min(quality)
+        };
+        lossy.rows |= rows;
+        lossy.due = lossy.due.max(due);
+    }
+
     // A scrolling interior tile usually matches parts of just two old
     // tiles. Compare the contiguous spans before doing per-row damage
     // bounds and motion search. Every byte must match in stream order.
     fn shifted_tile(&self, area: Area, pixels: &[u8]) -> Option<u16> {
-        let source = area.y.checked_add_signed(self.scroll)?;
-        if self.scroll == 0 || source + area.h > self.info.h {
+        let shift = *self.scroll.get(&(area.x / TILE_WIDTH))?;
+        let source = area.y.checked_add_signed(shift)?;
+        if shift == 0 || source + area.h > self.info.h {
             return None;
         }
         let stride = usize::from(area.w) * 4;
@@ -353,13 +660,14 @@ impl Surface {
 
     // Find contiguous runs moving by the same amount, even across a caret
     // or floating toolbar. The source may cross a tile boundary. previous holds
-    // exactly the pixels sent so far, in stream order, never a lossy preview.
+    // the pixels sent so far, in stream order. Try the guess first.
     fn moved_rows(
         &self,
         tile: Area,
         changed: Area,
         old: &[u8],
         new: &[u8],
+        guess: i16,
     ) -> Option<(i16, Vec<Area>)> {
         const PROBE: u16 = 8;
         if changed.h < 2 * PROBE || changed.bytes() < 512 {
@@ -426,8 +734,8 @@ impl Surface {
             };
             anchored.then_some((shift, runs))
         };
-        if self.scroll != 0
-            && let Some(found) = verify(self.scroll)
+        if guess != 0
+            && let Some(found) = verify(guess)
         {
             return Some(found);
         }
@@ -450,182 +758,223 @@ impl Surface {
         verify(-((bottom - src) as i16))
     }
 
-    // Keep the first position of a tile even when new damage supersedes
-    // its pixels. Continuous motion at the top must not starve the bottom.
-    fn enqueue(&mut self, tile: (u16, u16), lines: std::ops::Range<u16>) {
-        self.queued
-            .entry(tile)
-            .and_modify(|pending| {
-                pending.start = pending.start.min(lines.start);
-                pending.end = pending.end.max(lines.end);
-            })
-            .or_insert_with(|| {
-                self.dirty.push_back(tile);
-                lines
-            });
-    }
-    fn sharpen(&mut self, now: Instant) {
-        self.refresh.retain(|tile, deadline| {
-            if now < *deadline {
-                return true;
-            }
-            // A preview never has a lossless reference. Even if fresh
-            // damage arrived in the meantime, the whole tile is due.
-            if self.queued.insert(*tile, 0..TILE_HEIGHT).is_none() {
-                self.dirty.push_back(*tile);
-            }
-            false
-        });
-    }
     fn mark(&mut self, r: x::Rectangle) {
         let x = r.x.max(0) as u16;
         let y = r.y.max(0) as u16;
-        // Read from the leading edge of a scroll first so that the next
-        // tile's source has not already been overwritten in the viewer.
-        let first = y / TILE_HEIGHT;
         let bottom = y.saturating_add(r.height).min(self.info.h);
-        let end = bottom.div_ceil(TILE_HEIGHT);
-        for index in first..end {
-            let row = if self.scroll < 0 {
-                end - 1 - (index - first)
-            } else {
-                index
-            };
+        let right = x.saturating_add(r.width).min(self.info.w);
+        if y >= bottom {
+            return;
+        }
+        for row in y / TILE_HEIGHT..bottom.div_ceil(TILE_HEIGHT) {
             let top = row * TILE_HEIGHT;
             let lines = y.saturating_sub(top)..(bottom - top).min(TILE_HEIGHT);
-            for col in x / TILE_WIDTH
-                ..x.saturating_add(r.width)
-                    .min(self.info.w)
-                    .div_ceil(TILE_WIDTH)
-            {
-                self.enqueue((row, col), lines.clone());
+            for col in x / TILE_WIDTH..right.div_ceil(TILE_WIDTH) {
+                self.dirty
+                    .entry((row, col))
+                    .and_modify(|dirty| {
+                        dirty.lines.start = dirty.lines.start.min(lines.start);
+                        dirty.lines.end = dirty.lines.end.max(lines.end);
+                    })
+                    .or_insert_with(|| Dirty {
+                        lines: lines.clone(),
+                        since: self.repaint,
+                    });
+                self.planned = false;
             }
         }
+    }
+
+    fn dirty_pixels(&self) -> usize {
+        self.dirty
+            .iter()
+            .map(|(&tile, dirty)| dirty.lines.len() * usize::from(self.area(tile).w))
+            .sum()
     }
     fn capture(
         &mut self,
         c: &X,
         shared: Option<&SharedImages>,
-        encoder: &mut zstd::bulk::Compressor<'_>,
         batch: &mut Batch,
-        congested: bool,
+        pace: &Pace,
     ) -> Result<()> {
         // Pipeline local X requests, but keep the work per window bounded.
         // Stop at the same batch limit even for incompressible images.
-        let depth = if congested || self.scroll == 0 {
+        let depth = if pace.limit < flow::FRAME / 2 {
             2
+        } else if self.scroll.values().all(|shift| *shift == 0) {
+            4
         } else {
             PIPELINE
         };
         let mut requests = Vec::with_capacity(depth);
-        for (slot, &(row, col)) in self.dirty.iter().take(depth).enumerate() {
-            let x = col * TILE_WIDTH;
-            let y = row * TILE_HEIGHT;
-            let mut area = Area {
-                x,
-                y,
-                w: TILE_WIDTH.min(self.info.w - x),
-                h: TILE_HEIGHT.min(self.info.h - y),
-            };
-            let lines = &self.queued[&(row, col)];
+        for (slot, &tile) in self.order.iter().take(depth).enumerate() {
+            let mut area = self.area(tile);
+            let lines = &self.dirty[&tile].lines;
             let height = lines.end - lines.start;
-            if height > 0
-                && height <= 32
-                && height < area.h
-                && self.previous.contains_key(&(row, col))
-            {
+            if height > 0 && height <= 32 && height < area.h && self.previous.contains_key(&tile) {
                 area.y += lines.start;
                 area.h = height;
             }
-            let request = if let Some(shm) = shared {
-                let offset = (slot * SLOT) as u32;
-                Capture::Shared(
-                    c.shm_get_image(
-                        self.pixmap,
-                        area.x as i16,
-                        area.y as i16,
-                        area.w,
-                        area.h,
-                        u32::MAX,
-                        x::ImageFormat::Z_PIXMAP.into(),
-                        shm.id,
-                        offset,
-                    )?,
-                    &shm.file,
-                    offset,
-                )
-            } else {
-                Capture::Inline(c.get_image(
-                    x::ImageFormat::Z_PIXMAP,
-                    self.pixmap,
-                    area.x as i16,
-                    area.y as i16,
-                    area.w,
-                    area.h,
-                    u32::MAX,
-                )?)
-            };
-            requests.push((area, request));
+            requests.push((area, self.request(c, shared, slot, area)?));
         }
         for (area, request) in requests {
-            let tile = self.dirty.pop_front().unwrap();
-            self.queued.remove(&tile);
-            let reply = match request {
-                Capture::Shared(cookie, file, offset) => match cookie.reply() {
-                    Ok(image) if image.size as usize == area.bytes() => {
-                        let mut pixels = std::mem::take(&mut self.spare);
-                        pixels.resize(area.bytes(), 0);
-                        file.read_exact_at(&mut pixels, offset.into())?;
-                        Ok(pixels)
-                    }
-                    Ok(_) => continue,
-                    Err(error) => Err(error),
-                },
-                Capture::Inline(cookie) => cookie.reply().map(|reply| reply.data),
-            };
-            let pixels = match reply {
-                Ok(pixels) => pixels,
-                Err(x11rb::errors::ReplyError::X11Error(_)) => continue, // Unmapped during capture.
-                Err(e) => return Err(e.into()),
-            };
-            if pixels.len() != area.bytes() {
+            let tile = self.order.pop_front().unwrap();
+            self.dirty.remove(&tile);
+            let Some(pixels) = self.receive(request, area)? else {
                 continue;
-            }
+            };
             let top = tile.0 * TILE_HEIGHT;
             if area.h < TILE_HEIGHT.min(self.info.h - top) {
-                // Only complete lossless tiles are eligible for a short
-                // read. Preserve all other rows for later copy operations.
+                // Only tiles sent before are eligible for a short read.
+                // Preserve all other rows for later copy operations.
                 let start = usize::from(area.y - top) * usize::from(area.w) * 4;
                 let old = &mut self.previous.get_mut(&tile).unwrap()[start..start + pixels.len()];
                 let mut parts = Vec::new();
                 changed_parts(area, old, &pixels, &mut parts);
-                for part in parts {
-                    wire::append(
-                        batch.bytes(),
-                        self.info.id,
-                        part,
-                        &crop(area, part, &pixels),
-                    );
-                }
                 old.copy_from_slice(&pixels);
+                for part in parts {
+                    self.send_exact(tile, area, part, &pixels, batch, pace);
+                }
                 self.spare = pixels;
             } else {
-                self.encode(tile, area, pixels, encoder, batch, congested)?;
+                self.encode(tile, area, pixels, batch, pace)?;
             }
-            if batch.len() >= BATCH_LIMIT {
+            if batch.len() >= pace.limit {
                 break;
             }
         }
         Ok(())
     }
+
+    fn send_exact(
+        &mut self,
+        tile: Tile,
+        area: Area,
+        part: Area,
+        pixels: &[u8],
+        batch: &mut Batch,
+        pace: &Pace,
+    ) {
+        wire::append(
+            batch.bytes(),
+            self.info.id,
+            part,
+            &crop(area, part, pixels),
+            pace.extended,
+        );
+        if part.w == area.w {
+            self.exact_rows(tile, part);
+        }
+    }
+
+    // Text and simple graphics are always exact. Photos that keep changing,
+    // or that would hold up everything else on this connection, start as a
+    // preview. The exact pixels follow once the area has settled.
+    fn preview(
+        &mut self,
+        tile: Tile,
+        part: Area,
+        data: &[u8],
+        pace: &Pace,
+    ) -> Option<(u8, Instant)> {
+        if !pace.extended
+            || part.w < 32
+            || part.h < 16
+            || data.len() < 12 * 1024
+            || !codec::photographic(data)
+        {
+            return None;
+        }
+        let now = Instant::now();
+        let motion = self.motion.entry(tile).or_insert(Motion {
+            count: 0,
+            last: now,
+        });
+        let gap = now - motion.last;
+        // Another part of the same repaint is not motion.
+        if gap > Duration::from_millis(4) {
+            motion.count = if gap < Duration::from_millis(300) {
+                motion.count.saturating_add(1)
+            } else {
+                0
+            };
+            motion.last = now;
+        }
+        if motion.count >= 2 {
+            let pause = (gap * 2).clamp(SETTLE, 4 * SETTLE);
+            Some((pace.quality.unwrap_or(MOTION_QUALITY), now + pause))
+        } else {
+            Some((pace.quality?, now + SETTLE / 3))
+        }
+    }
+
+    // When the next approximation can be replaced. Tiles with new damage
+    // are repainted anyway.
+    fn refinement_due(&self) -> Option<Instant> {
+        self.lossy
+            .iter()
+            .filter(|(tile, _)| !self.dirty.contains_key(tile))
+            .map(|(_, lossy)| lossy.due)
+            .min()
+    }
+
+    // Replace part of one approximation, the roughest first. Everything is
+    // in memory, so this needs no capture. Returns false when none is due.
+    fn refine(&mut self, batch: &mut Batch, pace: &Pace, flow: &flow::Flow) -> Result<bool> {
+        let now = Instant::now();
+        let Some((&tile, lossy)) = self
+            .lossy
+            .iter()
+            .filter(|(tile, lossy)| lossy.due <= now && !self.dirty.contains_key(tile))
+            .min_by_key(|(_, lossy)| lossy.quality)
+        else {
+            return Ok(false);
+        };
+        let (rows, quality) = (lossy.rows, lossy.quality);
+        let area = self.area(tile);
+        let Some(pixels) = self.previous.remove(&tile) else {
+            self.lossy.remove(&tile);
+            return Ok(true);
+        };
+        let mut parts = Vec::new();
+        let mut rest = rows;
+        while rest != 0 {
+            let top = rest.trailing_zeros() as u16;
+            let h = (rest >> top).trailing_ones() as u16;
+            let y = area.y + top;
+            let part = Area { y, h, ..area };
+            rest &= !rows_mask(part);
+            parts.push(part);
+        }
+        // If exact pixels are still a while away, improve all of the rough
+        // areas first.
+        let pending: u32 = self.lossy.values().map(|l| l.rows.count_ones()).sum();
+        let exact = f64::from(pending * u32::from(TILE_WIDTH)) * EXACT_BYTES;
+        if quality < FINE_QUALITY - 10 && flow.seconds(exact) > 0.8 {
+            for part in parts {
+                let image = codec::jpeg(&crop(area, part, &pixels), part, FINE_QUALITY)?;
+                wire::preview(batch.bytes(), self.info.id, part, &image);
+            }
+            self.lossy.get_mut(&tile).unwrap().quality = FINE_QUALITY;
+        } else {
+            // A strip that fits, so that input never waits for a whole tile.
+            let mut part = parts[0];
+            let fits = pace.limit as f64 / (f64::from(part.w) * EXACT_BYTES);
+            part.h = part.h.min((fits as u16).max(16));
+            self.send_exact(tile, area, part, &pixels, batch, pace);
+        }
+        self.previous.insert(tile, pixels);
+        Ok(true)
+    }
+
     fn encode(
         &mut self,
-        tile: (u16, u16),
+        tile: Tile,
         area: Area,
         pixels: Vec<u8>,
-        encoder: &mut zstd::bulk::Compressor<'_>,
         batch: &mut Batch,
-        congested: bool,
+        pace: &Pace,
     ) -> Result<()> {
         let mut parts = Vec::new();
         if let Some(previous) = self.previous.get(&tile) {
@@ -634,14 +983,17 @@ impl Surface {
                 return Ok(());
             }
             if let Some(source) = self.shifted_tile(area, &pixels) {
+                self.copied_rows(tile, area, source);
                 batch.copy_rows(self.info.id, area, source);
                 self.spare = self.previous.insert(tile, pixels).unwrap();
                 return Ok(());
             }
             // A scroll can span an unchanged band. Try the entire damage
             // rectangle before deciding to send the separate pixel patches.
+            let guess = self.scroll.get(&tile.1).copied().unwrap_or(0);
             if let Some(changed) = changed_parts(area, previous, &pixels, &mut parts)
-                && let Some((shift, mut runs)) = self.moved_rows(area, changed, previous, &pixels)
+                && let Some((shift, mut runs)) =
+                    self.moved_rows(area, changed, previous, &pixels, guess)
             {
                 let start = changed.y;
                 let end = start + changed.h;
@@ -667,65 +1019,50 @@ impl Surface {
                 }
                 // The viewer copies in place. Read every source before any
                 // patch overwrites it, bottom first for downward motion.
-                self.scroll = shift;
                 if shift < 0 {
                     runs.reverse();
                 }
+                // Repaints of a single tile were not searched in advance.
+                // A short match says little about the rest of the column.
+                if guess == 0 && runs.iter().map(|run| run.h).sum::<u16>() >= 32 {
+                    self.scroll.insert(tile.1, shift);
+                }
                 for dest in runs {
-                    batch.copy_rows(
-                        self.info.id,
-                        dest,
-                        dest.y.checked_add_signed(shift).unwrap(),
-                    );
+                    let source = dest.y.checked_add_signed(shift).unwrap();
+                    self.copied_rows(tile, dest, source);
+                    batch.copy_rows(self.info.id, dest, source);
                 }
             }
         } else {
             parts.push(area);
         }
-        let mut blurred = false;
         for part in parts {
-            let data = crop(area, part, &pixels);
-            let data = data.as_ref();
-            // Text and simple graphics stay lossless. For busy, photographic
-            // regions reduce detail while the network is behind. A preview
-            // never counts as final, even if motion stops immediately.
-            if congested
-                && data.len() > 12 * 1024
-                && (self.previous.contains_key(&tile) || self.refresh.contains_key(&tile))
-                && encoder.compress(data)?.len() > 12 * 1024
-            {
-                let mut preview = data.to_vec();
-                let stride = usize::from(part.w) * 4;
-                for rows in preview.chunks_mut(stride * 4) {
-                    let (first, rest) = rows.split_at_mut(stride);
-                    for block in first.chunks_mut(16) {
-                        let (p, others) = block.split_at_mut(4);
-                        for pixel in others.as_chunks_mut::<4>().0 {
-                            pixel.copy_from_slice(p);
-                        }
+            let preview = {
+                let data = crop(area, part, &pixels);
+                match self.preview(tile, part, &data, pace) {
+                    Some((quality, due)) => {
+                        Some((codec::jpeg(&data, part, quality)?, quality, due))
                     }
-                    for line in rest.chunks_exact_mut(stride) {
-                        line.copy_from_slice(first);
-                    }
+                    None => None,
                 }
-                wire::append(batch.bytes(), self.info.id, part, &preview);
-                blurred = true;
+            };
+            if let Some((image, quality, due)) = preview {
+                wire::preview(batch.bytes(), self.info.id, part, &image);
+                self.approximate(tile, rows_mask(part), quality, due);
             } else {
-                wire::append(batch.bytes(), self.info.id, part, data);
+                self.send_exact(tile, area, part, &pixels, batch, pace);
             }
         }
-        if blurred {
-            self.previous.remove(&tile);
-            self.refresh
-                .insert(tile, Instant::now() + Duration::from_millis(180));
-        } else {
-            self.refresh.remove(&tile);
-            if let Some(old) = self.previous.insert(tile, pixels) {
-                self.spare = old;
-            }
+        if let Some(old) = self.previous.insert(tile, pixels) {
+            self.spare = old;
         }
         Ok(())
     }
+}
+
+// The bits of a tile's rows covered by a part of it.
+fn rows_mask(part: Area) -> u128 {
+    (u128::MAX >> (TILE_HEIGHT - part.h)) << (part.y % TILE_HEIGHT)
 }
 fn flush_batch(
     out: &mut impl Write,
@@ -770,8 +1107,9 @@ struct Desktop {
     min_key: u8,
     held: BTreeMap<u8, u8>,
     mouse: BTreeSet<u8>,
-    pending: VecDeque<(u64, Instant)>,
-    interval: Duration,
+    flow: flow::Flow,
+    // The viewer reads extended patches. Switch over before the next frame.
+    adaptive: bool,
     next_frame: u64,
     screen: (u16, u16),
 }
@@ -840,8 +1178,8 @@ impl Desktop {
             keymap: layout.keysyms,
             min_key,
             stride: usize::from(layout.keysyms_per_keycode).max(1),
-            pending: VecDeque::new(),
-            interval: Duration::from_millis(16),
+            flow: flow::Flow::new(Instant::now()),
+            adaptive: false,
             next_frame: 0,
         })
     }
@@ -853,8 +1191,9 @@ impl Desktop {
         mut wake: UnixStream,
     ) -> Result<()> {
         let shared = SharedImages::new(&self.c).ok();
-        let mut probe = zstd::bulk::Compressor::new(1)?;
+        let mut packer = zstd::bulk::Compressor::new(3)?;
         let mut encoder = wire::Encoder::new()?;
+        let mut extended = false;
         let mut batch = Batch::default();
         let mut next = Instant::now();
         let windows = self.c.query_tree(self.root)?.reply()?.children;
@@ -900,45 +1239,73 @@ impl Desktop {
                     Err(mpsc::TryRecvError::Disconnected) => break,
                     Err(mpsc::TryRecvError::Empty) => false,
                 };
-                self.flush_icons(out, &mut probe)?;
-                if Instant::now() >= next && self.pending.len() < 3 {
-                    let mut size = 0;
+                self.flush_icons(out, &mut packer)?;
+                if self.adaptive && !extended {
+                    encoder.restart(out)?;
+                    extended = true;
+                }
+                // Set while a frame has to wait for a receipt.
+                let mut blocked = false;
+                if Instant::now() >= next {
                     let now = Instant::now();
-                    let congested =
-                        self.pending.len() >= 2 || self.interval >= Duration::from_millis(25);
-                    for s in self.windows.values_mut() {
-                        s.sharpen(now);
-                    }
-                    let deadline = Instant::now() + Duration::from_millis(9);
+                    let deadline = now + Duration::from_millis(9);
+                    let order = self.repaint_order();
+                    let dirty: usize = order.iter().map(|id| self.windows[id].dirty_pixels()).sum();
+                    let refine = dirty == 0
+                        && order
+                            .iter()
+                            .any(|id| self.windows[id].refinement_due().is_some_and(|t| t <= now));
+                    // Refinements leave room for a response to input.
+                    let room = if dirty > 0 {
+                        self.flow.room()
+                    } else if refine {
+                        self.flow.spare_room()
+                    } else {
+                        0
+                    };
+                    blocked = (dirty > 0 || refine) && room == 0;
+                    let pace = Pace {
+                        extended,
+                        quality: preview_quality(&self.flow, dirty),
+                        limit: room,
+                    };
+                    let mut size = 0;
                     // Round robin across all dirty windows, avoiding a long
                     // burst on the same connection as the editor.
-                    loop {
-                        let mut work = false;
-                        for s in self.windows.values_mut().filter(|s| !s.dirty.is_empty()) {
+                    let mut work = room > 0;
+                    while work {
+                        work = false;
+                        for id in &order {
+                            let s = self.windows.get_mut(id).unwrap();
+                            if !s.dirty.is_empty() {
+                                s.plan(&self.c, shared.as_ref())?;
+                                s.capture(&self.c, shared.as_ref(), &mut batch, &pace)?;
+                            } else if !refine || !s.refine(&mut batch, &pace, &self.flow)? {
+                                continue;
+                            }
                             work = true;
-                            s.capture(&self.c, shared.as_ref(), &mut probe, &mut batch, congested)?;
-                            if batch.len() >= BATCH_LIMIT {
+                            if batch.len() >= room || refine {
                                 size += flush_batch(out, &mut encoder, &mut batch)?;
                             }
-                            if size >= BATCH_LIMIT || Instant::now() >= deadline {
+                            if size >= room || Instant::now() >= deadline {
+                                work = false;
                                 break;
                             }
-                        }
-                        if !work || size >= BATCH_LIMIT || Instant::now() >= deadline {
-                            break;
                         }
                     }
                     size += flush_batch(out, &mut encoder, &mut batch)?;
                     if size > 0 {
                         self.next_frame = (self.next_frame + 1) & wire::SEQ_MASK;
                         wire::present(out, self.next_frame)?;
-                        self.pending.push_back((self.next_frame, Instant::now()));
+                        self.flow.sent(self.next_frame, size, Instant::now());
                         // Continue unfinished frames promptly. Only throttle
                         // the next repaint once the current one is delivered.
-                        next = if self.windows.values().any(|w| !w.dirty.is_empty()) {
+                        next = if refine
+                            || order.iter().any(|id| !self.windows[id].dirty.is_empty())
+                        {
                             Instant::now()
                         } else {
-                            now + self.interval
+                            now + self.flow.interval()
                         };
                     }
                 }
@@ -961,15 +1328,16 @@ impl Desktop {
                 let deadline = self
                     .windows
                     .values()
+                    .filter(|s| s.visible)
                     .filter_map(|s| {
                         if !s.dirty.is_empty() {
                             Some(next)
                         } else {
-                            s.refresh.values().min().map(|t| (*t).max(next))
+                            s.refinement_due().map(|due| due.max(next))
                         }
                     })
                     .min()
-                    .filter(|_| self.pending.len() < 3);
+                    .filter(|due| !blocked || *due > Instant::now());
                 let timeout = deadline.map_or(Duration::from_millis(100), |t| {
                     t.saturating_duration_since(Instant::now())
                 });
@@ -982,6 +1350,44 @@ impl Desktop {
         self.release_keys()?;
         self.c.flush()?;
         result
+    }
+
+    // The focused window and popups come first. On every fourth frame they
+    // come last, so that a video in front cannot freeze the others.
+    fn repaint_order(&self) -> Vec<u32> {
+        let mut order: Vec<_> = self
+            .windows
+            .values()
+            .filter(|s| s.visible && (!s.dirty.is_empty() || !s.lossy.is_empty()))
+            .map(|s| s.info.id)
+            .collect();
+        let front = |id: &u32| *id == self.focus || self.windows[id].info.popup;
+        let yields = self.next_frame % 4 == 3;
+        order.sort_by_key(|id| front(id) == yields);
+        order
+    }
+
+    // Collect what changed since the last call. The server reports nothing
+    // more about a window until then.
+    fn collect_damage(&mut self, id: u32) -> Result<()> {
+        let Some(s) = self.windows.get_mut(&id) else {
+            return Ok(());
+        };
+        s.stale = !s.visible;
+        if s.stale {
+            return Ok(());
+        }
+        self.c.damage_subtract(s.damage, NONE, self.region)?;
+        if let Ok(region) = self.c.xfixes_fetch_region(self.region)?.reply() {
+            if region.rectangles.len() > 256 {
+                s.mark(region.extents);
+            } else {
+                for rect in region.rectangles {
+                    s.mark(rect);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn title(&self, id: u32) -> Result<String> {
@@ -1214,12 +1620,17 @@ impl Desktop {
             info,
             pixmap,
             damage,
+            visible: true,
+            stale: false,
             dirty: Default::default(),
-            queued: Default::default(),
-            refresh: Default::default(),
+            order: Default::default(),
+            planned: false,
+            repaint: 0,
             previous: Default::default(),
+            lossy: Default::default(),
+            motion: Default::default(),
             spare: Vec::new(),
-            scroll: 0,
+            scroll: Default::default(),
         };
         s.mark(x::Rectangle {
             x: 0,
@@ -1288,10 +1699,12 @@ impl Desktop {
             Event::ConfigureNotify(e) => {
                 if let Some(s) = self.windows.get_mut(&e.window) {
                     if (s.info.w, s.info.h) != (e.width, e.height) {
+                        let visible = s.visible;
                         self.forget(e.window)?;
                         self.track(e.window, out, false)?;
-                        if !self.windows.contains_key(&e.window) {
-                            self.hide(e.window, out)?;
+                        match self.windows.get_mut(&e.window) {
+                            Some(s) => s.visible = visible,
+                            None => self.hide(e.window, out)?,
                         }
                     } else if (s.info.x, s.info.y) != (e.x, e.y) {
                         s.info.x = e.x;
@@ -1319,19 +1732,12 @@ impl Desktop {
                 }
             }
             Event::DamageNotify(e) => {
-                if let Some(s) = self.windows.get_mut(&e.drawable)
-                    && s.damage == e.damage
+                if self
+                    .windows
+                    .get(&e.drawable)
+                    .is_some_and(|s| s.damage == e.damage)
                 {
-                    self.c.damage_subtract(e.damage, NONE, self.region)?;
-                    if let Ok(reg) = self.c.xfixes_fetch_region(self.region)?.reply() {
-                        if reg.rectangles.len() > 256 {
-                            s.mark(reg.extents);
-                        } else {
-                            for rect in reg.rectangles {
-                                s.mark(rect);
-                            }
-                        }
-                    }
+                    self.collect_damage(e.drawable)?;
                 }
             }
             Event::ClientMessage(e) if e.type_ == self.atoms._NET_ACTIVE_WINDOW => {
@@ -1359,7 +1765,7 @@ impl Desktop {
                         y: image.yhot,
                         argb: image.cursor_image,
                     }
-                    .send(out, &mut self.cursors)?;
+                    .send(out, &mut self.cursors, self.adaptive)?;
                 }
             }
             Event::XfixesSelectionNotify(e)
@@ -1717,21 +2123,18 @@ impl Desktop {
                 }
                 self.publish_dpi(dpi)?;
             }
-            Input::Ack(seq) | Input::Receipt(seq) => {
-                // Frames are applied in order. A receipt covers all earlier
-                // frames, but only the newest measures this round trip.
-                if let Some(i) = self.pending.iter().position(|&(n, _)| n == seq) {
-                    let start = self.pending[i].1;
-                    self.pending.drain(..=i);
-                    // A piggybacked receipt includes user think time.
-                    if matches!(msg, Input::Receipt(_)) {
-                        return Ok(());
+            Input::Adaptive => self.adaptive = true,
+            Input::Visible(id, visible) => {
+                if let Some(s) = self.windows.get_mut(&id) {
+                    s.visible = visible;
+                    if s.stale {
+                        self.collect_damage(id)?;
                     }
-                    let ms = (start.elapsed().as_millis() as u64 / 5).clamp(8, 65);
-                    self.interval =
-                        Duration::from_millis((self.interval.as_millis() as u64 * 3 + ms) / 4);
                 }
             }
+            // Frames are applied in order, so either covers all earlier ones.
+            Input::Ack(seq) => self.flow.received(seq, true, Instant::now()),
+            Input::Receipt(seq) => self.flow.received(seq, false, Instant::now()),
             Input::Focus(id, true) => self.activate(id)?,
             Input::Focus(id, false) if self.focus == id => self.release_keys()?,
             Input::Resize(id, w, h) if self.windows.contains_key(&id) && wire::dimensions(w, h) => {

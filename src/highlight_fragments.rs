@@ -99,7 +99,9 @@ impl FragmentCache {
             Some(language) => languages.explicit.get(language)?,
             None => &languages.inferred,
         };
-        lines.get(&(line, hash)).map(|entry| Rc::clone(&entry.spans))
+        lines
+            .get(&(line, hash))
+            .map(|entry| Rc::clone(&entry.spans))
     }
 
     pub(super) fn insert(
@@ -197,7 +199,10 @@ impl FragmentCache {
             };
             let removed = match language.as_deref() {
                 Some(lang) => {
-                    let removed = languages.explicit.get_mut(lang).and_then(|l| l.remove(&key));
+                    let removed = languages
+                        .explicit
+                        .get_mut(lang)
+                        .and_then(|l| l.remove(&key));
                     if languages.explicit.get(lang).is_some_and(Lines::is_empty) {
                         languages.explicit.remove(lang);
                     }
@@ -266,7 +271,11 @@ mod tests {
                 {
                     for entry in lines.values() {
                         retained += entry.spans.capacity() * std::mem::size_of::<(Style, String)>()
-                            + entry.spans.iter().map(|(_, text)| text.capacity()).sum::<usize>();
+                            + entry
+                                .spans
+                                .iter()
+                                .map(|(_, text)| text.capacity())
+                                .sum::<usize>();
                     }
                 }
             }
@@ -335,7 +344,13 @@ mod tests {
         let newest = total - 1;
         assert!(
             cache
-                .get(Path::new("diff.rs"), &format!("theme{newest}"), Some("Rust"), newest, newest as u64)
+                .get(
+                    Path::new("diff.rs"),
+                    &format!("theme{newest}"),
+                    Some("Rust"),
+                    newest,
+                    newest as u64
+                )
                 .is_some()
         );
     }

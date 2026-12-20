@@ -211,7 +211,9 @@ impl DiffHighlightSources {
     }
 
     fn unchanged_run_containing(&self, row_idx: usize) -> Option<Range<usize>> {
-        let idx = self.unchanged_runs.partition_point(|run| run.end <= row_idx);
+        let idx = self
+            .unchanged_runs
+            .partition_point(|run| run.end <= row_idx);
         self.unchanged_runs
             .get(idx)
             .filter(|run| run.start <= row_idx && row_idx < run.end)
@@ -283,7 +285,10 @@ impl DiffHighlightSources {
             });
         }
         let cache = guard.as_ref().unwrap();
-        let (&line, state) = cache.lines[side].range(..=first_target).next_back().unwrap();
+        let (&line, state) = cache.lines[side]
+            .range(..=first_target)
+            .next_back()
+            .unwrap();
         let side0_cps = if side == 1 && cache.same_syntax {
             cache.lines[0]
                 .iter()

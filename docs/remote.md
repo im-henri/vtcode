@@ -226,8 +226,16 @@ without an icon use their parent's icon when available or a blue VT mark.
 The private display handles X11 requests there. VTCode can reuse matching
 rows in the local window when you scroll. It sends changes over the existing
 SSH connection and returns keyboard and pointer input. Update both ends
-together when the GUI protocol changes. During congestion, rapidly changing
-images may briefly lose detail.
+together when the GUI protocol changes. Text and simple graphics are always
+exact. Video, and photos on a slow connection, first appear as a compressed
+preview. The exact pixels follow as soon as the area stops changing. This
+needs an up-to-date VTCode on both ends. Other combinations always send
+exact pixels.
+
+VTCode measures the connection and keeps little data queued on it, so that
+typing stays responsive while a window repaints. Nothing is sent for a
+minimized window until you restore it.
+
 Applications that require GLX, direct GPU access or Wayland may fail to start.
 The virtual screen is 3840 × 2160. Its framebuffer uses about 32 MiB on
 the remote host. VTCode captures changes in each application window and

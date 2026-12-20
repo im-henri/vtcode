@@ -104,6 +104,13 @@ fn remote_gui_compact_inputs_keep_unicode_releases_and_receipts_in_order() {
 fn remote_gui_cursor_references_follow_full_shapes_only() {
     let legacy: wire::Hello = serde_json::from_str(r#"{"version":5,"error":null}"#).unwrap();
     assert!(!legacy.compact_pointer);
+    assert!(!legacy.adaptive);
+    for adaptive in [false, true] {
+        check_cursor_references(adaptive);
+    }
+}
+
+fn check_cursor_references(adaptive: bool) {
     let shape = |color| wire::Cursor {
         width: 2,
         height: 1,
@@ -116,7 +123,7 @@ fn remote_gui_cursor_references_follow_full_shapes_only() {
     let mut decoder = wire::Decoder::new().unwrap();
     let mut check = |server: &mut Option<Vec<wire::Cursor>>, expected: wire::Cursor, index| {
         let mut bytes = vec![];
-        expected.clone().send(&mut bytes, server).unwrap();
+        expected.clone().send(&mut bytes, server, adaptive).unwrap();
         let (msg, _) = decoder.read_update(&mut &bytes[..]).unwrap();
         match msg {
             wire::Update::Cursor(cursor) => {
@@ -173,7 +180,7 @@ fn remote_gui_text_strips_cover_the_original_rectangle_exactly() {
             }
         }
         let mut batch = Vec::new();
-        wire::append(&mut batch, 17, area, &bytes);
+        wire::append(&mut batch, 17, area, &bytes, false);
         let mut batch = batch.as_slice();
         let mut rendered = vec![0; 41 * 75];
         let mut top = area.y;
@@ -215,7 +222,7 @@ fn remote_gui_reuses_lossless_history_across_raw_patches_and_controls() {
         })
         .collect::<Vec<_>>();
     let mut batch = Vec::new();
-    wire::append(&mut batch, 11, area, &pixels);
+    wire::append(&mut batch, 11, area, &pixels, false);
     assert_eq!(batch.len(), 12 + pixels.len() / 4 * 3);
     let mut stream = Vec::new();
     let first = encoder.send_batch(&mut stream, &batch).unwrap();
@@ -253,6 +260,94 @@ fn remote_gui_reuses_lossless_history_across_raw_patches_and_controls() {
 }
 
 #[test]
+fn remote_gui_opt_in_formats_render_exactly_and_remember_earlier_pages() {
+    let area = wire::Area {
+        x: 3,
+        y: 2,
+        w: 200,
+        h: 120,
+    };
+    let (w, h) = (210, 130);
+    // A page of detailed graphics, or a photo without any common color.
+    let page = |seed: u32, photo: bool| {
+        let mut value = seed;
+        (0..u32::from(area.h))
+            .flat_map(|y| (0..u32::from(area.w)).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                value = value.wrapping_mul(1664525).wrapping_add(1013904223);
+                let color = if photo {
+                    (x / 2 + y) << 16 | (x + 20) << 8 | (y + (value >> 29))
+                } else {
+                    [0, 0, 0xff8040, 0x2468ac][(value >> 30) as usize]
+                };
+                color.to_le_bytes()
+            })
+            .collect::<Vec<u8>>()
+    };
+    let mut encoder = wire::Encoder::new().unwrap();
+    let mut decoder = wire::Decoder::new().unwrap();
+    let mut stream = Vec::new();
+    encoder.restart(&mut stream).unwrap();
+    assert!(matches!(
+        decoder.read_update(&mut &stream[..]).unwrap().0,
+        wire::Update::Restart
+    ));
+    let mut send = |pixels: &[u8]| {
+        let mut batch = Vec::new();
+        wire::append(&mut batch, 5, area, pixels, true);
+        let mut stream = Vec::new();
+        let size = encoder.send_batch(&mut stream, &batch).unwrap();
+        let (_, data) = decoder.read_update(&mut &stream[..]).unwrap();
+        let (_, a, patch) = wire::take(&mut &data[..]).unwrap();
+        let photo = matches!(patch, wire::Patch::Predicted(_));
+        assert!(photo || matches!(patch, wire::Patch::Rgb(_)));
+        // The viewer decodes photos on another thread.
+        let rows = patch.expand(a).map(|rows| rows.unwrap());
+        assert_eq!(rows.is_some(), photo);
+        let mut rendered = vec![0; w * h];
+        patch.apply(a, w as u16, h as u16, &mut rendered).unwrap();
+        if let Some(rows) = rows {
+            let mut other = vec![0; w * h];
+            wire::Patch::Rgb(&rows)
+                .apply(a, w as u16, h as u16, &mut other)
+                .unwrap();
+            assert!(rendered == other);
+        }
+        for (y, line) in pixels.chunks(usize::from(area.w) * 4).enumerate() {
+            let start = (y + 2) * w + 3;
+            let row: Vec<u8> = rendered[start..start + usize::from(area.w)]
+                .iter()
+                .flat_map(|p| p.to_le_bytes())
+                .collect();
+            assert!(row == line);
+        }
+        (size, photo)
+    };
+    let first = send(&page(1, false));
+    assert!(!first.1);
+    assert!(send(&page(2, true)).1);
+    // Over a megabyte later the first page is still in the history.
+    for seed in 3..23 {
+        send(&page(seed, false));
+    }
+    assert!(send(&page(1, false)).0 < first.0 / 10);
+
+    // The formats are self-delimiting and reject anything malformed.
+    let mut batch = Vec::new();
+    wire::preview(&mut batch, 5, area, &[1, 2, 3]);
+    wire::copy_rows(&mut batch, 5, area, 0);
+    let mut rest = &batch[..];
+    let (_, a, patch) = wire::take(&mut rest).unwrap();
+    assert_eq!(patch, wire::Patch::Jpeg(&[1, 2, 3]));
+    assert!(patch.expand(a).unwrap().is_err());
+    assert_eq!(wire::take(&mut rest).unwrap().2, wire::Patch::Rows(0));
+    assert!(wire::take(&mut &batch[..16]).is_err());
+    assert!(wire::take(&mut &batch[..18]).is_err());
+    batch[12] = 99;
+    assert!(wire::take(&mut &batch[..]).is_err());
+}
+
+#[test]
 fn remote_gui_rejects_bad_frames_and_requires_exact_lossless_pixels() {
     let a = wire::Area {
         x: 10,
@@ -268,8 +363,8 @@ fn remote_gui_rejects_bad_frames_and_requires_exact_lossless_pixels() {
     let px: Vec<u8> = (0..a.bytes()).map(|i| (i % 251) as u8).collect();
     let mut frame = Vec::new();
     let mut batch = Vec::new();
-    wire::append(&mut batch, 7, a, &px);
-    wire::append(&mut batch, 8, a, &px);
+    wire::append(&mut batch, 7, a, &px, false);
+    wire::append(&mut batch, 8, a, &px, false);
     let raw = batch.len() as u32;
     let compressed = zstd::bulk::compress(&batch, 1).unwrap();
     let len = compressed.len() as u32;
@@ -393,7 +488,7 @@ fn remote_gui_ordered_patches_preserve_overlaps_and_odd_widths() {
         let expected: Vec<u32> = (0..91).map(|i| (i % colors) * 0x314159).collect();
         let rgb: Vec<u8> = expected.iter().flat_map(|p| p.to_le_bytes()).collect();
         let mut batch = Vec::new();
-        wire::append(&mut batch, 1, a, &rgb);
+        wire::append(&mut batch, 1, a, &rgb, false);
         if colors <= 2 {
             assert!(batch.len() < 32);
         }

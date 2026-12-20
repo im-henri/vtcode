@@ -6,6 +6,7 @@ redistributing source or portable packages.
 | Material | Source and notice |
 | --- | --- |
 | Embedded Linux X server | [X.Org Xvfb 21.1.26](https://www.x.org/releases/individual/xserver/), built from source for x86-64 Linux with keyboard maps and bitmap fonts. [Notices](#embedded-x-server-notices) and [build recipe](vendor/xvfb/README.md). |
+| Remote GUI photo previews on Linux | [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder), Copyright 2021 Volker Ströbel, (MIT OR Apache-2.0) AND IJG. This software is based in part on the work of the Independent JPEG Group. |
 | Remote GUI menu font | Latin-1 subset of [DejaVu Sans 2.37](https://dejavu-fonts.github.io/), without hinting in composite glyphs. [License](#dejavu-fonts-license). |
 | Magika content detector and embedded standard_v3_3 model | [Magika native Rust implementation](https://github.com/google/magika/tree/651d859e3c5ebb9933e94b40c7e54f7df11b30a8/rust), pinned at `651d859e3c5ebb9933e94b40c7e54f7df11b30a8`, Copyright 2024, 2026 Google LLC; [Apache-2.0 license](#magika-license). Source revision and dependencies are pinned in `Cargo.lock`. |
 | Rust CPU inference backend | [Tract](https://github.com/sonos/tract), MIT OR Apache-2.0, used through Magika's native runtime. Versions and checksums are pinned in `Cargo.lock`. |

@@ -16,6 +16,8 @@ mod tests;
 
 #[cfg(target_os = "linux")]
 mod display;
+#[cfg(any(test, target_os = "linux"))]
+mod flow;
 #[cfg(target_os = "linux")]
 mod server;
 mod viewer;

@@ -4,7 +4,12 @@ use super::{
     wire::{self, Input, Update, Window},
     *,
 };
-use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    num::NonZeroU32,
+    sync::Arc,
+    time::Instant,
+};
 use winit::{
     application::ApplicationHandler,
     dpi::{PhysicalPosition, PhysicalSize},
@@ -54,6 +59,8 @@ struct Local {
     pixels: Vec<u32>,
     dirty: Vec<softbuffer::Rect>,
     shown: bool,
+    // Minimized or covered, as last reported to the server.
+    hidden: bool,
     pointer: (u16, u16),
     resize: Resize,
     chrome: controls::Chrome,
@@ -337,7 +344,45 @@ fn place_dialog(parent: &Native, dialog: &Native) {
     ));
 }
 
-struct Packet(Update, Vec<u8>);
+struct Packet {
+    update: Update,
+    body: Vec<u8>,
+    // Rows for the patches in the body that need decoding, in order.
+    decoded: VecDeque<Vec<u8>>,
+    // Bytes received for this packet.
+    size: usize,
+}
+
+// A short row copy or preview can cover many pixels. Limit the work per
+// packet as well as the decompressed byte count.
+const MAX_WORK: usize = wire::MAX_PIXELS * 3;
+
+fn limit_work(remaining: &mut usize, a: wire::Area) -> io::Result<()> {
+    *remaining = remaining
+        .checked_sub(a.bytes() / 4)
+        .ok_or_else(|| io::Error::other("Excessive display work"))?;
+    Ok(())
+}
+
+// Runs on the reader thread, so that photos and video don't hold up input
+// or other windows.
+fn decode(mut batch: &[u8]) -> io::Result<VecDeque<Vec<u8>>> {
+    let mut decoded = VecDeque::new();
+    let mut remaining = MAX_WORK;
+    while !batch.is_empty() {
+        let (_, a, patch) = wire::take(&mut batch)?;
+        limit_work(&mut remaining, a)?;
+        if let Some(rows) = patch.expand(a) {
+            decoded.push_back(rows?);
+        }
+    }
+    Ok(decoded)
+}
+
+// Hold back the receipt for frames smaller than this. Sending it along with
+// the next input saves a packet per keystroke. Larger frames measure the
+// connection, and the server may be waiting to send more.
+const SMALL_FRAME: usize = 4096;
 
 const COPY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -424,6 +469,7 @@ struct Viewer {
     frame_bytes: usize,
     deferred_ack: Option<u64>,
     window_actions: bool,
+    adaptive: bool,
     clipboard: Option<arboard::Clipboard>,
     // None if this connection did not enable clipboard shortcuts.
     share_clipboard: Option<bool>,
@@ -503,6 +549,31 @@ impl Viewer {
             let _ = self.input.send(batch);
         }
     }
+    // Tell the server to pause a window nobody can see. Returns true for
+    // the event of a window being minimized, whose size means nothing.
+    fn update_visibility(&mut self, id: u32, event: &WindowEvent) -> bool {
+        let Some(w) = self.windows.get_mut(&id) else {
+            return false;
+        };
+        let (hidden, minimized) = match event {
+            // Without a title bar the size is small, but not empty.
+            WindowEvent::Resized(size) => {
+                let minimized =
+                    size.width == 0 || size.height == 0 || w.window.is_minimized().unwrap_or(false);
+                (minimized, minimized)
+            }
+            WindowEvent::Occluded(hidden) => (*hidden, false),
+            _ => return false,
+        };
+        if w.hidden != hidden {
+            w.hidden = hidden;
+            if self.adaptive {
+                self.send(Input::Visible(id, !hidden));
+            }
+        }
+        minimized
+    }
+
     // Popups keep their remote offset from the owner, at the owner's scale.
     fn popup_position(&self, info: &Window) -> Option<PhysicalPosition<i32>> {
         let p = self.windows.get(&info.parent?)?;
@@ -626,6 +697,7 @@ impl Viewer {
             pixels: vec![0; count],
             dirty: Vec::new(),
             shown: false,
+            hidden: false,
             pointer: (0, 0),
             resize: Resize::default(),
             chrome: controls::Chrome::new(hide_title_bar),
@@ -642,8 +714,14 @@ impl Viewer {
         self.windows.insert(id, local);
         Ok(())
     }
-    fn packet(&mut self, el: &ActiveEventLoop, Packet(msg, bytes): Packet) -> io::Result<()> {
-        match msg {
+    fn packet(&mut self, el: &ActiveEventLoop, packet: Packet) -> io::Result<()> {
+        let Packet {
+            update,
+            body: bytes,
+            mut decoded,
+            size,
+        } = packet;
+        match update {
             Update::Show(info) => self.show(el, info)?,
             Update::Hide(id) => {
                 self.actions.blur(id);
@@ -662,16 +740,22 @@ impl Viewer {
                 self.update_icon(id, icon);
             }
             Update::Pixels => {
-                self.frame_bytes = self.frame_bytes.saturating_add(bytes.len());
+                self.frame_bytes = self.frame_bytes.saturating_add(size);
                 let mut batch = bytes.as_slice();
-                // A short row-copy instruction can cover many pixels. Limit
-                // the work per packet as well as the decompressed byte count.
-                let mut remaining = wire::MAX_PIXELS * 3;
+                let mut remaining = MAX_WORK;
                 while !batch.is_empty() {
                     let (id, a, patch) = wire::take(&mut batch)?;
-                    remaining = remaining
-                        .checked_sub(a.bytes() / 4)
-                        .ok_or_else(|| io::Error::other("Excessive display work"))?;
+                    limit_work(&mut remaining, a)?;
+                    let rows;
+                    let patch = match patch {
+                        wire::Patch::Predicted(_) | wire::Patch::Jpeg(_) => {
+                            rows = decoded
+                                .pop_front()
+                                .ok_or_else(|| io::Error::other("Missing decoded pixels"))?;
+                            wire::Patch::Rgb(&rows)
+                        }
+                        patch => patch,
+                    };
                     if let Some(w) = self.windows.get_mut(&id) {
                         patch.apply(a, w.info.w, w.info.h, &mut w.pixels)?;
                         record_damage(&mut w.dirty, a);
@@ -704,8 +788,8 @@ impl Viewer {
                 }
                 // Attach a small frame's receipt to the next input. With
                 // continuous output, acknowledge at least every second
-                // frame to leave space in the three-frame server window.
-                if self.deferred_ack.is_none() && self.frame_bytes < 96 * 1024 {
+                // frame to leave space in the server's window.
+                if self.deferred_ack.is_none() && self.frame_bytes < SMALL_FRAME {
                     self.deferred_ack = Some(seq);
                 } else {
                     self.deferred_ack = None;
@@ -759,6 +843,8 @@ impl Viewer {
                     wire::remember_cursor(&mut self.cursors, cursor);
                 }
             }
+            // Handled by the decoder.
+            Update::CursorImage { .. } | Update::Restart => {}
         }
         Ok(())
     }
@@ -767,6 +853,9 @@ impl ApplicationHandler<()> for Viewer {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if !self.ready {
             self.ready = true;
+            if self.adaptive {
+                self.send(Input::Adaptive);
+            }
             if self.window_icons {
                 self.send(Input::WindowIcons);
             }
@@ -815,7 +904,7 @@ impl ApplicationHandler<()> for Viewer {
         else {
             return;
         };
-        if self.control(id, &event) {
+        if self.update_visibility(id, &event) || self.control(id, &event) {
             return;
         }
         let Some(w) = self.windows.get_mut(&id) else {
@@ -910,24 +999,50 @@ impl ApplicationHandler<()> for Viewer {
     }
 }
 
+struct Counted<R> {
+    inner: R,
+    bytes: usize,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.bytes += n;
+        Ok(n)
+    }
+}
+
 fn read_packets(
-    mut reader: impl Read,
+    reader: impl Read,
     tx: &mpsc::SyncSender<Packet>,
     proxy: &winit::event_loop::EventLoopProxy<()>,
 ) -> io::Result<()> {
+    let mut reader = Counted {
+        inner: reader,
+        bytes: 0,
+    };
     let mut decoder = wire::Decoder::new()?;
     loop {
         let (update, body) = decoder.read_update(&mut reader)?;
-        tx.send(Packet(update, body)).map_err(describe)?;
+        let decoded = if matches!(update, Update::Pixels) {
+            decode(&body)?
+        } else {
+            VecDeque::new()
+        };
+        tx.send(Packet {
+            update,
+            body,
+            decoded,
+            size: std::mem::take(&mut reader.bytes),
+        })
+        .map_err(describe)?;
         proxy.send_event(()).map_err(describe)?;
     }
 }
 pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
     let start = || -> io::Result<_> {
         let hello = wire::read::<wire::Hello>(&mut io::stdin().lock())?;
-        let window_icons = hello.window_icons;
-        let compact_pointer = hello.compact_pointer;
-        let window_actions = hello.window_actions;
+        let supported = hello.clone();
         hello.check_for_viewer(clipboard)?;
         let el = EventLoop::new().map_err(describe)?;
         let clipboard = if clipboard {
@@ -935,7 +1050,7 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         } else {
             None
         };
-        Ok((el, clipboard, window_icons, compact_pointer, window_actions))
+        Ok((el, clipboard, supported))
     };
     let result = start();
     wire::send(
@@ -943,7 +1058,8 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
         &wire::Hello::new(result.as_ref().err().map(|e| e.to_string())),
     )?;
     io::stdout().flush()?;
-    let (el, clipboard, window_icons, compact_pointer, window_actions) = result?;
+    let (el, clipboard, supported) = result?;
+    let compact_pointer = supported.compact_pointer;
     let settings = crate::portable::data_dir().join("remote-gui.json");
     let (tx, packets) = mpsc::sync_channel(32);
     let proxy = el.create_proxy();
@@ -976,10 +1092,11 @@ pub(super) fn run(clipboard: bool, pty: bool) -> io::Result<()> {
     let mut viewer = Viewer {
         windows: Default::default(),
         fallback_icon: vtcode_icon(),
-        window_icons,
+        window_icons: supported.window_icons,
         compact_pointer,
         cursors: Vec::new(),
-        window_actions,
+        window_actions: supported.window_actions,
+        adaptive: supported.adaptive,
         share_clipboard: clipboard.is_some().then_some(true),
         clipboard,
         actions: Default::default(),

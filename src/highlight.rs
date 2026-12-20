@@ -854,9 +854,7 @@ impl HighlightJob {
             if should_checkpoint {
                 let may_converge = self.invalidated_through.is_some_and(|dirty| line > dirty);
                 if may_converge
-                    && stale_here.is_some_and(|(_, previous)| {
-                        locked.matches(&previous.state)
-                    })
+                    && stale_here.is_some_and(|(_, previous)| locked.matches(&previous.state))
                 {
                     converged_at = Some(line);
                     checkpoints.push((line, self.start_line_offset, Arc::new(locked.checkpoint())));

@@ -8,7 +8,8 @@ Run `cargo test --locked --bin vtcode remote` on each client platform. On
 Linux x86-64, also run `cargo test --locked --test remote_gui`. This opens
 a private embedded display and checks the X.Org release, keyboard mapping,
 core fonts, access control, input, exact pixels,
-backpressure, recovery of image detail, resize, reconnect and shutdown.
+backpressure, previews that become exact, hidden windows, resize, reconnect
+and shutdown.
 It also checks that changing font DPI preserves other X resources, resizing
 a background window leaves focus alone, and a disappearing window releases
 held keys and mouse buttons even when no key-up can reach the viewer.
@@ -126,6 +127,54 @@ the X server and capture processes. Results describe these workloads only.
 `--rtt-ms 60 --mbps 5` adds a simple transfer-time estimate. Test actual
 network conditions separately through the SSH test, including under
 simultaneous load. Record the machine and build profile with results.
+
+## Previews, flow control and long history
+
+Measured on 2026-12-20 against `d9fba5f4`. A second review of Xpra led to
+these changes. A viewer opts in with `Adaptive`, so either end can be older.
+
+- The compressor keeps 8 MiB of pixel history and finds long matches. Going
+  back to an earlier page, tab or menu costs little.
+- The server limits the bytes in flight from the measured delivery rate and
+  round trip instead of allowing three frames. It sends the focused window
+  first, and small changes before large ones.
+- Video, and photos that would take noticeably long, are sent as JPEG. The
+  exact pixels follow when the area settles and nothing else is waiting.
+  Text and simple graphics never use previews, unlike the old blur.
+- A probe finds the direction of a scroll before any tile is sent, so that
+  copies never overwrite their own source.
+- Hidden windows are not captured. The viewer decodes photos on its reader
+  thread. Cursor shapes are sent as compressed binary.
+
+Synthetic scenes on a simulated link, both ends on an i7-12700 under WSL2.
+Key times run from sending a key to having the complete response.
+
+| Scene and link | Before | After |
+|---|---:|---:|
+| Scroll one line | 14.6 KB | 3.9 KB |
+| Jump to new text, 5 Mbps, 60 ms | 136 KB / 321 ms | 17 KB / 65 ms |
+| Return to an earlier page, 5 Mbps, 60 ms | 134 KB / 319 ms | 2.7 KB / 51 ms |
+| 60 updates per second, 100 Mbps, 150 ms | 19 frames/s | 62 frames/s |
+| Photo exact, 5 Mbps, 60 ms | 2,251 ms | 1,674 ms |
+| Typing beside a video, 5 Mbps, 60 ms | 406 ms, 9 frames/s | 122 ms, 20 frames/s |
+
+Firefox 162 ran on a laptop on Wi-Fi with a 1500 × 1020 window, over SSH to
+the native Windows viewer. The 5 Mbps row limits the rate after SSH. Once
+idle, the windows matched the X server's pixels with every combination of
+old and new ends, except for the bottom row. The capture misses that row
+under the frame of a window without a title bar, also before this change.
+
+| Firefox over SSH | Before | After |
+|---|---:|---:|
+| Document, 5 × Page Down | 214 KB | 82 KB |
+| Document, 3 × Page Up | 135 KB | 18 KB |
+| Photos and screenshots, 3 × Page Up | 2,155 KB | 1,052 KB |
+| Moving photo | 35 frames/s, 8.3 Mbps | 50 frames/s, 3.7 Mbps |
+| Typing beside it, 5 Mbps | 160 ms, 17 frames/s | 35 ms, 49 frames/s |
+
+Some ideas did not help. Palette patches made the stream larger, because
+the compressor already finds the repeated colors. H.264 would need a large
+native dependency.
 
 ## Sparse updates and interrupted scrolls
 

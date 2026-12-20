@@ -79,10 +79,7 @@ impl Shared {
         } else {
             (self.session.advance_line(text, stack, first, options), None)
         };
-        if cacheable
-            && after.depth() <= 16
-            && (retain || text.len() <= MAX_OFFSCREEN_CACHE_LEN)
-        {
+        if cacheable && after.depth() <= 16 && (retain || text.len() <= MAX_OFFSCREEN_CACHE_LEN) {
             let transition = Transition {
                 before: stack.clone(),
                 after: after.clone(),
