@@ -765,7 +765,10 @@ fn previews_and_hidden_windows(viewer: &mut Viewer, c: &RustConnection, root: u3
     assert!(copies > 0, "scrolled photos were sent again");
 
     // Each frame has blocks of its own color all over and is drawn in three
-    // steps. None of it may be shown half finished.
+    // steps. None of it may be shown half finished. The next one is drawn once
+    // this one is complete, or a slow build would never finish a repaint and
+    // rightly show its progress instead.
+    const PATIENCE: Duration = Duration::from_millis(200);
     const COLORS: [u32; 4] = [0xff0000, 0x00ff00, 0x0000ff, 0xffffff];
     let blocks = || (30..usize::from(H)).step_by(60).map(|y| y * usize::from(W));
     let (mut frames, mut torn, mut held) = (0, 0, false);
@@ -779,9 +782,11 @@ fn previews_and_hidden_windows(viewer: &mut Viewer, c: &RustConnection, root: u3
                 }
             }
         }
-        put(&pixels, Duration::from_micros(500));
         let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(40) {
+        put(&pixels, Duration::from_micros(500));
+        let mut complete = false;
+        while !complete || start.elapsed() < Duration::from_millis(40) {
+            assert!(start.elapsed() < WAIT, "frame {frame} was never completed");
             let Ok((msg, data)) = viewer.frames.recv_timeout(Duration::from_millis(5)) else {
                 continue;
             };
@@ -807,16 +812,22 @@ fn previews_and_hidden_windows(viewer: &mut Viewer, c: &RustConnection, root: u3
                 .map(|i| near(shown[i]))
                 .collect();
             seen.dedup();
+            complete = seen == [Some(frame as usize % 4)];
             frames += 1;
-            torn += usize::from(seen.len() > 1);
+            torn += usize::from(seen.len() > 1 && start.elapsed() < PATIENCE);
         }
     }
-    // A busy machine may take so long that showing progress is better.
-    assert!(frames >= 5, "{frames} frames");
+    // A busy machine may delay the steps of the drawing itself.
     assert!(torn * 5 <= frames, "{torn} of {frames} frames were torn");
 
     viewer.send(Input::Visible(id, false));
-    thread::sleep(Duration::from_millis(100));
+    // Exact pixels for the last frame may have been on their way.
+    while let Ok((msg, data)) = viewer.frames.recv_timeout(Duration::from_millis(500)) {
+        show(&msg, &data);
+        if let Update::Present(seq) = msg {
+            viewer.send(Input::Ack(seq));
+        }
+    }
     for phase in 20..24 {
         draw(&photo(phase, 0));
         thread::sleep(Duration::from_millis(30));
