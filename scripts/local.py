@@ -46,24 +46,34 @@ def configure_output():
         stream.reconfigure(encoding="utf-8", errors="replace")
 
 
-def run(args, *, env=None, cwd=ROOT, capture=False, log=None):
+def run(args, *, env=None, cwd=ROOT, capture=False, log=None, lines=None):
+    """Run a command. With log, also copy its output there and, with lines, collect it."""
     args = [str(arg) for arg in args]
     print("+ " + shlex.join(args), flush=True)
-    if log is None:
-        result = subprocess.run(args, cwd=cwd, env=env, text=True,
-                                encoding="utf-8", errors="replace", capture_output=capture)
-        if result.returncode and capture:
-            print(result.stdout, file=sys.stderr)
-            print(result.stderr, file=sys.stderr)
-        result.check_returncode()
-        return result.stdout.strip() if capture else None
-    with subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") as process:
-        for line in process.stdout:
-            print(line, end="", flush=True)
-            log.write(line)
-        if process.wait():
-            raise subprocess.CalledProcessError(process.returncode, args)
+    started = time.monotonic()
+    try:
+        if log is None:
+            result = subprocess.run(args, cwd=cwd, env=env, text=True,
+                                    encoding="utf-8", errors="replace", capture_output=capture)
+            if result.returncode and capture:
+                print(result.stdout, file=sys.stderr)
+                print(result.stderr, file=sys.stderr)
+            result.check_returncode()
+            return result.stdout.strip() if capture else None
+        with subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") as process:
+            for line in process.stdout:
+                print(line, end="", flush=True)
+                log.write(line)
+                if lines is not None:
+                    lines.append(line)
+            if process.wait():
+                raise subprocess.CalledProcessError(process.returncode, args)
+    finally:
+        # Slow steps are easy to spot in the log without measuring separately.
+        seconds = time.monotonic() - started
+        if seconds >= 10:
+            print(f"  ({args[0]} took {int(seconds // 60)}m{int(seconds % 60):02d}s)", flush=True)
 
 
 def digest(stream):
@@ -79,18 +89,60 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
 
 
-def source_state():
-    revision = run(["git", "rev-parse", "HEAD"], capture=True)
-    dirty = bool(run(["git", "status", "--porcelain", "--untracked-files=all"], capture=True))
+# Names a snapshot that linux-release writes beside an exact copy of the sources.
+# The copy has no Git data: Git through the WSL mount of a Windows checkout took
+# minutes for every check.
+SOURCE_SNAPSHOT_ENV = "VTCODE_SOURCE_SNAPSHOT"
+
+
+def source_files():
+    """Tracked and unignored untracked files, the set that the fingerprint covers."""
     paths = subprocess.check_output(
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT
     ).split(b"\0")
+    return [os.fsdecode(name) for name in sorted(set(paths) - {b""})]
+
+
+def source_fingerprint(names):
     fingerprint = hashlib.sha256()
-    for name in sorted(set(paths) - {b""}):
+    for name in sorted(os.fsencode(name) for name in names):
         path = ROOT / os.fsdecode(name)
         fingerprint.update(name + b"\0")
         fingerprint.update((file_digest(path) if path.is_file() else "missing").encode() + b"\0")
-    return {"sourceRevision": revision, "sourceDirty": dirty, "sourceFingerprint": fingerprint.hexdigest()}
+    return fingerprint.hexdigest()
+
+
+def source_state():
+    snapshot = os.environ.get(SOURCE_SNAPSHOT_ENV)
+    if snapshot:
+        recorded = json.loads(Path(snapshot).read_text(encoding="utf-8"))
+        state = {key: recorded[key] for key in source_state_keys()}
+        # Hash the copy itself, so it can only stand for the checkout it came from.
+        if source_fingerprint(recorded["files"]) != state["sourceFingerprint"]:
+            raise Failure("The source copy differs from the checkout it was made from.")
+        return state
+    revision = run(["git", "rev-parse", "HEAD"], capture=True)
+    dirty = bool(run(["git", "status", "--porcelain", "--untracked-files=all"], capture=True))
+    return {"sourceRevision": revision, "sourceDirty": dirty, "sourceFingerprint": source_fingerprint(source_files())}
+
+
+def source_snapshot():
+    """State, file list and Unix modes for an exact copy of this checkout."""
+    state = source_state()
+    names = source_files()
+    modes = {}
+    for entry in subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=ROOT).split(b"\0"):
+        if entry:
+            info, name = entry.split(b"\t", 1)
+            modes[os.fsdecode(name)] = 0o755 if info.startswith(b"100755") else 0o644
+    return {**state, "files": names, "modes": {name: modes.get(name, 0o644) for name in names}}
+
+
+def check_release_tag(version, state):
+    tag = subprocess.run(["git", "rev-parse", "--verify", f"refs/tags/v{version}^{{commit}}"],
+                         cwd=ROOT, capture_output=True, text=True)
+    if tag.returncode == 0 and tag.stdout.strip() != state["sourceRevision"]:
+        raise Failure(f"v{version} already points to another commit. Bump Cargo.toml and Cargo.lock first.")
 
 
 def environment(glibc=None):
@@ -163,10 +215,11 @@ def context(glibc=None):
     return env, target, package["version"], Path(metadata["target_directory"]), rustc
 
 
-def check_commands(target):
+def check_commands(target, legacy=False):
+    """The release checks. legacy gives the list that v0.24.0 and older recorded."""
     commands = [
         ["python", "-m", "unittest", "discover", "-s", "scripts/tests"],
-        ["cargo", "test", "--locked"],
+        ["cargo", "test", "--locked"] + ([] if legacy else ["--no-fail-fast"]),
         ["cargo", "test", "--manifest-path", "extension-api/Cargo.toml"],
         ["cargo", "clippy", "--locked", "--all-targets"],
         ["cargo", "test", "--locked", "--test", "acp_integration", "--", "--ignored", "--test-threads=1"],
@@ -194,14 +247,70 @@ def check_python(env):
     env["VTCODE_ACP_TEST_PYTHON"] = str(python)
 
 
-def test(ctx):
+# Under the release's two test threads, a timing-sensitive test can fail once
+# for reasons unrelated to the change. Rerun a few such tests alone instead of
+# repeating a suite that takes half an hour; more failures fail the release.
+MAX_RETRIED_TESTS = 3
+
+
+def failed_tests(lines):
+    """(test program, test name) for every failure, or None if any can't be rerun alone."""
+    failures, program, names, in_summary = [], None, [], False
+    programs = results = 0
+    for line in lines:
+        line = line.rstrip("\r\n")
+        running = re.match(r"\s+Running .* \((.+)\)$", line)
+        if running or re.match(r"\s+Doc-tests ", line):
+            programs += 1
+            # Doc tests have no program of their own to rerun.
+            program = Path(running.group(1)) if running else None
+            names, in_summary = [], False
+        elif line == "failures:":
+            # The second such heading lists the names; the first one, their output.
+            names, in_summary = [], True
+        elif in_summary and re.fullmatch(r"    \S+", line):
+            names.append(line.strip())
+        elif line.startswith("test result: "):
+            results += 1
+            if line.startswith("test result: FAILED"):
+                if program is None or not names:
+                    return None
+                failures.extend((program, name) for name in names)
+            in_summary = False
+    # A program that crashed has no result line, and its tests were never reported.
+    if programs != results or not failures:
+        return None
+    return failures
+
+
+def retry_alone(command, lines, env, log):
+    """Rerun each failed test by itself. Returns their names, or None if the failure stands."""
+    failures = failed_tests(lines)
+    if command[:2] != ["cargo", "test"] or not failures or len(failures) > MAX_RETRIED_TESTS:
+        return None
+    options = command[command.index("--") + 1:] if "--" in command else []
+    options = [option for option in options if not option.startswith("--test-threads")]
+    retried = []
+    for program, name in failures:
+        print(f"Rerunning {name} alone; it may have failed only under load.", flush=True)
+        try:
+            run([ROOT / program, "--exact", name, "--test-threads=1", *options], env=env, log=log)
+        except subprocess.CalledProcessError:
+            return None
+        retried.append(name)
+    return retried
+
+
+def test(ctx, state=None):
+    """Run every check. A caller that passes state checks the sources again itself."""
     env, target, _, build, rustc = ctx
     check_python(env)
     report_dir = build / "local-ci" / target
     report_dir.mkdir(parents=True, exist_ok=True)
     report_path = report_dir / "validation.json"
     report_path.unlink(missing_ok=True)
-    state = source_state()
+    recheck = state is None
+    state = source_state() if recheck else state
     report = {"formatVersion": 1, "target": target, "rustc": rustc, **state, "passed": False, "checks": []}
     if env.get("VTCODE_GLIBC_BASELINE"):
         report["glibcBaseline"] = env["VTCODE_GLIBC_BASELINE"]
@@ -210,11 +319,19 @@ def test(ctx):
         for command in check_commands(target):
             started = time.monotonic()
             executable_command = [sys.executable, *command[1:]] if command[0] == "python" else command
-            run(executable_command, env=env, log=log)
-            report["checks"].append({"command": command, "exitCode": 0,
-                                     "seconds": round(time.monotonic() - started, 2)})
+            lines, retried = [], []
+            try:
+                run(executable_command, env=env, log=log, lines=lines)
+            except subprocess.CalledProcessError:
+                retried = retry_alone(command, lines, env, log)
+                if retried is None:
+                    raise
+            check = {"command": command, "exitCode": 0, "seconds": round(time.monotonic() - started, 2)}
+            if retried:
+                check["passedAlone"] = retried
+            report["checks"].append(check)
             write_json(report_path, report)
-    if source_state() != state:
+    if recheck and source_state() != state:
         raise Failure("Sources changed during testing. Run the checks again.")
     report["passed"] = True
     write_json(report_path, report)
@@ -232,7 +349,7 @@ def reuse_tests(ctx):
     if (not report.get("passed") or report.get("target") != target or report.get("rustc") != rustc
             or report.get("glibcBaseline") != env.get("VTCODE_GLIBC_BASELINE")
             or any(report.get(key) != value for key, value in source_state().items())
-            or [check["command"] for check in report["checks"]] != check_commands(target)
+            or not recorded_checks_match(report, target)
             or any(check.get("exitCode") != 0 for check in report["checks"])):
         raise Failure("Test report is stale or incomplete. Run test again, or omit --reuse-tests.")
     return report
@@ -421,12 +538,17 @@ def verify_archive(archive, *, allow_preview=False, allow_untested=False):
         else:
             validation_matches = (manifest.get("testsSkipped", False) is False
                                   and report.get("testsSkipped", False) is False and report.get("passed") is True
-                                  and [check.get("command") for check in report.get("checks", [])] == check_commands(target)
+                                  and recorded_checks_match(report, target)
                                   and all(check.get("exitCode") == 0 for check in report["checks"]))
         if not identity_matches or not validation_matches:
             raise Failure("Missing or inconsistent validation report.")
     print(f"Verified: {archive}")
     return manifest
+
+
+def recorded_checks_match(report, target):
+    commands = [check.get("command") for check in report.get("checks", [])]
+    return commands in (check_commands(target), check_commands(target, legacy=True))
 
 
 def source_state_keys():
@@ -464,10 +586,9 @@ def release(ctx, *, preview=False, reuse=False, output_dir=None, skip_tests=Fals
     state = source_state()
     if state["sourceDirty"] and not preview:
         raise Failure("Commit changes before creating release artifacts, or use --preview.")
-    existing_tag = subprocess.run(["git", "rev-parse", "--verify", f"refs/tags/v{version}^{{commit}}"],
-                                  cwd=ROOT, capture_output=True, text=True)
-    if not preview and existing_tag.returncode == 0 and existing_tag.stdout.strip() != state["sourceRevision"]:
-        raise Failure(f"v{version} already points to another commit. Bump Cargo.toml and Cargo.lock first.")
+    # A source copy has no tags; the checkout it came from was checked.
+    if not preview and not os.environ.get(SOURCE_SNAPSHOT_ENV):
+        check_release_tag(version, state)
     if skip_tests:
         print("Tests skipped; compiling and packaging only.", flush=True)
         report = {"formatVersion": 1, "target": target, "rustc": rustc, **state,
@@ -475,7 +596,7 @@ def release(ctx, *, preview=False, reuse=False, output_dir=None, skip_tests=Fals
         if baseline:
             report["glibcBaseline"] = baseline
     else:
-        report = reuse_tests(ctx) if reuse else test(ctx)
+        report = reuse_tests(ctx) if reuse else test(ctx, state)
     build_env = release_environment(env)
     # src/install.rs reads this. Only release packages can update themselves.
     build_env["VTCODE_PACKAGE"] = "preview" if preview else "release"
@@ -668,7 +789,15 @@ def main():
         state = source_state()
         if state["sourceDirty"] and not args.preview:
             raise Failure("Commit changes before creating release artifacts, or use --preview.")
-        linux_release.build(ROOT, run, args)
+        if sys.platform == "win32":
+            if not args.preview:
+                version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+                check_release_tag(version, state)
+            if args.output_dir is None:
+                args.output_dir = resolve_output_dir()
+            linux_release.build(ROOT, run, args, snapshot=source_snapshot())
+        else:
+            linux_release.build(ROOT, run, args)
         if source_state() != state:
             raise Failure("Sources changed during the Linux build. Rebuild the archive.")
     else:

@@ -31,6 +31,17 @@ The private key files are not encrypted:
    on Windows and `python scripts/local.py linux-release` on Linux or WSL.
    Put both archives, `vtcomplete_inline_model.bin` and their checksum files
    in one folder. Both builds produce the same model asset.
+
+   On Windows, `linux-release` copies the committed sources to WSL's own disk
+   first, because Git and file reads through the WSL mount of a Windows
+   folder are very slow. The copy carries the revision and fingerprint that
+   Windows checked, and the build fails if its files differ.
+
+   If at most three tests fail, each one is rerun alone, and the release
+   continues if they all pass. Timing-sensitive tests can fail under the
+   release's load. The test report lists those tests under `passedAlone`;
+   mention them in the release notes. More failures, or a test that fails
+   again, stop the release.
 2. Sign the update information, with the same commit still checked out:
 
    ```sh

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -68,34 +69,63 @@ class LinuxReleaseTests(unittest.TestCase):
                             with self.assertRaisesRegex(local.Failure, "Build-machine path"):
                                 local.check_payload(package, "vtcode")
 
-    def test_windows_forwards_selected_options_to_wsl(self):
+    def snapshot(self):
+        return {"sourceRevision": "a" * 40, "sourceDirty": False, "sourceFingerprint": "b" * 64,
+                "files": ["README.md"], "modes": {"README.md": 0o644}}
+
+    def windows_build(self, options):
         calls = []
 
         def run(command, **kwargs):
             calls.append([str(arg) for arg in command])
-            return "/mnt/c/repository with spaces" if kwargs.get("capture") else None
+            if "bash" in command:
+                return "/home/builder/.cache/vtcode-release/source"
+            return "/mnt/c/folder with spaces" if kwargs.get("capture") else None
 
         with patch.object(sys, "platform", "win32"):
-            linux_release.build(local.ROOT, run,
-                                self.options(glibc="2.28", wsl_distro="Build Ubuntu", reuse_tests=True))
-        self.assertIn("Build Ubuntu", calls[1])
-        self.assertIn("--exec", calls[0])
-        self.assertIn("--exec", calls[1])
-        self.assertNotIn("\\", calls[0][-1])
-        self.assertIn("/mnt/c/repository with spaces", calls[1])
-        self.assertEqual(calls[1][-2:], ["--preview", "--reuse-tests"])
+            linux_release.build(local.ROOT, run, options, snapshot=self.snapshot())
+        return calls
+
+    def test_windows_builds_from_a_copy_on_the_wsl_disk(self):
+        calls = self.windows_build(self.options(glibc="2.28", wsl_distro="Build Ubuntu", reuse_tests=True))
+        unpack, build = calls[-2:]
+        self.assertTrue(all(call[:3] == ["wsl", "-d", "Build Ubuntu"] for call in calls))
+        self.assertTrue(all("\\" not in call[-1] for call in calls[:-1]))
+        self.assertEqual(unpack[-1], linux_release.WSL_SOURCE)
+        self.assertEqual(build[build.index("--cd") + 1], "/home/builder/.cache/vtcode-release/source")
+        self.assertIn("VTCODE_SOURCE_SNAPSHOT=/home/builder/.cache/vtcode-release/source/"
+                      + linux_release.SNAPSHOT_FILE, build)
+        # Without --output-dir, the archives still land in the Windows checkout.
+        self.assertEqual(build[build.index("--output-dir") + 1], "/mnt/c/folder with spaces")
+        self.assertEqual(build[-2:], ["--preview", "--reuse-tests"])
 
     def test_windows_forwards_skip_tests_to_wsl(self):
-        calls = []
-
-        def run(command, **kwargs):
-            calls.append([str(arg) for arg in command])
-            return "/mnt/c/repository" if kwargs.get("capture") else None
-
-        with patch.object(sys, "platform", "win32"):
-            linux_release.build(local.ROOT, run, self.options(skip_tests=True))
+        calls = self.windows_build(self.options(skip_tests=True))
         self.assertIn("--skip-tests", calls[-1])
         self.assertNotIn("--reuse-tests", calls[-1])
+
+    def test_source_copy_proves_where_it_came_from(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, copy = Path(temporary) / "source", Path(temporary) / "copy"
+            (source / "src").mkdir(parents=True)
+            (source / "src/main.rs").write_bytes(b"fn main() {}\r\n")
+            (source / "run.sh").write_bytes(b"#!/bin/sh\n")
+            names = ["run.sh", "src/main.rs"]
+            with patch.object(local, "ROOT", source):
+                state = {"sourceRevision": "a" * 40, "sourceDirty": False,
+                         "sourceFingerprint": local.source_fingerprint(names)}
+            snapshot = {**state, "files": names, "modes": {"run.sh": 0o755, "src/main.rs": 0o644}}
+            archive = Path(temporary) / "source.tar"
+            linux_release.write_source_archive(source, snapshot, archive)
+            with tarfile.open(archive) as container:
+                self.assertEqual(container.getmember("run.sh").mode, 0o755)
+                container.extractall(copy, filter="data")
+            environment = {local.SOURCE_SNAPSHOT_ENV: str(copy / linux_release.SNAPSHOT_FILE)}
+            with patch.object(local, "ROOT", copy), patch.dict(os.environ, environment):
+                self.assertEqual(local.source_state(), state)
+                (copy / "src/main.rs").write_bytes(b"fn main() {}\n")
+                with self.assertRaisesRegex(local.Failure, "differs"):
+                    local.source_state()
 
     @unittest.skipUnless(sys.platform == "linux", "The container entrypoint runs under Linux")
     def test_container_entrypoint_skips_test_environment_setup(self):
@@ -131,15 +161,13 @@ class LinuxReleaseTests(unittest.TestCase):
             def run(command, **kwargs):
                 calls.append([str(arg) for arg in command])
                 if kwargs.get("capture"):
-                    return "/mnt/d/build output" if command[-1] == resolved_output else "/mnt/c/repository"
+                    return "/mnt/d/build output" if command[-1] == resolved_output else "/home/builder/source"
 
             with patch.object(sys, "platform", "win32"):
-                linux_release.build(local.ROOT, run,
-                                    self.options(output_dir=output))
-        self.assertEqual(len(calls), 3)
-        self.assertIn("--exec", calls[1])
-        self.assertEqual(calls[1][-3:], ["wslpath", "-u", resolved_output])
-        self.assertEqual(calls[2][-2:], ["--output-dir", "/mnt/d/build output"])
+                linux_release.build(local.ROOT, run, self.options(output_dir=output), snapshot=self.snapshot())
+        self.assertEqual(calls[0][-3:], ["wslpath", "-u", resolved_output])
+        build = calls[-1]
+        self.assertEqual(build[build.index("--output-dir") + 1], "/mnt/d/build output")
 
     def test_linux_mounts_custom_output_separately_from_the_build_cache(self):
         with tempfile.TemporaryDirectory() as temporary:
