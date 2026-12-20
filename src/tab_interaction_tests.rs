@@ -107,6 +107,29 @@ fn tab_bar_plus_appends_and_selects_a_blank_tab() {
 }
 
 #[test]
+fn double_clicking_empty_tab_bar_space_appends_a_blank_tab() {
+    let mut app = fixture(&["a", "b", "c"], 120);
+    app.active_tab = 0;
+    let before = ids(&app);
+    let area = app.tab_bar_area.unwrap();
+    let column = area.right() - 2;
+    let hits = TabBarHits::new(&app, area);
+    assert!(hits.tab_at(column).is_none() && !TabBarHits::contains(hits.new_tab, column));
+    for _ in 0..2 {
+        assert_eq!(ids(&app), before);
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            mouse(&mut app, kind, column, area.y);
+        }
+    }
+    assert_eq!(app.tabs.len(), before.len() + 1);
+    assert_eq!(app.active_tab, before.len());
+    assert_eq!(&ids(&app)[..before.len()], before);
+}
+
+#[test]
 fn new_file_command_still_opens_next_to_the_active_tab() {
     let mut app = fixture(&["a", "b", "c"], 120);
     app.active_tab = 1;

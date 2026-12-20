@@ -1305,12 +1305,13 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                             app.new_file_at(app.tabs.len());
                             return;
                         }
-                        // Double-click on empty tab bar space: new file
+                        // Double-click on empty tab bar space: new file at the
+                        // far right, like "+", where the click happened.
                         let now = std::time::Instant::now();
                         if now.duration_since(app.last_click_time).as_millis() < 400
                             && app.last_click_pos.1 == row
                         {
-                            app.new_file();
+                            app.new_file_at(app.tabs.len());
                         }
                     }
                     app.last_click_time = std::time::Instant::now();
