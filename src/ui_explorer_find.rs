@@ -448,6 +448,7 @@ pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
             if rect.contains((mouse.column, mouse.row).into()) {
                 app.active_pane = ActivePane::Explorer;
                 app.terminal_panel_focused = false;
+                app.clear_explorer_multi_selection(mouse.modifiers);
                 activate(app, focus);
                 if app.explorer.find.open {
                     app.focus_text_input(TextInputId::ExplorerFind);

@@ -997,6 +997,7 @@ pub(crate) fn handle_left_drag(
 
 /// Handle left-button mouse-up events (tab drop, text drop, cleanup).
 pub(crate) fn handle_left_up(app: &mut App, col: u16, row: u16, modifiers: KeyModifiers) {
+    app.finish_explorer_selection_click(col, row);
     if app.explorer_scrollbar_drag.take().is_some() {
         app.drag_start_pos = None;
         app.drag_has_moved = false;

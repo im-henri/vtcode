@@ -288,6 +288,75 @@ fn switching_editors_moves_the_explorer_highlight_from_an_older_click_to_the_act
 }
 
 #[test]
+fn plain_clicks_anywhere_in_explorer_end_a_multi_selection() {
+    let workspace = tempfile::tempdir().unwrap();
+    for index in 0..4 {
+        std::fs::write(workspace.path().join(format!("tree-{index}.rs")), "source").unwrap();
+    }
+    std::fs::create_dir(workspace.path().join("folder")).unwrap();
+    let area = Rect::new(5, 2, 40, 20);
+    let down = MouseEventKind::Down(MouseButton::Left);
+    let drag = MouseEventKind::Drag(MouseButton::Left);
+    let up = MouseEventKind::Up(MouseButton::Left);
+    let x = area.x + 8;
+    let setup = || {
+        let mut app = fixture(2);
+        app.show_explorer = true;
+        app.explorer = crate::explorer::FileExplorer::new(workspace.path().to_path_buf());
+        let root = workspace.path();
+        let selected = ["folder", "tree-0.rs", "tree-1.rs"].map(|name| root.join(name));
+        for path in &selected {
+            let index = app.explorer.find_path(path).unwrap();
+            app.toggle_explorer_selection(index);
+        }
+        assert_eq!(app.explorer_multi_selected.as_slice(), selected);
+        let buffer = draw(&mut app, area);
+        (app, buffer, selected)
+    };
+
+    // Selected files, a selected folder and an unselected file: only the
+    // clicked row stays, even when the pointer jitters along it.
+    for name in ["tree-0.rs", "tree-1.rs", "folder", "tree-3.rs"] {
+        for jitter in [false, true] {
+            let (mut app, buffer, _) = setup();
+            let row = row_for(&buffer, area, name);
+            mouse(&mut app, down, x, row);
+            if jitter {
+                mouse(&mut app, drag, x + 1, row);
+            }
+            mouse(&mut app, up, x + u16::from(jitter), row);
+            assert_eq!(
+                app.explorer_multi_selected.as_slice(),
+                [workspace.path().join(name)],
+                "{name}"
+            );
+        }
+    }
+
+    // Headers, open editors and unused space below the tree.
+    for label in ["EXPLORER", "Open Editors", "open-01.rs", ""] {
+        let (mut app, buffer, _) = setup();
+        let row = if label.is_empty() {
+            area.bottom() - 2
+        } else {
+            row_for(&buffer, area, label)
+        };
+        mouse(&mut app, down, x, row);
+        mouse(&mut app, up, x, row);
+        assert!(app.explorer_multi_selected.is_empty(), "{label}");
+    }
+
+    // Dragging the set elsewhere keeps it, and a later click is unaffected.
+    let (mut app, buffer, selected) = setup();
+    let row = row_for(&buffer, area, "tree-1.rs");
+    mouse(&mut app, down, x, row);
+    mouse(&mut app, drag, x, row + 1);
+    mouse(&mut app, up, x, row + 1);
+    assert_eq!(app.explorer_multi_selected.as_slice(), selected);
+    assert!(app.explorer_click_collapse.is_none());
+}
+
+#[test]
 fn explorer_preview_keeps_the_clicked_file_in_place_for_the_second_click() {
     let workspace = tempfile::tempdir().unwrap();
     for index in 0..40 {

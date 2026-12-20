@@ -483,6 +483,9 @@ pub(crate) struct App {
     pub(crate) inline_highlight_changed: bool,
     pub dragging_terminal_tab: Option<usize>,
     pub dragging_explorer_path: Option<PathBuf>,
+    /// Row of a multi-selection pressed without modifiers. The set survives
+    /// the press so it can be dragged; a plain release reduces it to this row.
+    pub(crate) explorer_click_collapse: Option<PathBuf>,
     pub drag_start_pos: Option<(u16, u16)>,
     pub drag_has_moved: bool,
     pub explorer_drop_target_idx: Option<usize>,
@@ -1613,6 +1616,7 @@ impl App {
             inline_highlight_changed: false,
             dragging_terminal_tab: None,
             dragging_explorer_path: None,
+            explorer_click_collapse: None,
             drag_start_pos: None,
             drag_has_moved: false,
             explorer_drop_target_idx: None,

@@ -198,6 +198,41 @@ impl App {
         self.explorer_selection_anchor = None;
     }
 
+    /// A plain click on Explorer chrome ends a multi-selection. One selected
+    /// row stays, so it remains the target of Delete, F2 and paste.
+    pub(crate) fn clear_explorer_multi_selection(
+        &mut self,
+        modifiers: crossterm::event::KeyModifiers,
+    ) {
+        use crossterm::event::KeyModifiers;
+        if self.explorer_multi_selected.len() > 1
+            && !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+        {
+            self.clear_explorer_selection();
+        }
+    }
+
+    /// Finish a plain click that began on a row of a multi-selection.
+    pub(crate) fn finish_explorer_selection_click(&mut self, col: u16, row: u16) {
+        let Some(path) = self.explorer_click_collapse.take() else {
+            return;
+        };
+        // A hand jitter along the pressed row is still a click, not a drag.
+        let clicked = !self.drag_has_moved
+            || (self.drag_start_pos.is_some_and(|(_, start)| start == row)
+                && self
+                    .explorer_area
+                    .is_some_and(|area| area.contains((col, row).into())));
+        if !clicked {
+            return;
+        }
+        // Expanding a folder may have rebuilt the rows since the press.
+        match self.explorer.find_path(&path) {
+            Some(index) => self.set_explorer_single_selection(index),
+            None => self.clear_explorer_selection(),
+        }
+    }
+
     pub(crate) fn toggle_explorer_selection(&mut self, idx: usize) {
         if idx >= self.explorer.entries.len() {
             return;

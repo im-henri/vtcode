@@ -339,6 +339,7 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
     }
     if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
         app.alt_cursor_mouse_down_active = false;
+        app.explorer_click_collapse = None;
         app.explorer_scrollbar_drag = None;
         app.resizing_explorer = false;
     }
@@ -1875,6 +1876,11 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
 
                     // Explorer view clicks
                     app.active_pane = ActivePane::Explorer;
+                    // Tree rows handle the selection themselves further down.
+                    let tree_area = crate::ui_chrome::explorer_tree_content_area(app, exp_area);
+                    if !tree_area.contains((col, row).into()) {
+                        app.clear_explorer_multi_selection(mouse.modifiers);
+                    }
                     // Refresh button in explorer header
                     if app.has_open_folder() && row == exp_area.y {
                         let header_label_w = UnicodeWidthStr::width(" EXPLORER") as u16;
@@ -1938,7 +1944,6 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                         return;
                     }
 
-                    let tree_area = crate::ui_chrome::explorer_tree_content_area(app, exp_area);
                     let tree_start = tree_area.y;
                     if !tree_area.contains((col, row).into()) {
                         if !tree_section.is_empty() && row == tree_section.y {
@@ -1988,10 +1993,12 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
 
                         // Retain the selected file set when starting a drag.
                         // Chat accepts the entire selection as file context.
-                        if app
-                            .explorer_multi_selected
-                            .contains(&app.explorer.entries[clicked_idx].path)
-                        {
+                        // Releasing without a drag leaves only this row.
+                        let path = &app.explorer.entries[clicked_idx].path;
+                        let collapse = (app.explorer_multi_selected.len() > 1
+                            && app.explorer_multi_selected.contains(path))
+                        .then(|| path.clone());
+                        if collapse.is_some() {
                             app.explorer.selected = clicked_idx;
                         } else {
                             app.set_explorer_single_selection(clicked_idx);
@@ -2019,6 +2026,7 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                             app.dragging_explorer_path =
                                 Some(app.explorer.entries[clicked_idx].path.clone());
                         }
+                        app.explorer_click_collapse = collapse;
                     } else {
                         app.clear_explorer_selection();
                         app.dragging_explorer_path = None;

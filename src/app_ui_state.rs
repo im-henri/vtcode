@@ -214,6 +214,7 @@ impl App {
     }
 
     pub(crate) fn clear_drag_states(&mut self) {
+        self.explorer_click_collapse = None;
         if let Some(peek) = self.hunk_peek.as_mut() {
             peek.cancel_drag();
         }
