@@ -1583,7 +1583,7 @@ mod tests {
         }
     }
 
-    fn dump(id: &str, theme: &str, buffer: &ratatui::buffer::Buffer) {
+    pub(super) fn dump(id: &str, theme: &str, buffer: &ratatui::buffer::Buffer) {
         let cells = buffer
             .content()
             .iter()

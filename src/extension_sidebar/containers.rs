@@ -639,10 +639,59 @@ mod tests {
     }
 
     #[test]
+    fn the_window_names_each_button_and_draws_one_extensions_tabs() {
+        use crate::app_theme::EditorTheme;
+        let mut app = App::test_new();
+        install(
+            &mut app,
+            &[
+                ("cpp", "C/C++ Navigator", json!({"icon":"C++"})),
+                ("rtl", "RTL Navigator", json!({"icon":"RTL"})),
+                ("wave", "Waveforms", json!({"icon":"∿"})),
+            ],
+        );
+        app.show_panel = false;
+        app.explorer_width = 44;
+        app.tabs = vec![crate::app::Tab::new_file(crate::editor::Editor::new())];
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
+        for position in [ActivityBarPosition::Top, ActivityBarPosition::Left] {
+            app.activity_bar_position = position;
+            for (theme, index) in [(EditorTheme::Dark, 1), (EditorTheme::Light, 2)] {
+                app.colors = theme.colors();
+                app.open_extension_sidebar(index);
+                term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+                let buffer = term.backend().buffer();
+                let text = |area: Rect| -> Vec<String> {
+                    (area.y..area.bottom())
+                        .map(|y| {
+                            (area.x..area.right())
+                                .map(|x| buffer[(x, y)].symbol())
+                                .collect()
+                        })
+                        .collect()
+                };
+                let bar = text(app.activity_bar_area.unwrap()).join("\n");
+                for icon in ["C++", "RTL", "∿"] {
+                    assert_eq!(bar.matches(icon).count(), 1, "{bar}");
+                }
+                let sidebar = text(app.explorer_area.unwrap());
+                let title = app.custom_sidebar.views[0].provider.clone();
+                assert!(sidebar[0].contains(&title), "{sidebar:?}");
+                assert_eq!(sidebar[1].matches("Browse").count(), 1, "{sidebar:?}");
+                assert!(sidebar[2].contains("One") && sidebar[2].contains("Two"));
+                if std::env::var_os("VTCODE_DUMP_VIEWS").is_some() {
+                    let name = format!("{position:?}");
+                    super::super::tests::dump(&name, theme.syntax_theme_key(), buffer);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_dozen_extensions_stay_reachable_in_both_bar_positions() {
         let mut app = App::test_new();
         let names: Vec<_> = (0..12)
-            .map(|i| (format!("ext-{i:02}"), format!("Tool{i}")))
+            .map(|i| (format!("ext-{i:02}"), format!("T{i:02} Tool")))
             .collect();
         let extensions: Vec<_> = names
             .iter()
