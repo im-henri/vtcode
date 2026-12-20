@@ -37,7 +37,8 @@ The private key files are not encrypted:
    folder are very slow. The copy carries the revision and fingerprint that
    Windows checked, and the build fails if its files differ.
 
-   Releases use 6 build jobs and 6 test threads. Set `CARGO_BUILD_JOBS` and
+   Releases skip clippy, which changes nothing that ships; `local.py test` and
+   CI still run it. Releases use 6 build jobs and 6 test threads. Set `CARGO_BUILD_JOBS` and
    `RUST_TEST_THREADS` to change that. Timing-sensitive tests can fail under
    this load, so failed tests are rerun together with the same settings.
    Tests that fail again run one at a time on a single thread. The release

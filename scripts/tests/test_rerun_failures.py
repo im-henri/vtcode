@@ -99,9 +99,10 @@ class RerunFailuresTests(unittest.TestCase):
 
     def test_reports_from_older_releases_still_verify(self):
         target = local.TARGETS["linux"]
-        for legacy in (False, True):
-            report = {"checks": [{"command": command} for command in local.check_commands(target, legacy)]}
+        for options in ({"lint": False}, {}, {"rerun": False}):
+            report = {"checks": [{"command": command} for command in local.check_commands(target, **options)]}
             self.assertTrue(local.recorded_checks_match(report, target))
+        self.assertNotIn(["cargo", "clippy", "--locked", "--all-targets"], local.check_commands(target, lint=False))
         self.assertFalse(local.recorded_checks_match({"checks": []}, target))
 
     def test_releases_default_to_six_jobs(self):

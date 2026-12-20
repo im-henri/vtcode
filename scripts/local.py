@@ -215,13 +215,14 @@ def context(glibc=None):
     return env, target, package["version"], Path(metadata["target_directory"]), rustc
 
 
-def check_commands(target, legacy=False):
-    """The release checks. legacy gives the list that v0.24.0 and older recorded."""
+def check_commands(target, *, lint=True, rerun=True):
+    """The checks. Releases leave out lint: it changes nothing that ships, takes two
+    more compiles of the whole program, and runs in CI and `local.py test`."""
     commands = [
         ["python", "-m", "unittest", "discover", "-s", "scripts/tests"],
-        ["cargo", "test", "--locked"] + ([] if legacy else ["--no-fail-fast"]),
+        ["cargo", "test", "--locked"] + (["--no-fail-fast"] if rerun else []),
         ["cargo", "test", "--manifest-path", "extension-api/Cargo.toml"],
-        ["cargo", "clippy", "--locked", "--all-targets"],
+        *([["cargo", "clippy", "--locked", "--all-targets"]] if lint else []),
         ["cargo", "test", "--locked", "--test", "acp_integration", "--", "--ignored", "--test-threads=1"],
     ]
     commands.extend(["cargo", "test", "--locked", "--bin", "vtcode", name,
@@ -339,7 +340,7 @@ def rerun_failures(command, lines, env, log):
     return {"rerun": [name for _, name in failures], "passedAlone": [name for _, name in again]}
 
 
-def test(ctx, state=None):
+def test(ctx, state=None, lint=True):
     """Run every check. A caller that passes state checks the sources again itself."""
     env, target, _, build, rustc = ctx
     check_python(env)
@@ -354,7 +355,7 @@ def test(ctx, state=None):
         report["glibcBaseline"] = env["VTCODE_GLIBC_BASELINE"]
     write_json(report_path, report)
     with (report_dir / "test.log").open("w", encoding="utf-8") as log:
-        for command in check_commands(target):
+        for command in check_commands(target, lint=lint):
             started = time.monotonic()
             executable_command = [sys.executable, *command[1:]] if command[0] == "python" else command
             lines, reruns = [], {}
@@ -586,7 +587,9 @@ def verify_archive(archive, *, allow_preview=False, allow_untested=False):
 
 def recorded_checks_match(report, target):
     commands = [check.get("command") for check in report.get("checks", [])]
-    return commands in (check_commands(target), check_commands(target, legacy=True))
+    # v0.24.0 and older releases also ran clippy; v0.23.0 and older had no reruns.
+    accepted = (check_commands(target, lint=False), check_commands(target), check_commands(target, rerun=False))
+    return commands in accepted
 
 
 def source_state_keys():
@@ -634,7 +637,7 @@ def release(ctx, *, preview=False, reuse=False, output_dir=None, skip_tests=Fals
         if baseline:
             report["glibcBaseline"] = baseline
     else:
-        report = reuse_tests(ctx) if reuse else test(ctx, state)
+        report = reuse_tests(ctx) if reuse else test(ctx, state, lint=False)
     build_env = release_environment(env)
     # src/install.rs reads this. Only release packages can update themselves.
     build_env["VTCODE_PACKAGE"] = "preview" if preview else "release"
