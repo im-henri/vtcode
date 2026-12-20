@@ -334,7 +334,7 @@ fn plain_clicks_anywhere_in_explorer_end_a_multi_selection() {
     }
 
     // Headers, open editors and unused space below the tree.
-    for label in ["EXPLORER", "Open Editors", "open-01.rs", ""] {
+    for label in ["Explorer", "Open Editors", "open-01.rs", ""] {
         let (mut app, buffer, _) = setup();
         let row = if label.is_empty() {
             area.bottom() - 2
