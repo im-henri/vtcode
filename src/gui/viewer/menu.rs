@@ -95,11 +95,18 @@ const ROW: f32 = 30.;
 const PAD: f32 = 5.;
 const GAP: f32 = 9.;
 const TEXT: f32 = 13.;
+// Many apps read the DPI only when they start.
+const NOTE: &str = "Some apps need a restart to apply this";
+const NOTE_ROW: f32 = 20.;
+const NOTE_TEXT: f32 = 11.;
 
 pub struct Layout {
     pub rect: Rect,
     pub items: Vec<(Item, Rect)>,
     gaps: [f32; 2],
+    // Top of the restart note under the display scale presets. Windows just
+    // too short for it keep the rest of the menu.
+    note: Option<f32>,
 }
 
 impl Layout {
@@ -107,8 +114,13 @@ impl Layout {
     pub fn new(size: (u32, u32), scale: f32, clipboard: bool) -> Option<Self> {
         let rows = 8 + u32::from(clipboard);
         let w = (WIDTH * scale).round();
-        let h = ((HEADER + 2. * PAD + 2. * GAP + ROW * rows as f32) * scale).round();
+        let mut h = ((HEADER + 2. * PAD + 2. * GAP + ROW * rows as f32) * scale).round();
         let margin = 12. * scale;
+        let note_height = (NOTE_ROW * scale).round();
+        let has_note = size.1 as f32 >= h + note_height + margin;
+        if has_note {
+            h += note_height;
+        }
         if (size.0 as f32) < w + 2. * margin || (size.1 as f32) < h + margin {
             return None;
         }
@@ -151,6 +163,7 @@ impl Layout {
         };
         let mut y = header + PAD * scale;
         let mut gaps = [0.; 2];
+        let mut note = None;
         for item in [Item::TitleBar, Item::OnTop, Item::Fullscreen] {
             items.push((item, row(y)));
             y += ROW * scale;
@@ -175,6 +188,10 @@ impl Layout {
                 ));
             }
             y += ROW * scale;
+            if setting == Scale::Display && has_note {
+                note = Some(y);
+                y += note_height;
+            }
         }
         gaps[1] = y + GAP * scale / 2.;
         y += GAP * scale;
@@ -186,7 +203,12 @@ impl Layout {
             items.push((item, row(y)));
             y += ROW * scale;
         }
-        Some(Self { rect, items, gaps })
+        Some(Self {
+            rect,
+            items,
+            gaps,
+            note,
+        })
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<Item> {
@@ -645,6 +667,14 @@ pub fn paint(pixels: &mut [u32], size: (u32, u32), scale: f32, view: &View) {
         }
         c.text(label, r.x + 30. * scale, middle, size, p.text);
     }
+    if let Some(top) = layout.note {
+        // In the label column, close to the presets it belongs to.
+        let left = layout.rect.x + (PAD + 30.) * scale;
+        let size = NOTE_TEXT * scale;
+        let room = layout.rect.x + layout.rect.w - 2. * PAD * scale - left;
+        let middle = top + 8. * scale;
+        c.text(&fit(NOTE, size, room), left, middle, size, p.muted);
+    }
     for y in [HEADER * scale, layout.gaps[0], layout.gaps[1]] {
         let line = Rect {
             x: layout.rect.x + edge,
@@ -674,8 +704,25 @@ fn remote_gui_menu_layout_covers_every_item_once_and_needs_room() {
             assert_eq!(layout.hit(layout.rect.x - 1., 5.), None);
             let (w, h) = (layout.rect.w as u32, layout.rect.h as u32);
             assert!(Layout::new((w, 800), scale, clipboard).is_none());
+            // A window too short for the restart note still gets the menu.
+            let short = Layout::new((1200, h), scale, clipboard).unwrap();
+            assert!(layout.note.is_some() && short.note.is_none());
+            assert_eq!(short.items.len(), layout.items.len());
+            let h = short.rect.h as u32;
             assert!(Layout::new((1200, h), scale, clipboard).is_none());
         }
+    }
+}
+
+#[test]
+fn remote_gui_menu_restart_note_fits_in_every_font() {
+    let room = WIDTH - 3. * PAD - 30.;
+    assert_eq!(fit(NOTE, NOTE_TEXT, room), NOTE);
+    for font in fonts() {
+        let font = font.as_scaled(em(font, NOTE_TEXT));
+        assert!(NOTE.chars().all(|c| font.glyph_id(c).0 != 0));
+        let width: f32 = NOTE.chars().map(|c| font.h_advance(font.glyph_id(c))).sum();
+        assert!(width <= room, "{width} > {room}");
     }
 }
 
@@ -711,7 +758,7 @@ fn remote_gui_menu_paints_inside_the_window_and_shortens_titles() {
         paint(&mut pixels, (w, h), 1., &view);
         assert_ne!(pixels, before);
         // The rest of the window stays untouched.
-        assert_eq!(pixels[(360 * w) as usize..], before[(360 * w) as usize..]);
+        assert_eq!(pixels[(370 * w) as usize..], before[(370 * w) as usize..]);
         assert_eq!(pixels[(100 * w) as usize], before[0]);
     }
     let short = fit("A very long window title", 13., 60.);
