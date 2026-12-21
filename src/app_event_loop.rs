@@ -1167,7 +1167,6 @@ fn editor_selection_drag_state(
         || app.inline_blame_hover.is_some()
         || app.background.activity.details_open
         || app.file_deletion.is_some()
-        || app.folder_size.is_some()
         || app.terminal_mouse_capture.is_some()
         || app.terminal_selection_drag.is_some()
         || app.extension_pointer_capture.is_some()
@@ -4216,6 +4215,7 @@ fn next_event_wait_with_output(
         include(wait);
     }
     if app.terminal_has_focus
+        && app.folder_size_tab_active()
         && let Some(wait) = app.folder_size.as_ref().and_then(|scan| scan.next_wait())
     {
         include(wait);

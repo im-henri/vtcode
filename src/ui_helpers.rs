@@ -269,6 +269,8 @@ pub(crate) fn draw_split_editor_for_group(
         crate::ui_source_control::draw_tab(f, app, layout[2]);
     } else if current_tab_kind == Some(crate::app::TabKind::RemoteTarget) {
         crate::ui_remote_targets::draw_form_tab(f, app, layout[2]);
+    } else if current_tab_kind == Some(crate::app::TabKind::FolderSize) {
+        crate::ui_folder_size::draw_tab(f, app, layout[2]);
     } else if let Some(crate::app::TabKind::RemoteConnection(id)) = current_tab_kind {
         crate::ui_remote_targets::draw_connection_tab(f, app, layout[2], id);
     } else if current_tab_kind == Some(crate::app::TabKind::CommitDetails) {

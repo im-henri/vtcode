@@ -413,6 +413,8 @@ impl App {
             }
             match tab.kind {
                 TabKind::RemoteTarget if !still_open => self.clear_remote_target_form(),
+                // Closing the tab cancels a scan that is still running.
+                TabKind::FolderSize if !still_open => self.folder_size = None,
                 TabKind::RemoteConnection(id) if !still_open => {
                     if id == 0 {
                         self.remote_connection.details = false;

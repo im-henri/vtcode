@@ -142,8 +142,8 @@ impl workspace::Workspace {
         &self,
         key: &Path,
         cancel: &crate::background::CancellationToken,
-        progress: impl FnMut(crate::folder_size::Summary),
-    ) -> io::Result<crate::folder_size::Summary> {
+        progress: impl FnMut(crate::folder_size::Report),
+    ) -> io::Result<crate::folder_size::Report> {
         let path = self.remote_path(key)?;
         self.client.call_folder_size(path, cancel, progress)
     }

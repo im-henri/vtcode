@@ -461,7 +461,6 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
 
     draw_workbench(f, app, false);
     crate::ui_file_deletion::draw(f, app);
-    crate::ui_folder_size::draw(f, app);
 
     draw_overlays(f, app);
 }

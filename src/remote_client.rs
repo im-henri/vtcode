@@ -158,7 +158,7 @@ struct Shared {
     streams: Mutex<HashMap<u64, Arc<process::Stream>>>,
     credits: Mutex<HashMap<u64, usize>>,
     deletion_progress: Mutex<HashMap<u64, crate::file_deletion::Progress>>,
-    folder_size_progress: Mutex<HashMap<u64, crate::folder_size::Summary>>,
+    folder_size_progress: Mutex<HashMap<u64, Option<crate::folder_size::Report>>>,
     killed: Mutex<std::collections::HashSet<u64>>,
     cancelled: Mutex<std::collections::HashSet<u64>>,
     resized: Mutex<HashMap<u64, (u16, u16)>>,
@@ -579,8 +579,8 @@ impl Client {
                             Reply::DeletionProgress { request, progress } => {
                                 if let Some(current) = input_shared.deletion_progress.lock().unwrap().get_mut(&request) { *current = progress; }
                             }
-                            Reply::FolderSizeProgress { request, summary } => {
-                                if let Some(current) = input_shared.folder_size_progress.lock().unwrap().get_mut(&request) { *current = summary; }
+                            Reply::FolderSizeProgress { request, report } => {
+                                if let Some(current) = input_shared.folder_size_progress.lock().unwrap().get_mut(&request) { *current = Some(report); }
                             }
                             Reply::GitStatusProgress { request, progress } => {
                                 let mut requests = input_shared.pending.lock().unwrap();
@@ -1500,8 +1500,8 @@ impl Client {
         &self,
         path: RemotePath,
         cancel: &crate::background::CancellationToken,
-        mut progress: impl FnMut(crate::folder_size::Summary),
-    ) -> io::Result<crate::folder_size::Summary> {
+        mut progress: impl FnMut(crate::folder_size::Report),
+    ) -> io::Result<crate::folder_size::Report> {
         let cancelled = || {
             io::Error::new(
                 io::ErrorKind::Interrupted,
@@ -1516,19 +1516,16 @@ impl Client {
             Some((Duration::from_secs(120), Some(cancel))),
         )?;
         let shared = &self.0.shared;
-        shared
-            .folder_size_progress
-            .lock()
-            .unwrap()
-            .insert(id, Default::default());
+        shared.folder_size_progress.lock().unwrap().insert(id, None);
         let reply = loop {
-            if let Some(current) = shared
+            // Each report is handed over once; the reader keeps the newest.
+            let latest = shared
                 .folder_size_progress
                 .lock()
                 .unwrap()
-                .get(&id)
-                .copied()
-            {
+                .get_mut(&id)
+                .and_then(Option::take);
+            if let Some(current) = latest {
                 progress(current);
             }
             if cancel.is_cancelled() {
@@ -1544,7 +1541,7 @@ impl Client {
         };
         shared.folder_size_progress.lock().unwrap().remove(&id);
         match reply? {
-            Reply::FolderSize(summary) => Ok(summary),
+            Reply::FolderSize(report) => Ok(report),
             _ => Err(io::Error::other("Invalid remote folder size reply")),
         }
     }

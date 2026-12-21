@@ -674,6 +674,9 @@ fn tab_display_name_with_duplicates<'a>(
     if tab.kind == crate::app::TabKind::RemoteTarget {
         return std::borrow::Cow::Borrowed(app.remote_target_form_title());
     }
+    if tab.kind == crate::app::TabKind::FolderSize {
+        return std::borrow::Cow::Owned(app.folder_size_title());
+    }
     if let crate::app::TabKind::RemoteConnection(id) = tab.kind {
         return std::borrow::Cow::Owned(if id == 0 {
             "SSH: Reconnect".into()

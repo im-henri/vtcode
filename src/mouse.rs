@@ -166,19 +166,6 @@ fn handle_mouse_workbench(app: &mut App, mouse: event::MouseEvent) {
         app.mouse_hover_changed |= deletion_hover_changed;
         return;
     }
-    let folder_size_hover_changed = mouse.kind == MouseEventKind::Moved
-        && app
-            .folder_size
-            .as_ref()
-            .and_then(|scan| scan.area)
-            .is_some_and(|area| {
-                area.contains((mouse.column, mouse.row).into())
-                    || area.contains((app.mouse_col, app.mouse_row).into())
-            });
-    if crate::ui_folder_size::handle_mouse(app, mouse) {
-        app.mouse_hover_changed |= folder_size_hover_changed;
-        return;
-    }
     if handle_navigation_mouse(app, mouse) {
         return;
     }
@@ -645,6 +632,7 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
     }
     if crate::ui_remote_targets::connection_mouse(app, mouse)
         || crate::ui_remote_targets::form_mouse(app, mouse)
+        || crate::ui_folder_size::tab_mouse(app, mouse)
     {
         return;
     }

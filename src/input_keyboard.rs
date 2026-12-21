@@ -1096,9 +1096,12 @@ pub(crate) fn handle_keyboard_event_inner(app: &mut App, key: crossterm::event::
     if crate::vim::directory::key(app, key) {
         return false;
     }
+    if crate::ui_folder_size::key(app, key) {
+        return false;
+    }
     match app.active_pane {
         ActivePane::Explorer => input::handle_explorer_key(app, key.code, key.modifiers),
-        ActivePane::Editor if app.remote_target_tab_active() => {}
+        ActivePane::Editor if app.remote_target_tab_active() || app.folder_size_tab_active() => {}
         ActivePane::Editor => input::handle_editor_key(app, key.code, key.modifiers),
         ActivePane::Chat => {}
         ActivePane::Panel => {

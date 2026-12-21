@@ -2440,6 +2440,8 @@ impl App {
                 + if tab.pinned { "📌".width() } else { 0 }
         } else if tab.kind == TabKind::RemoteTarget {
             crate::ui_chrome_tabs::tab_label_width(self, tab, self.remote_target_form_title())
+        } else if tab.kind == TabKind::FolderSize {
+            crate::ui_chrome_tabs::tab_label_width(self, tab, &self.folder_size_title())
         } else if let TabKind::RemoteConnection(id) = tab.kind {
             let width = if id == 0 {
                 "SSH: Reconnect".width()

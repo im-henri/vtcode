@@ -490,14 +490,14 @@ impl App {
             conflict: false,
             return_to_explorer,
         });
-        self.open_remote_tab(TabKind::RemoteTarget);
+        self.open_view_tab(TabKind::RemoteTarget);
     }
 
     pub(crate) fn reveal_remote_target_form(&mut self) -> bool {
         if self.remote_targets.form.is_none() {
             return false;
         }
-        self.open_remote_tab(TabKind::RemoteTarget);
+        self.open_view_tab(TabKind::RemoteTarget);
         true
     }
 
@@ -558,13 +558,13 @@ impl App {
 
     /// Authentication uses the same editor tabs, MRU and split groups as files.
     pub(crate) fn open_remote_connection_tab(&mut self, id: u64) {
-        self.open_remote_tab(TabKind::RemoteConnection(id));
+        self.open_view_tab(TabKind::RemoteConnection(id));
     }
 
-    fn open_remote_tab(&mut self, kind: TabKind) {
+    pub(crate) fn open_view_tab(&mut self, kind: TabKind) {
         self.record_navigation();
         self.clear_transient_editor_state();
-        let existing = if kind == TabKind::RemoteTarget {
+        let existing = if matches!(kind, TabKind::RemoteTarget | TabKind::FolderSize) {
             self.tab_kind_location(kind)
         } else {
             self.tabs

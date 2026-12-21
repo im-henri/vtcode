@@ -1,20 +1,24 @@
-//! Total disk usage of a folder tree. Only the sums are kept, never a list of
-//! files, so the scan is a parallel directory enumeration that adds counters.
-//! It does not follow links or junctions, and on Unix it stays on the folder's
-//! own filesystem (like `du -x`), so the total cannot count anything twice.
+//! Total disk usage of a folder tree, split by its direct subfolders. No file
+//! list is kept: the scan is a parallel directory enumeration that adds to one
+//! set of counters per direct subfolder. It does not follow links or
+//! junctions, and on Unix it stays on the folder's own filesystem (like
+//! `du -x`), so the total cannot count anything twice.
 use crate::background::CancellationToken;
 use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
-/// How often the card redraws its running totals.
+/// How often the tab redraws its running totals.
 pub(crate) const REDRAW_INTERVAL: Duration = Duration::from_millis(150);
+/// Rows a report carries; smaller ones are folded into one "more" row, which
+/// bounds remote progress messages for folders with huge numbers of children.
+pub(crate) const REPORT_ROWS: usize = 200;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Summary {
@@ -31,9 +35,20 @@ pub(crate) struct Summary {
     pub skipped: u64,
 }
 
+impl Summary {
+    fn add(&mut self, other: &Summary) {
+        self.bytes += other.bytes;
+        self.allocated += other.allocated;
+        self.files += other.files;
+        self.folders += other.folders;
+        self.unreadable += other.unreadable;
+        self.skipped += other.skipped;
+    }
+}
+
 /// Running totals, readable while the scan is going.
 #[derive(Default)]
-pub(crate) struct Counters {
+struct Counters {
     bytes: AtomicU64,
     allocated: AtomicU64,
     files: AtomicU64,
@@ -52,16 +67,7 @@ impl Counters {
             .fetch_add(delta.unreadable, Ordering::Relaxed);
         self.skipped.fetch_add(delta.skipped, Ordering::Relaxed);
     }
-    /// Replace the totals, for progress that arrives from a remote server.
-    pub(crate) fn store(&self, summary: &Summary) {
-        self.bytes.store(summary.bytes, Ordering::Relaxed);
-        self.allocated.store(summary.allocated, Ordering::Relaxed);
-        self.files.store(summary.files, Ordering::Relaxed);
-        self.folders.store(summary.folders, Ordering::Relaxed);
-        self.unreadable.store(summary.unreadable, Ordering::Relaxed);
-        self.skipped.store(summary.skipped, Ordering::Relaxed);
-    }
-    pub(crate) fn snapshot(&self) -> Summary {
+    fn snapshot(&self) -> Summary {
         Summary {
             bytes: self.bytes.load(Ordering::Relaxed),
             allocated: self.allocated.load(Ordering::Relaxed),
@@ -73,19 +79,120 @@ impl Counters {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum EntryKind {
+    /// A direct subfolder and everything below it.
+    Folder,
+    /// The files directly in the scanned folder.
+    Files,
+    /// Rows beyond the report limit, added together; `name` is their count.
+    Others,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Entry {
+    pub kind: EntryKind,
+    pub name: String,
+    pub summary: Summary,
+}
+
+/// The total and its breakdown, largest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Report {
+    pub total: Summary,
+    pub entries: Vec<Entry>,
+}
+
+impl Report {
+    fn new(total: Summary, mut entries: Vec<Entry>) -> Self {
+        entries.sort_by(|a, b| {
+            (b.summary.bytes, b.summary.allocated)
+                .cmp(&(a.summary.bytes, a.summary.allocated))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        if entries.len() > REPORT_ROWS {
+            let rest = entries.split_off(REPORT_ROWS - 1);
+            let mut summary = Summary::default();
+            for entry in &rest {
+                summary.add(&entry.summary);
+            }
+            entries.push(Entry {
+                kind: EntryKind::Others,
+                name: rest.len().to_string(),
+                summary,
+            });
+        }
+        Self { total, entries }
+    }
+}
+
+/// Live state of one scan. Workers write it and the UI reads it meanwhile.
+#[derive(Default)]
+pub(crate) struct Progress {
+    total: Counters,
+    /// Index 0 is the folder's own files, the rest its direct subfolders.
+    /// Set once the folder itself has been listed.
+    groups: OnceLock<Vec<(String, Counters)>>,
+    /// The latest report from a remote server; it replaces the counters.
+    remote: Mutex<Option<Report>>,
+}
+
+impl Progress {
+    pub(crate) fn store(&self, report: Report) {
+        *self.remote.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+    }
+    pub(crate) fn total(&self) -> Summary {
+        match &*self.remote.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(report) => report.total,
+            None => self.total.snapshot(),
+        }
+    }
+    pub(crate) fn report(&self) -> Report {
+        if let Some(report) = &*self.remote.lock().unwrap_or_else(|e| e.into_inner()) {
+            return report.clone();
+        }
+        let entries = self
+            .groups
+            .get()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(index, (name, counters))| Entry {
+                kind: if index == 0 {
+                    EntryKind::Files
+                } else {
+                    EntryKind::Folder
+                },
+                name: name.clone(),
+                summary: counters.snapshot(),
+            })
+            .filter(|entry| entry.kind == EntryKind::Folder || entry.summary.files > 0)
+            .collect();
+        Report::new(self.total.snapshot(), entries)
+    }
+}
+
 struct Queue {
-    /// Folders waiting to be listed, and how many workers are listing one.
-    state: Mutex<(Vec<PathBuf>, usize)>,
+    /// Folders waiting to be listed with the row they add to, and how many
+    /// workers are listing one.
+    state: Mutex<(Vec<(PathBuf, usize)>, usize)>,
     ready: Condvar,
 }
 
-/// Sum the sizes under `root`. `counters` holds the running totals; the
-/// returned summary is the final one. A cancelled scan returns `Interrupted`.
+fn interrupted() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Interrupted,
+        "Folder size calculation cancelled",
+    )
+}
+
+/// Sum the sizes under `root`. `progress` holds the running totals; the
+/// returned report is the final one. A cancelled scan returns `Interrupted`.
 pub(crate) fn scan(
     root: &Path,
     cancel: &CancellationToken,
-    counters: &Counters,
-) -> io::Result<Summary> {
+    progress: &Progress,
+) -> io::Result<Report> {
     let root = std::path::absolute(root)?;
     let metadata = std::fs::metadata(&root)?;
     if !metadata.is_dir() {
@@ -95,12 +202,42 @@ pub(crate) fn scan(
             files: 1,
             ..Summary::default()
         };
-        counters.add(&file);
-        return Ok(file);
+        progress.total.add(&file);
+        let own = Counters::default();
+        own.add(&file);
+        let _ = progress.groups.set(vec![(String::new(), own)]);
+        return Ok(progress.report());
     }
     let lister = platform::Lister::new(&root, &metadata)?;
+    // The folder itself is listed first, so each direct subfolder gets a row.
+    let mut own = Summary::default();
+    let mut children = Vec::new();
+    lister.list(&lister.start_path(&root), &mut own, &mut children, cancel);
+    if cancel.is_cancelled() {
+        return Err(interrupted());
+    }
+    if own.unreadable > 0 && children.is_empty() && own.files == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "The folder could not be read",
+        ));
+    }
+    progress.total.add(&own);
+    let own_counters = Counters::default();
+    own_counters.add(&own);
+    let mut groups = vec![(String::new(), own_counters)];
+    let mut pending = Vec::with_capacity(children.len());
+    for child in children {
+        let name = child
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        pending.push((child, groups.len()));
+        groups.push((name, Counters::default()));
+    }
+    let groups = progress.groups.get_or_init(|| groups);
     let queue = Queue {
-        state: Mutex::new((vec![lister.start_path(&root)], 0)),
+        state: Mutex::new((pending, 0)),
         ready: Condvar::new(),
     };
     let workers = std::thread::available_parallelism()
@@ -111,32 +248,37 @@ pub(crate) fn scan(
             let (queue, lister) = (&queue, &lister);
             std::thread::Builder::new()
                 .name(format!("folder-size-{index}"))
-                .spawn_scoped(scope, move || work(queue, lister, cancel, counters))
+                .spawn_scoped(scope, move || {
+                    work(queue, lister, cancel, &progress.total, groups)
+                })
                 .expect("failed to spawn folder size worker");
         }
     });
     if cancel.is_cancelled() {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "Folder size calculation cancelled",
-        ));
+        return Err(interrupted());
     }
-    Ok(counters.snapshot())
+    Ok(progress.report())
 }
 
-fn work(queue: &Queue, lister: &platform::Lister, cancel: &CancellationToken, counters: &Counters) {
+fn work(
+    queue: &Queue,
+    lister: &platform::Lister,
+    cancel: &CancellationToken,
+    total: &Counters,
+    groups: &[(String, Counters)],
+) {
     let mut found = Vec::new();
     loop {
-        let directory = {
+        let (directory, group) = {
             let mut state = queue.state.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 if cancel.is_cancelled() {
                     queue.ready.notify_all();
                     return;
                 }
-                if let Some(directory) = state.0.pop() {
+                if let Some(item) = state.0.pop() {
                     state.1 += 1;
-                    break directory;
+                    break item;
                 }
                 if state.1 == 0 {
                     queue.ready.notify_all();
@@ -152,11 +294,12 @@ fn work(queue: &Queue, lister: &platform::Lister, cancel: &CancellationToken, co
         };
         let mut local = Summary::default();
         lister.list(&directory, &mut local, &mut found, cancel);
-        counters.add(&local);
+        total.add(&local);
+        groups[group].1.add(&local);
         let mut state = queue.state.lock().unwrap_or_else(|e| e.into_inner());
         state.1 -= 1;
         let more = !found.is_empty();
-        state.0.append(&mut found);
+        state.0.extend(found.drain(..).map(|path| (path, group)));
         if more || state.1 == 0 {
             queue.ready.notify_all();
         }
@@ -429,17 +572,40 @@ pub(crate) enum Outcome {
     Failed(String),
 }
 
-/// The scan the Explorer shows: running totals and the final result.
+/// What a breakdown row does when chosen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Row {
+    /// Scan the folder above this one.
+    Parent,
+    Entry(Entry),
+}
+
+/// The scan the Folder Size tab shows, and the tab's own view state.
 pub(crate) struct FolderSize {
-    pub counters: Arc<Counters>,
+    pub progress: Arc<Progress>,
     pub cancel: CancellationToken,
+    pub target: PathBuf,
     pub label: String,
     pub started: Instant,
-    /// How long the scan took and how it ended; the totals are in `counters`.
+    /// How long the scan took and how it ended.
     pub finished: Option<(Duration, Outcome)>,
     pub last_draw: Instant,
+    pub selected: usize,
+    pub scroll: usize,
+    /// Rows the last frame could show, for paging and keeping the
+    /// selection visible.
+    pub visible_rows: usize,
     pub area: Option<ratatui::layout::Rect>,
-    pub button: Option<ratatui::layout::Rect>,
+    pub hits: Vec<(ratatui::layout::Rect, Hit)>,
+    /// The row clicked last and when, to recognise a double click.
+    pub last_click: Option<(usize, Instant)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hit {
+    Row(usize),
+    Rescan,
+    Cancel,
 }
 
 impl Drop for FolderSize {
@@ -460,7 +626,7 @@ impl FolderSize {
     }
 }
 
-/// "1.2 GB (1,234,567,890 bytes)" for the result line.
+/// "1.2 GB (1,234,567,890 bytes)" for the total line.
 pub(crate) fn format_total(bytes: u64) -> String {
     let size = crate::ui_folder_browser::format_size(bytes);
     if bytes < 1024 {
@@ -500,55 +666,126 @@ impl crate::app::App {
             .as_ref()
             .and_then(|remote| remote.context_path(&target).ok())
             .unwrap_or_else(|| target.display().to_string());
-        let counters = Arc::new(Counters::default());
-        let worker_counters = Arc::clone(&counters);
+        let progress = Arc::new(Progress::default());
+        let worker_progress = Arc::clone(&progress);
         let sender = self.background.sender.clone();
         let remote = self.remote_workspace.clone();
+        let worker_target = target.clone();
         let cancel = self
             .background
             .spawn_cancellable("folder-size", move |cancel| {
                 let result = match remote {
-                    Some(remote) => remote.folder_size(&target, &cancel, |progress| {
-                        worker_counters.store(&progress)
+                    Some(remote) => remote.folder_size(&worker_target, &cancel, |report| {
+                        worker_progress.store(report)
                     }),
-                    None => scan(&target, &cancel, &worker_counters),
+                    None => scan(&worker_target, &cancel, &worker_progress),
                 }
                 .map_err(|error| error.to_string());
                 let _ = sender
                     .send(crate::background::BackgroundResult::FolderSizeDone { cancel, result });
             });
-        // Replacing an older card cancels its scan.
+        // Replacing an older scan cancels it.
         self.folder_size = Some(FolderSize {
-            counters,
+            progress,
             cancel,
+            target,
             label,
             started: Instant::now(),
             finished: None,
             last_draw: Instant::now(),
+            selected: 0,
+            scroll: 0,
+            visible_rows: 0,
             area: None,
-            button: None,
+            hits: Vec::new(),
+            last_click: None,
         });
+        self.open_view_tab(crate::app::TabKind::FolderSize);
         self.status_message = "Calculating folder size…".into();
+    }
+
+    pub(crate) fn folder_size_tab_active(&self) -> bool {
+        self.folder_size.is_some()
+            && self
+                .tabs
+                .get(self.active_tab)
+                .is_some_and(|tab| tab.kind == crate::app::TabKind::FolderSize)
+    }
+
+    pub(crate) fn folder_size_title(&self) -> String {
+        let name = self.folder_size.as_ref().map_or_else(String::new, |scan| {
+            scan.target
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| scan.label.clone())
+        });
+        format!("Size: {name}")
+    }
+
+    /// The folder above the scanned one, when it can be scanned too. A remote
+    /// workspace keeps to its own root.
+    pub(crate) fn folder_size_parent(&self) -> Option<PathBuf> {
+        let scan = self.folder_size.as_ref()?;
+        let parent = scan.target.parent()?;
+        match &self.remote_workspace {
+            Some(remote) => (scan.target != remote.view_root
+                && parent.starts_with(&remote.view_root))
+            .then(|| parent.to_owned()),
+            None => Some(parent.to_owned()),
+        }
+    }
+
+    /// The rows the tab lists: the parent first when there is one.
+    pub(crate) fn folder_size_rows(&self) -> Vec<Row> {
+        let Some(scan) = &self.folder_size else {
+            return Vec::new();
+        };
+        self.folder_size_parent()
+            .map(|_| Row::Parent)
+            .into_iter()
+            .chain(scan.progress.report().entries.into_iter().map(Row::Entry))
+            .collect()
+    }
+
+    /// Scan into a subfolder, or up to the parent. Other rows do nothing.
+    pub(crate) fn open_folder_size_row(&mut self, index: usize) {
+        let Some(scan) = &self.folder_size else {
+            return;
+        };
+        let target = match self.folder_size_rows().into_iter().nth(index) {
+            Some(Row::Parent) => self.folder_size_parent(),
+            Some(Row::Entry(Entry {
+                kind: EntryKind::Folder,
+                name,
+                ..
+            })) => Some(scan.target.join(name)),
+            _ => None,
+        };
+        if let Some(target) = target {
+            self.start_folder_size(target);
+        }
+    }
+
+    pub(crate) fn rescan_folder_size(&mut self) {
+        if let Some(target) = self.folder_size.as_ref().map(|scan| scan.target.clone()) {
+            self.start_folder_size(target);
+        }
     }
 
     pub(crate) fn cancel_folder_size(&mut self) {
         if let Some(scan) = self.folder_size.as_mut().filter(|scan| scan.running()) {
             scan.cancel.cancel();
-            // The worker may be inside one slow directory listing; the card
+            // The worker may be inside one slow directory listing; the tab
             // reports the cancellation at once and drops the late result.
             scan.finished = Some((scan.started.elapsed(), Outcome::Cancelled));
             self.status_message = "Folder size calculation cancelled".into();
         }
     }
 
-    pub(crate) fn close_folder_size(&mut self) {
-        self.folder_size = None;
-    }
-
     pub(crate) fn finish_folder_size(
         &mut self,
         cancel: &CancellationToken,
-        result: Result<Summary, String>,
+        result: Result<Report, String>,
     ) -> bool {
         let Some(scan) = self
             .folder_size
@@ -558,13 +795,13 @@ impl crate::app::App {
             return false;
         };
         let outcome = match result {
-            Ok(summary) => {
-                scan.counters.store(&summary);
+            Ok(report) => {
                 self.status_message = format!(
                     "{}: {}",
                     scan.label,
-                    crate::ui_folder_browser::format_size(summary.bytes)
+                    crate::ui_folder_browser::format_size(report.total.bytes)
                 );
+                scan.progress.store(report);
                 Outcome::Complete
             }
             Err(error) => {
@@ -578,6 +815,7 @@ impl crate::app::App {
 
     pub(crate) fn update_folder_size_timer(&mut self) -> bool {
         self.terminal_has_focus
+            && self.folder_size_tab_active()
             && self
                 .folder_size
                 .as_ref()

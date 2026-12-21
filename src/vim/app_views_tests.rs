@@ -57,6 +57,11 @@ fn views() -> Vec<(&'static str, Box<App>)> {
         out.push((name, with_tab(kind)));
     }
     out.push(("settings tab", with_tab(TabKind::Settings)));
+    let mut sized = base();
+    let folder = std::env::temp_dir().join("vtcode-views-folder-size");
+    std::fs::create_dir_all(&folder).unwrap();
+    sized.start_folder_size(folder);
+    out.push(("folder size tab", sized));
     for (name, view) in [
         ("explorer", SidebarView::Explorer),
         ("source control sidebar", SidebarView::SourceControl),

@@ -859,10 +859,10 @@ pub(crate) enum Reply {
         request: u64,
         progress: crate::file_deletion::Progress,
     },
-    FolderSize(crate::folder_size::Summary),
+    FolderSize(crate::folder_size::Report),
     FolderSizeProgress {
         request: u64,
-        summary: crate::folder_size::Summary,
+        report: crate::folder_size::Report,
     },
     WorkspaceChanges(watch::Batch),
     FileStates(Vec<watch::State>),

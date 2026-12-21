@@ -2358,7 +2358,7 @@ fn actor_with_inbox(
                         }
                         Command::FolderSize { path } => {
                             let cancel = cancel.as_ref().unwrap();
-                            let counters = crate::folder_size::Counters::default();
+                            let progress = crate::folder_size::Progress::default();
                             let done = std::sync::atomic::AtomicBool::new(false);
                             path.resolve(&service.root)
                                 .and_then(|native| {
@@ -2367,27 +2367,34 @@ fn actor_with_inbox(
                                         // scan works; dropped if the queue is full.
                                         let reporter = scope.spawn(|| {
                                             let mut sent = crate::folder_size::Summary::default();
-                                            while !done.load(std::sync::atomic::Ordering::Acquire)
-                                                && !cancel.is_cancelled()
-                                            {
+                                            let stop = || {
+                                                done.load(std::sync::atomic::Ordering::Acquire)
+                                                    || cancel.is_cancelled()
+                                            };
+                                            while !stop() {
                                                 std::thread::park_timeout(
                                                     std::time::Duration::from_millis(200),
                                                 );
-                                                let summary = counters.snapshot();
-                                                if summary != sent {
-                                                    sent = summary;
+                                                if stop() {
+                                                    break;
+                                                }
+                                                // Only when the totals moved;
+                                                // the rows move with them.
+                                                let total = progress.total();
+                                                if total != sent {
+                                                    sent = total;
                                                     let _ = output.try_send(Response {
                                                         id: 0,
                                                         result: Ok(Reply::FolderSizeProgress {
                                                             request: request.id,
-                                                            summary,
+                                                            report: progress.report(),
                                                         }),
                                                     });
                                                 }
                                             }
                                         });
                                         let result =
-                                            crate::folder_size::scan(&native, cancel, &counters);
+                                            crate::folder_size::scan(&native, cancel, &progress);
                                         done.store(true, std::sync::atomic::Ordering::Release);
                                         reporter.thread().unpark();
                                         result

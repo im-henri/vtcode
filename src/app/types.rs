@@ -2260,6 +2260,8 @@ pub enum TabKind {
     /// Ephemeral SSH sign-in view. Zero identifies the workspace reconnect.
     RemoteConnection(u64),
     Chat(u64),
+    /// The folder size breakdown; at most one.
+    FolderSize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
