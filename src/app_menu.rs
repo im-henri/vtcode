@@ -543,6 +543,11 @@ impl App {
                 id: Cow::Borrowed("cancel_file_deletion"),
             },
             PaletteCommand {
+                name: "File: Cancel Folder Size Calculation".into(),
+                shortcut: String::new(),
+                id: Cow::Borrowed("cancel_folder_size"),
+            },
+            PaletteCommand {
                 name: "File: Open Folder...".into(),
                 shortcut: String::new(),
                 id: Cow::Borrowed("change_dir"),
@@ -2400,6 +2405,7 @@ impl App {
                 "Open in Terminal",
                 "Reveal in File Explorer",
                 "Copy Path",
+                "Calculate Folder Size",
                 "─",
                 "Sort by Name",
                 "Sort by Size",
@@ -2421,8 +2427,9 @@ impl App {
             items.extend_from_slice(&["Open in New Window", "Open in Window…"]);
         }
         items.push("Find by Name…");
-        if target.is_some_and(|target| entry.map_or_else(|| target.is_dir(), |entry| entry.is_dir))
-        {
+        let directory = target
+            .is_some_and(|target| entry.map_or_else(|| target.is_dir(), |entry| entry.is_dir));
+        if directory {
             items.push("Find in Folder…");
         }
         items.extend_from_slice(&["─", "Copy File", "Cut File", "Paste File"]);
@@ -2451,6 +2458,9 @@ impl App {
             "Copy Path",
             "Copy Relative Path",
         ]);
+        if directory {
+            items.push("Calculate Folder Size");
+        }
         items.extend_from_slice(&[
             "─",
             "Sort by Name",

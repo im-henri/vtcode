@@ -138,6 +138,16 @@ pub(crate) fn execute(
 }
 
 impl workspace::Workspace {
+    pub(crate) fn folder_size(
+        &self,
+        key: &Path,
+        cancel: &crate::background::CancellationToken,
+        progress: impl FnMut(crate::folder_size::Summary),
+    ) -> io::Result<crate::folder_size::Summary> {
+        let path = self.remote_path(key)?;
+        self.client.call_folder_size(path, cancel, progress)
+    }
+
     pub(crate) fn filesystem(
         &self,
         task: Task,

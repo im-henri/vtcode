@@ -158,6 +158,7 @@ struct Shared {
     streams: Mutex<HashMap<u64, Arc<process::Stream>>>,
     credits: Mutex<HashMap<u64, usize>>,
     deletion_progress: Mutex<HashMap<u64, crate::file_deletion::Progress>>,
+    folder_size_progress: Mutex<HashMap<u64, crate::folder_size::Summary>>,
     killed: Mutex<std::collections::HashSet<u64>>,
     cancelled: Mutex<std::collections::HashSet<u64>>,
     resized: Mutex<HashMap<u64, (u16, u16)>>,
@@ -387,6 +388,7 @@ impl Client {
             streams: Mutex::new(HashMap::new()),
             credits: Mutex::new(HashMap::new()),
             deletion_progress: Mutex::default(),
+            folder_size_progress: Mutex::default(),
             killed: Mutex::default(),
             cancelled: Mutex::default(),
             resized: Mutex::default(),
@@ -576,6 +578,9 @@ impl Client {
                             }
                             Reply::DeletionProgress { request, progress } => {
                                 if let Some(current) = input_shared.deletion_progress.lock().unwrap().get_mut(&request) { *current = progress; }
+                            }
+                            Reply::FolderSizeProgress { request, summary } => {
+                                if let Some(current) = input_shared.folder_size_progress.lock().unwrap().get_mut(&request) { *current = summary; }
                             }
                             Reply::GitStatusProgress { request, progress } => {
                                 let mut requests = input_shared.pending.lock().unwrap();
@@ -1488,6 +1493,60 @@ impl Client {
         );
         self.0.shared.deletion_progress.lock().unwrap().remove(&id);
         reply
+    }
+    /// A folder scan has no deadline while the connection lives; a disconnect
+    /// wakes the receiver. Cancelling returns at once and tells the server.
+    pub(crate) fn call_folder_size(
+        &self,
+        path: RemotePath,
+        cancel: &crate::background::CancellationToken,
+        mut progress: impl FnMut(crate::folder_size::Summary),
+    ) -> io::Result<crate::folder_size::Summary> {
+        let cancelled = || {
+            io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Folder size calculation cancelled",
+            )
+        };
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let (id, result) = self.submit_inner(
+            Command::FolderSize { path },
+            Some((Duration::from_secs(120), Some(cancel))),
+        )?;
+        let shared = &self.0.shared;
+        shared
+            .folder_size_progress
+            .lock()
+            .unwrap()
+            .insert(id, Default::default());
+        let reply = loop {
+            if let Some(current) = shared
+                .folder_size_progress
+                .lock()
+                .unwrap()
+                .get(&id)
+                .copied()
+            {
+                progress(current);
+            }
+            if cancel.is_cancelled() {
+                let _ = self.notify(Command::Cancel { request: id });
+                shared.stop(id, &cancelled());
+                break Err(cancelled());
+            }
+            match result.recv_timeout(Duration::from_millis(50)) {
+                Ok(reply) => break reply.take().map_err(Failure::into_io),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(error) => break Err(io::Error::other(error)),
+            }
+        };
+        shared.folder_size_progress.lock().unwrap().remove(&id);
+        match reply? {
+            Reply::FolderSize(summary) => Ok(summary),
+            _ => Err(io::Error::other("Invalid remote folder size reply")),
+        }
     }
     fn wait_progress(
         &self,

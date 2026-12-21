@@ -1167,6 +1167,7 @@ fn editor_selection_drag_state(
         || app.inline_blame_hover.is_some()
         || app.background.activity.details_open
         || app.file_deletion.is_some()
+        || app.folder_size.is_some()
         || app.terminal_mouse_capture.is_some()
         || app.terminal_selection_drag.is_some()
         || app.extension_pointer_capture.is_some()
@@ -4214,6 +4215,11 @@ fn next_event_wait_with_output(
     {
         include(wait);
     }
+    if app.terminal_has_focus
+        && let Some(wait) = app.folder_size.as_ref().and_then(|scan| scan.next_wait())
+    {
+        include(wait);
+    }
 
     if output_ready
         && app.terminal_has_focus
@@ -5790,6 +5796,7 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
 
         // Process macro replay queue or poll for new events
         needs_redraw |= app.update_file_deletion_timer();
+        needs_redraw |= app.update_folder_size_timer();
         needs_redraw |= crate::vim::app_host::tick(app);
         crate::app_source_control_hover::poll(app, std::time::Instant::now());
         app.background.refresh_activity(std::time::Instant::now());

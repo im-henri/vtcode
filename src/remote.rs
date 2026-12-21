@@ -67,7 +67,7 @@ pub(crate) mod workspace;
 /// Client and server must speak the same protocol, but can be different
 /// VTCode versions. Raise this for every change to the wire format or to what
 /// a message means; the wire-type test catches only format changes made here.
-pub(crate) const VERSION: u32 = 40;
+pub(crate) const VERSION: u32 = 41;
 /// Per-message/queue memory budget, not a file size limit. Larger documents use
 /// remote_text's bounded pipeline instead of a document-sized JSON allocation.
 pub(crate) const MAX_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
@@ -597,6 +597,10 @@ pub(crate) enum Command {
     SearchScope(search::Scope),
     Replace(search::Replace),
     Filesystem(fs::Task),
+    /// Total size of a folder tree, with running totals as progress.
+    FolderSize {
+        path: RemotePath,
+    },
     Cancel {
         request: u64,
     },
@@ -854,6 +858,11 @@ pub(crate) enum Reply {
     DeletionProgress {
         request: u64,
         progress: crate::file_deletion::Progress,
+    },
+    FolderSize(crate::folder_size::Summary),
+    FolderSizeProgress {
+        request: u64,
+        summary: crate::folder_size::Summary,
     },
     WorkspaceChanges(watch::Batch),
     FileStates(Vec<watch::State>),

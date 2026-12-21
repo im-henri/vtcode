@@ -1128,6 +1128,7 @@ pub(crate) struct App {
     pub(crate) bg_git_branch_picker_running: bool,
     pub(crate) bg_filesystem_action_running: bool,
     pub(crate) file_deletion: Option<crate::file_deletion::Deletion>,
+    pub(crate) folder_size: Option<crate::folder_size::FolderSize>,
     /// True while workspace search is waiting for typing to settle or running.
     pub bg_global_search_running: bool,
     pub(crate) global_search_pending_since: Option<std::time::Instant>,
@@ -2131,6 +2132,7 @@ impl App {
             bg_git_branch_picker_running: false,
             bg_filesystem_action_running: false,
             file_deletion: None,
+            folder_size: None,
             bg_global_search_running: false,
             global_search_pending_since: None,
             bg_global_replace_running: false,
@@ -2949,6 +2951,9 @@ impl App {
                     Ok(message) => self.notify(message),
                     Err(error) => self.notify_error(error),
                 },
+                crate::background::BackgroundResult::FolderSizeDone { cancel, result } => {
+                    has_visual_changes |= self.finish_folder_size(&cancel, result);
+                }
                 crate::background::BackgroundResult::DeletionProgress(token) => {
                     if let Some(deletion) = &self.file_deletion
                         && deletion.cancel.same_task(&token)

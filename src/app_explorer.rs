@@ -576,6 +576,11 @@ impl App {
                     let _ = crate::clipboard::set_text(rel);
                 }
             }
+            "Calculate Folder Size" => {
+                let directory =
+                    self.explorer_target_directory(self.explorer_context_target.as_deref());
+                self.start_folder_size(directory);
+            }
             "Select for Compare" => {
                 if let Some(target) = self.explorer_context_target.clone() {
                     self.select_file_for_compare(target);

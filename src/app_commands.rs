@@ -353,6 +353,7 @@ impl App {
                 self.request_external_themes_async();
             }
             "cancel_file_deletion" => self.cancel_file_deletion(),
+            "cancel_folder_size" => self.cancel_folder_size(),
             "save" => self.save_current_file(),
             "save_all" => {
                 if self.paste_in_progress() {

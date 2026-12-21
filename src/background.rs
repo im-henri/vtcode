@@ -507,6 +507,11 @@ pub enum BackgroundResult {
         result: Box<BackgroundResult>,
     },
     DeletionProgress(CancellationToken),
+    /// The token identifies which scan finished; a newer scan ignores it.
+    FolderSizeDone {
+        cancel: CancellationToken,
+        result: Result<crate::folder_size::Summary, String>,
+    },
     /// A read-only Git job belongs to one enabled session. Cancelling that
     /// session also invalidates results already waiting in the UI queue.
     SourceControlRead {

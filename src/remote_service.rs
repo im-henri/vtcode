@@ -489,6 +489,12 @@ impl Service {
                 |_, _| {},
             )
             .map(Reply::Filesystem),
+            Command::FolderSize { path } => crate::folder_size::scan(
+                &path.resolve(&self.root)?,
+                &crate::background::CancellationToken::new(),
+                &Default::default(),
+            )
+            .map(Reply::FolderSize),
             Command::Cancel { .. } => Ok(Reply::Done),
             Command::Explorer(query) => explorer::read(
                 &self.root,
@@ -1394,6 +1400,8 @@ fn serve_service(
     let mut agent_files = None;
     let mut agent_history = None;
     let mut context_actor = None;
+    // A long folder scan must not hold up file operations or metadata reads.
+    let mut folder_size_actor = None;
     let mut observer = new_service();
     observer.output = Some(output.clone());
     let mut observer = LazyActor::new(
@@ -1587,6 +1595,7 @@ fn serve_service(
                 | Command::SearchScope(_)
                 | Command::Replace(_)
                 | Command::Filesystem(_)
+                | Command::FolderSize { .. }
                 | Command::Format { .. }
                 | Command::FormatSource { .. }
                 | Command::Explorer(_)
@@ -1743,6 +1752,17 @@ fn serve_service(
             | Command::SearchScope(_) => metadata.get()?,
             Command::Search(_) => search.get()?,
             Command::Filesystem(_) | Command::Replace(_) => filesystem.get()?,
+            Command::FolderSize { .. } => {
+                if folder_size_actor.is_none() {
+                    folder_size_actor = Some(actor(
+                        "headless-folder-size",
+                        new_service(),
+                        output.clone(),
+                        cancels.clone(),
+                    )?);
+                }
+                folder_size_actor.as_ref().unwrap()
+            }
             Command::Format { .. } | Command::FormatSource { .. } => formatter.get()?,
             Command::Watch | Command::PauseWatch | Command::Unwatch => observer.get()?,
             _ => &files,
@@ -2335,6 +2355,45 @@ fn actor_with_inbox(
                                 },
                             )
                             .map(Reply::Filesystem)
+                        }
+                        Command::FolderSize { path } => {
+                            let cancel = cancel.as_ref().unwrap();
+                            let counters = crate::folder_size::Counters::default();
+                            let done = std::sync::atomic::AtomicBool::new(false);
+                            path.resolve(&service.root)
+                                .and_then(|native| {
+                                    std::thread::scope(|scope| {
+                                        // Running totals every 200 ms while the
+                                        // scan works; dropped if the queue is full.
+                                        let reporter = scope.spawn(|| {
+                                            let mut sent = crate::folder_size::Summary::default();
+                                            while !done.load(std::sync::atomic::Ordering::Acquire)
+                                                && !cancel.is_cancelled()
+                                            {
+                                                std::thread::park_timeout(
+                                                    std::time::Duration::from_millis(200),
+                                                );
+                                                let summary = counters.snapshot();
+                                                if summary != sent {
+                                                    sent = summary;
+                                                    let _ = output.try_send(Response {
+                                                        id: 0,
+                                                        result: Ok(Reply::FolderSizeProgress {
+                                                            request: request.id,
+                                                            summary,
+                                                        }),
+                                                    });
+                                                }
+                                            }
+                                        });
+                                        let result =
+                                            crate::folder_size::scan(&native, cancel, &counters);
+                                        done.store(true, std::sync::atomic::Ordering::Release);
+                                        reporter.thread().unpark();
+                                        result
+                                    })
+                                })
+                                .map(Reply::FolderSize)
                         }
                         command => service.execute(command),
                     }

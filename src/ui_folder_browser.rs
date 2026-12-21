@@ -1105,7 +1105,7 @@ fn entry_type(path: Option<&Path>, is_file: bool, computer: bool) -> String {
 
 /// A file size the way Explorer writes it: whole bytes below 1 KB, then one
 /// decimal place until the number reaches 100 of a unit.
-fn format_size(bytes: u64) -> String {
+pub(crate) fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     if bytes < 1024 {
         return format!("{bytes} B");
