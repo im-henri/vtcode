@@ -3027,6 +3027,19 @@ impl App {
                             for path in &outcome.deleted {
                                 self.close_deleted_file_tabs(path, true);
                             }
+                            if action == "Delete" {
+                                // Every selected path is listed for checking; a
+                                // cancelled or failed deletion removes fewer.
+                                let partial = outcome.warning
+                                    || outcome.deleted.len() != outcome.check_deleted_paths.len();
+                                let touched: Vec<_> = outcome
+                                    .deleted
+                                    .iter()
+                                    .chain(&outcome.check_deleted_paths)
+                                    .cloned()
+                                    .collect();
+                                self.folder_size_after_delete(&touched, partial);
+                            }
                             // A cancelled or failed directory deletion may remove
                             // only some children. Probe open files asynchronously;
                             // never close all tabs merely because their root was selected.

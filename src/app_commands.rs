@@ -354,6 +354,12 @@ impl App {
             }
             "cancel_file_deletion" => self.cancel_file_deletion(),
             "cancel_folder_size" => self.cancel_folder_size(),
+            "folder_size_open"
+            | "folder_size_reveal"
+            | "folder_size_reveal_system"
+            | "folder_size_terminal"
+            | "folder_size_copy_path"
+            | "folder_size_delete" => self.run_folder_size_command(id),
             "save" => self.save_current_file(),
             "save_all" => {
                 if self.paste_in_progress() {

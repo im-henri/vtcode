@@ -599,6 +599,17 @@ pub(crate) struct FolderSize {
     pub hits: Vec<(ratatui::layout::Rect, Hit)>,
     /// The row clicked last and when, to recognise a double click.
     pub last_click: Option<(usize, Instant)>,
+    /// The path a row context menu acts on.
+    pub context: Option<PathBuf>,
+}
+
+/// What a row stands for and what can be done with it.
+pub(crate) struct RowTarget {
+    pub path: PathBuf,
+    /// A folder the tab can scan into.
+    pub open: bool,
+    /// A subfolder that may be deleted from here.
+    pub delete: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -699,6 +710,7 @@ impl crate::app::App {
             area: None,
             hits: Vec::new(),
             last_click: None,
+            context: None,
         });
         self.open_view_tab(crate::app::TabKind::FolderSize);
         self.status_message = "Calculating folder size…".into();
@@ -748,22 +760,169 @@ impl crate::app::App {
     }
 
     /// Scan into a subfolder, or up to the parent. Other rows do nothing.
+    pub(crate) fn folder_size_row_target(&self, index: usize) -> Option<RowTarget> {
+        let scan = self.folder_size.as_ref()?;
+        match self.folder_size_rows().into_iter().nth(index)? {
+            Row::Parent => Some(RowTarget {
+                path: self.folder_size_parent()?,
+                open: true,
+                delete: false,
+            }),
+            Row::Entry(entry) => match entry.kind {
+                EntryKind::Folder => Some(RowTarget {
+                    path: scan.target.join(entry.name),
+                    open: true,
+                    delete: true,
+                }),
+                // The loose files live in the scanned folder itself.
+                EntryKind::Files => Some(RowTarget {
+                    path: scan.target.clone(),
+                    open: false,
+                    delete: false,
+                }),
+                EntryKind::Others => None,
+            },
+        }
+    }
+
+    /// Scan into a subfolder, or up to the parent. Other rows do nothing.
     pub(crate) fn open_folder_size_row(&mut self, index: usize) {
+        if let Some(target) = self
+            .folder_size_row_target(index)
+            .filter(|target| target.open)
+        {
+            self.start_folder_size(target.path);
+        }
+    }
+
+    /// Ask to delete a subfolder row, with the usual confirmation.
+    pub(crate) fn delete_folder_size_row(&mut self, index: usize) {
+        if let Some(target) = self
+            .folder_size_row_target(index)
+            .filter(|target| target.delete)
+        {
+            self.request_explorer_delete_targets(vec![target.path]);
+        }
+    }
+
+    pub(crate) fn open_folder_size_context_menu(&mut self, index: usize, col: u16, row: u16) {
+        let Some(target) = self.folder_size_row_target(index) else {
+            return;
+        };
+        let item = |label: &str, shortcut: &str, id| crate::app::ContextMenuItem {
+            label: label.into(),
+            shortcut: shortcut.into(),
+            id,
+            separator_after: false,
+        };
+        let mut items = Vec::new();
+        if target.open {
+            items.push(item("Open", "Enter", "folder_size_open"));
+        }
+        items.push(item("Reveal in Explorer", "", "folder_size_reveal"));
+        // The system file manager and terminal only reach local folders.
+        if self.remote_workspace.is_none() {
+            items.push(item(
+                "Reveal in File Explorer",
+                "",
+                "folder_size_reveal_system",
+            ));
+            items.push(item("Open in Terminal", "", "folder_size_terminal"));
+        }
+        items.push(item("Copy Path", "", "folder_size_copy_path"));
+        if target.delete {
+            items.last_mut().unwrap().separator_after = true;
+            items.push(item("Delete…", "Del", "folder_size_delete"));
+        }
+        if let Some(scan) = &mut self.folder_size {
+            scan.context = Some(target.path);
+        }
+        self.context_menu_items = items;
+        self.context_menu_pos = (col, row);
+        self.context_menu_inner = None;
+        self.context_menu_selected = 0;
+        self.context_menu_active = true;
+    }
+
+    /// Run a command from a row's context menu.
+    pub(crate) fn run_folder_size_command(&mut self, id: &str) {
+        let Some(path) = self
+            .folder_size
+            .as_mut()
+            .and_then(|scan| scan.context.take())
+        else {
+            return;
+        };
+        match id {
+            "folder_size_open" => self.start_folder_size(path),
+            "folder_size_reveal" => self.reveal_terminal_directory(&path),
+            "folder_size_reveal_system" => {
+                self.open_external(crate::external_open::Request::Reveal(path))
+            }
+            "folder_size_terminal" => {
+                self.open_external(crate::external_open::Request::Terminal(path))
+            }
+            "folder_size_copy_path" => {
+                let text = self
+                    .remote_workspace
+                    .as_ref()
+                    .and_then(|remote| remote.context_path(&path).ok())
+                    .unwrap_or_else(|| path.display().to_string());
+                let _ = crate::clipboard::set_text(text);
+                self.status_message = "Path copied".into();
+            }
+            "folder_size_delete" => self.request_explorer_delete_targets(vec![path]),
+            _ => {}
+        }
+    }
+
+    /// After a deletion, drop deleted subfolders from a finished breakdown so
+    /// a big folder need not be scanned again. `deleted` also holds roots
+    /// that were only partly deleted. Anything less certain (a partial
+    /// deletion, a deeper path, a scan still running) rescans instead.
+    pub(crate) fn folder_size_after_delete(&mut self, deleted: &[PathBuf], partial: bool) {
         let Some(scan) = &self.folder_size else {
             return;
         };
-        let target = match self.folder_size_rows().into_iter().nth(index) {
-            Some(Row::Parent) => self.folder_size_parent(),
-            Some(Row::Entry(Entry {
-                kind: EntryKind::Folder,
-                name,
-                ..
-            })) => Some(scan.target.join(name)),
-            _ => None,
-        };
-        if let Some(target) = target {
-            self.start_folder_size(target);
+        let touched: Vec<_> = deleted
+            .iter()
+            .filter(|path| path.starts_with(&scan.target) || scan.target.starts_with(path))
+            .collect();
+        if touched.is_empty() {
+            return;
         }
+        // The scanned folder itself, or a folder above it, was deleted.
+        if !partial && touched.iter().any(|path| scan.target.starts_with(path)) {
+            self.close_tabs_of_kind(crate::app::TabKind::FolderSize);
+            return;
+        }
+        let direct = !partial
+            && matches!(scan.finished, Some((_, Outcome::Complete)))
+            && touched
+                .iter()
+                .all(|path| path.parent() == Some(scan.target.as_path()));
+        if !direct {
+            self.rescan_folder_size();
+            return;
+        }
+        let mut report = scan.progress.report();
+        for path in touched {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            if let Some(index) = report.entries.iter().position(|entry| {
+                entry.kind == EntryKind::Folder && Some(&entry.name) == name.as_ref()
+            }) {
+                let removed = report.entries.remove(index).summary;
+                let total = &mut report.total;
+                total.bytes -= removed.bytes.min(total.bytes);
+                total.allocated -= removed.allocated.min(total.allocated);
+                total.files -= removed.files.min(total.files);
+                // The subfolder itself and everything in it.
+                total.folders -= (removed.folders + 1).min(total.folders);
+            }
+        }
+        scan.progress.store(report);
     }
 
     pub(crate) fn rescan_folder_size(&mut self) {

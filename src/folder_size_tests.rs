@@ -264,6 +264,152 @@ fn explorer_folder_size_opens_a_tab_with_the_breakdown() {
 }
 
 #[test]
+fn folder_size_rows_put_the_numbers_beside_the_name() {
+    let root = tree();
+    let mut app = App::new_deferred(root.path().to_path_buf());
+    app.start_folder_size(root.path().to_path_buf());
+    wait(&mut app);
+    let tab = render(&mut app);
+    let line = tab
+        .lines()
+        .find(|line| line.contains("▸ a"))
+        .unwrap_or_else(|| panic!("{tab}"));
+    // Size, share and files come first; the name follows them closely
+    // instead of being pushed to the far side of a wide tab.
+    let name = line.find("▸ a").unwrap();
+    assert!(line[..name].contains("4.9 KB"), "{line}");
+    assert!(line[..name].contains("83.3%"), "{line}");
+    assert!(line[..name].chars().count() < 60, "{line}");
+    let title = tab.lines().next().unwrap();
+    let rescan = title.find("Rescan").unwrap();
+    assert!(
+        title[..rescan].trim_end().chars().count() + 4 >= title[..rescan].chars().count(),
+        "the button follows the title: {title}"
+    );
+    assert!(tab.contains("right-click for more"), "{tab}");
+}
+
+#[test]
+fn folder_size_row_menu_reveals_and_deletes_a_subfolder() {
+    let root = tree();
+    let mut app = App::new_deferred(root.path().to_path_buf());
+    app.source_control_enabled = false;
+    app.explorer = crate::explorer::FileExplorer::new(root.path().to_path_buf());
+    app.start_folder_size(root.path().to_path_buf());
+    wait(&mut app);
+
+    // A right click on a row through the whole workbench opens its menu.
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::draw(frame, &mut app))
+        .unwrap();
+    let a = row_index(&app, "a");
+    let rect = app
+        .folder_size
+        .as_ref()
+        .unwrap()
+        .hits
+        .iter()
+        .find(|(_, hit)| *hit == Hit::Row(a))
+        .unwrap()
+        .0;
+    crate::mouse::handle_mouse(
+        &mut app,
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Right),
+            column: rect.x + 2,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        },
+    );
+    assert!(app.context_menu_active);
+    let labels: Vec<_> = app
+        .context_menu_items
+        .iter()
+        .map(|item| item.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Open",
+            "Reveal in Explorer",
+            "Reveal in File Explorer",
+            "Open in Terminal",
+            "Copy Path",
+            "Delete…"
+        ]
+    );
+    assert_eq!(app.folder_size.as_ref().unwrap().selected, a);
+
+    // The loose files row has no Open or Delete.
+    let files = app
+        .folder_size_rows()
+        .iter()
+        .position(|row| matches!(row, Row::Entry(entry) if entry.kind == EntryKind::Files))
+        .unwrap();
+    app.open_folder_size_context_menu(files, 0, 0);
+    assert!(
+        app.context_menu_items
+            .iter()
+            .all(|item| !matches!(item.label.as_str(), "Open" | "Delete…"))
+    );
+
+    // Delete asks first, then removes the row without rescanning.
+    app.open_folder_size_context_menu(a, 0, 0);
+    app.context_menu_active = false;
+    app.execute_palette_command("folder_size_delete");
+    assert!(app.confirm_delete_active);
+    assert_eq!(app.confirm_delete_targets, [root.path().join("a")]);
+    assert!(root.path().join("a").exists(), "nothing before confirming");
+    let started = app.folder_size.as_ref().unwrap().started;
+    app.execute_confirm_delete(true);
+    app.wait_for_background(std::time::Duration::from_secs(10), |app| {
+        !app.bg_filesystem_action_running
+    });
+    assert!(!root.path().join("a").exists());
+    let scan = app.folder_size.as_ref().unwrap();
+    assert_eq!(scan.started, started, "no rescan for a direct subfolder");
+    let report = scan.progress.report();
+    assert_eq!(report.total.bytes, 1000);
+    assert_eq!(report.total.files, 1);
+    assert_eq!(report.total.folders, 1);
+    assert!(
+        report
+            .entries
+            .iter()
+            .all(|entry| entry.name != "a" || entry.kind != EntryKind::Folder)
+    );
+
+    // The Delete key asks about the selected subfolder.
+    let empty = row_index(&app, "empty");
+    app.folder_size.as_mut().unwrap().selected = empty;
+    app.active_pane = crate::app::ActivePane::Editor;
+    press(&mut app, KeyCode::Delete);
+    assert!(app.confirm_delete_active);
+    assert_eq!(app.confirm_delete_targets, [root.path().join("empty")]);
+    app.execute_confirm_delete(false);
+    assert!(root.path().join("empty").exists());
+}
+
+#[test]
+fn deleting_inside_a_subfolder_rescans_and_deleting_the_folder_closes_the_tab() {
+    let root = tree();
+    let mut app = App::new_deferred(root.path().to_path_buf());
+    app.start_folder_size(root.path().to_path_buf());
+    wait(&mut app);
+    std::fs::remove_dir_all(root.path().join("a/b")).unwrap();
+    let started = app.folder_size.as_ref().unwrap().started;
+    app.folder_size_after_delete(&[root.path().join("a/b")], false);
+    wait(&mut app);
+    let scan = app.folder_size.as_ref().unwrap();
+    assert_ne!(scan.started, started);
+    assert_eq!(scan.progress.total().bytes, 3000);
+    app.folder_size_after_delete(&[root.path().to_path_buf()], false);
+    assert!(app.folder_size.is_none());
+    assert!(!app.folder_size_tab_active());
+}
+
+#[test]
 fn folder_size_cancel_reports_cancelled_and_ignores_the_late_result() {
     let root = tree();
     let mut app = App::new_deferred(root.path().to_path_buf());
