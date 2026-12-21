@@ -734,17 +734,19 @@ impl crate::app::App {
         format!("Size: {name}")
     }
 
-    /// The folder above the scanned one, when it can be scanned too. A remote
-    /// workspace keeps to its own root.
+    /// The folder above the scanned one. Going up stops at the workspace
+    /// root, locally as well as remotely.
     pub(crate) fn folder_size_parent(&self) -> Option<PathBuf> {
         let scan = self.folder_size.as_ref()?;
         let parent = scan.target.parent()?;
-        match &self.remote_workspace {
-            Some(remote) => (scan.target != remote.view_root
-                && parent.starts_with(&remote.view_root))
-            .then(|| parent.to_owned()),
-            None => Some(parent.to_owned()),
-        }
+        let root = match &self.remote_workspace {
+            Some(remote) => &remote.view_root,
+            None => &self.explorer.root,
+        };
+        // Windows paths compare without regard to case.
+        let below_root = crate::native_paths::strip_prefix(&scan.target, root)
+            .is_some_and(|rest| !rest.as_os_str().is_empty());
+        below_root.then(|| parent.to_owned())
     }
 
     /// The rows the tab lists: the parent first when there is one.

@@ -224,7 +224,8 @@ fn explorer_folder_size_opens_a_tab_with_the_breakdown() {
     assert!(tab.contains("83.3%"), "{tab}");
     assert!(tab.contains("(files in this folder)"), "{tab}");
     assert!(tab.contains("16.7%"), "{tab}");
-    assert!(tab.contains("↑ .."), "a local folder can go up: {tab}");
+    assert!(!tab.contains("↑ .."), "no way above the workspace: {tab}");
+    assert!(app.folder_size_parent().is_none());
     let name = root.path().file_name().unwrap().to_string_lossy();
     assert_eq!(app.folder_size_title(), format!("Size: {name}"));
 
@@ -238,12 +239,18 @@ fn explorer_folder_size_opens_a_tab_with_the_breakdown() {
     assert_eq!(scan.target, root.path().join("a"));
     assert_eq!(scan.progress.total().bytes, 5000);
     assert!(app.folder_size_tab_active(), "the same tab shows it");
+    assert!(render(&mut app).contains("↑ .."));
     press(&mut app, KeyCode::Backspace);
     wait(&mut app);
     assert_eq!(
         app.folder_size.as_ref().unwrap().target,
         root.path().to_path_buf()
     );
+    // At the workspace root, Backspace stays put.
+    let started = app.folder_size.as_ref().unwrap().started;
+    press(&mut app, KeyCode::Backspace);
+    assert_eq!(app.folder_size.as_ref().unwrap().started, started);
+    assert_eq!(app.folder_size.as_ref().unwrap().target, root.path());
 
     // A double click on a row opens it too; one click only selects.
     render(&mut app);
