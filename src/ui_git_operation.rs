@@ -241,7 +241,7 @@ pub(crate) fn dialog_copy(app: &App) -> (&'static str, String, Vec<String>, Stri
         );
     };
     let mut context = vec![
-        format!("Repository  {}", request.root.display()),
+        format!("Repository  {}", app.display_path_label(&request.root)),
         format!("Current branch  {}", app.cached_git_branch),
     ];
     if request.choice == Choice::Start

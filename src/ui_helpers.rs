@@ -113,16 +113,10 @@ fn draw_inactive_pane_chrome(
             .ui
             .readable_foreground(app.colors.ui.fg_breadcrumb, bg, 4.5);
         let sep = " › ";
-        let path_str = file_path.as_ref().map_or_else(
-            || "untitled".to_string(),
-            |p| {
-                p.strip_prefix(&app.explorer.root)
-                    .unwrap_or(p)
-                    .to_string_lossy()
-                    .into_owned()
-            },
+        let parts = file_path.map_or_else(
+            || vec!["untitled".to_string()],
+            |p| crate::remote::workspace::breadcrumb_labels(p, &app.explorer.root),
         );
-        let parts: Vec<&str> = path_str.split(['/', '\\']).collect();
         let dir_parts = &parts[..parts.len().saturating_sub(1)];
         let mut crumb_spans: Vec<Span> = vec![Span::styled("  ", Style::default().bg(bg))];
         for (i, part) in dir_parts.iter().enumerate() {
@@ -130,7 +124,7 @@ fn draw_inactive_pane_chrome(
                 crumb_spans.push(Span::styled(sep, Style::default().fg(fg).bg(bg)));
             }
             let style = Style::default().fg(fg).bg(bg);
-            crumb_spans.push(Span::styled(*part, style));
+            crumb_spans.push(Span::styled(part.as_str(), style));
         }
         let used: usize = crumb_spans.iter().map(Span::width).sum();
         let remaining_w = (breadcrumb_area.width as usize).saturating_sub(used);

@@ -1163,7 +1163,7 @@ fn run_one(vim: &mut VimState, host: &mut dyn Host, text: &str) -> R<()> {
                 let name = j
                     .path
                     .as_ref()
-                    .map(|p| p.display().to_string())
+                    .map(|p| crate::remote::workspace::path_label(p))
                     .unwrap_or_default();
                 lines.push(format!(
                     " {c} {:>6} {:>4} {name}",
@@ -1214,8 +1214,7 @@ fn run_one(vim: &mut VimState, host: &mut dyn Host, text: &str) -> R<()> {
                 let name = j
                     .path
                     .as_ref()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().to_string())
+                    .map(|p| crate::remote::workspace::name_label(p).into_owned())
                     .unwrap_or_default();
                 lines.push(format!(
                     "{}{rel:>4} {:>5} {:>4} {name}",
@@ -3702,7 +3701,7 @@ fn qf_list(vim: &mut VimState, _all: bool) {
                 "{}{:>3} {}:{} col {}: {}",
                 if i == vim.qf_idx { ">" } else { " " },
                 i + 1,
-                q.path.display().to_string().replace('\\', "/"),
+                crate::remote::workspace::path_label(&q.path).replace('\\', "/"),
                 q.line + 1,
                 q.col + 1,
                 q.text.trim()
@@ -3718,13 +3717,7 @@ fn qf_lines(vim: &VimState, host: &dyn Host) -> Vec<String> {
     vim.qf
         .iter()
         .map(|q| {
-            let name = q
-                .path
-                .strip_prefix(&cwd)
-                .unwrap_or(&q.path)
-                .display()
-                .to_string()
-                .replace('\\', "/");
+            let name = crate::remote::workspace::path_label_in(&q.path, &cwd).replace('\\', "/");
             format!("{name}|{} col {}| {}", q.line + 1, q.col + 1, q.text.trim())
         })
         .collect()

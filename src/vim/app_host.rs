@@ -905,10 +905,11 @@ fn other_pane_key(app: &mut App, key: Key, event: KeyEvent) -> Option<bool> {
                         .map(|d| d.path.clone())
                         .unwrap_or_default();
                     let base = paths::cwd(app);
-                    let shown = dir.strip_prefix(&base).map_or_else(
-                        |_| dir.display().to_string(),
-                        |rel| rel.display().to_string(),
-                    );
+                    let shown = if dir == base {
+                        String::new()
+                    } else {
+                        crate::remote::workspace::path_label_in(&dir, &base)
+                    };
                     let init = if shown.is_empty() {
                         "e ".to_string()
                     } else {

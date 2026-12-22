@@ -190,7 +190,10 @@ pub(crate) fn show_error(app: &mut App, error: String) {
 }
 
 pub(crate) fn show_path_error(app: &mut App, path: &Path, error: String) {
-    app.notify_warn(format!("Cannot open {}: {error}", app.display_path(path)));
+    app.notify_warn(format!(
+        "Cannot open {}: {error}",
+        app.display_path_label(path)
+    ));
     show_error_notice(app, error);
 }
 

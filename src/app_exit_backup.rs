@@ -172,7 +172,7 @@ impl App {
                 .as_ref()
                 .map_or_else(
                     || editor.display_name().into_owned(),
-                    |path| self.display_path(path),
+                    |path| self.display_path_label(path),
                 )
                 .chars()
                 .map(|c| if c.is_control() { ' ' } else { c })

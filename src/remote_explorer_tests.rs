@@ -251,7 +251,8 @@ fn remote_explorer_delete_key_confirms_and_removes_all_selected_files() {
         .map(|cell| cell.symbol())
         .collect();
     assert!(dialog.contains("Delete these 2 files or folders?"));
-    assert!(dialog.contains("last.txt") && dialog.contains("b/second.txt"));
+    let nested = format!("b{}second.txt", std::path::MAIN_SEPARATOR);
+    assert!(dialog.contains("last.txt") && dialog.contains(&nested));
     assert!(!crate::input_keyboard::handle_keyboard_event(
         &mut f.app,
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)

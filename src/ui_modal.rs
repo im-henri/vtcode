@@ -1071,7 +1071,7 @@ fn copy(app: &App, kind: Kind) -> Copy {
                     "Document   {}",
                     app.editor().map_or("Untitled".into(), document_name)
                 ),
-                format!("Folder     {}", if app.editor_uses_remote_files() { app.display_path(&app.explorer.root) }
+                format!("Folder     {}", if app.editor_uses_remote_files() { app.display_path_label(&app.explorer.root) }
                     else { app.local_file_base().display().to_string() }),
             ],
             help: "Relative paths are saved inside the current folder.".into(),
@@ -1118,7 +1118,7 @@ fn copy(app: &App, kind: Kind) -> Copy {
                 .map_or("Untitled".into(), |t| {
                     t.editor.file_path.as_ref().map_or_else(
                         || document_name(&t.editor).into(),
-                        |p| p.display().to_string(),
+                        |p| app.display_path_label(p),
                     )
                 })],
             help: "If you don't save, changes to this document will be lost.".into(),
@@ -1134,7 +1134,7 @@ fn copy(app: &App, kind: Kind) -> Copy {
             let mut context: Vec<_> = targets
                 .iter()
                 .take(3)
-                .map(|p| app.display_path(p))
+                .map(|p| app.display_path_label(p))
                 .collect();
             if count > 3 {
                 context.push(format!("… and {} more items", count - 3));
@@ -1159,13 +1159,13 @@ fn copy(app: &App, kind: Kind) -> Copy {
                     "From   {}",
                     app.confirm_move_source
                         .as_ref()
-                        .map_or(String::new(), |p| p.display().to_string())
+                        .map_or(String::new(), |p| app.display_path_label(p))
                 ),
                 format!(
                     "To     {}",
                     app.confirm_move_destination
                         .as_ref()
-                        .map_or(String::new(), |p| p.display().to_string())
+                        .map_or(String::new(), |p| app.display_path_label(p))
                 ),
             ],
             help: "The item will appear in the destination folder.".into(),
@@ -1175,7 +1175,7 @@ fn copy(app: &App, kind: Kind) -> Copy {
             let request = app.sc_discard_request.as_ref();
             let all = request.is_some_and(|request| request.all);
             let changes = request.map_or(&[][..], |request| request.changes.as_slice());
-            let mut context: Vec<_> = changes.iter().take(4).map(|file| file.path.clone()).collect();
+            let mut context: Vec<_> = changes.iter().take(4).map(|file| app.git_path_label(&file.path).into_owned()).collect();
             if changes.len() > 4 { context.push(format!("… and {} more files", changes.len() - 4)); }
             let mut help = if changes.iter().any(|file| file.staged) {
                 "Staged and unstaged edits to these files will be removed. ".to_string()
@@ -1197,7 +1197,7 @@ fn copy(app: &App, kind: Kind) -> Copy {
             context: app.sc_stage_all_commit_request.as_ref().map_or_else(
                 Vec::new,
                 |request| vec![
-                    format!("Folder     {}", request.root.display()),
+                    format!("Folder     {}", app.display_path_label(&request.root)),
                     format!("Message    {}", request.message.lines().next().unwrap_or_default()),
                 ],
             ),

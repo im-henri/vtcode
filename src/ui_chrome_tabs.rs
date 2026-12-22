@@ -1929,16 +1929,13 @@ pub(crate) fn draw_breadcrumb(f: &mut Frame, app: &mut App, area: Rect) {
             .as_deref()
             .is_some_and(|p| app.has_markdown_preview_for_path(p));
     let opening = editor.blame.opening.as_ref().map(|opening| &opening.file);
-    let path: String = match editor.file_path.as_ref().or(opening) {
-        Some(p) => {
-            let rel = p.strip_prefix(&app.explorer.root).unwrap_or(p);
-            rel.to_string_lossy().into_owned()
-        }
-        None => "untitled".to_owned(),
+    let labels = match editor.file_path.as_ref().or(opening) {
+        Some(p) => crate::remote::workspace::breadcrumb_labels(p, &app.explorer.root),
+        None => vec!["untitled".to_owned()],
     };
 
-    // Split path into components and join with " › "
-    let parts: Vec<&str> = path.split(['/', '\\']).collect();
+    // Join path components with " › "
+    let parts: Vec<&str> = labels.iter().map(String::as_str).collect();
     let dir_parts = if parts.len() > 1 {
         &parts[..parts.len() - 1]
     } else {
@@ -2188,6 +2185,10 @@ pub(crate) fn draw_breadcrumb(f: &mut Frame, app: &mut App, area: Rect) {
             .map_or(path_area.x, |&(x, _, _)| x);
         let dropdown_y = path_area.y + 1;
         let bc_items = &app.breadcrumb_dropdown_items;
+        let names: Vec<_> = bc_items
+            .iter()
+            .map(|(path, _)| crate::remote::workspace::name_label(path))
+            .collect();
         let dd_items: Vec<DropdownItem> = if app.breadcrumb_dropdown_loading {
             vec![DropdownItem::new("Loading…").disabled(true)]
         } else if bc_items.is_empty() {
@@ -2195,8 +2196,8 @@ pub(crate) fn draw_breadcrumb(f: &mut Frame, app: &mut App, area: Rect) {
         } else {
             bc_items
                 .iter()
-                .map(|(path, is_dir)| {
-                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+                .zip(&names)
+                .map(|((_, is_dir), name)| {
                     if *is_dir {
                         DropdownItem::new(name)
                             .icon("📁 ", app.colors.ui.folder_icon_color(app.colors.bg_menu))

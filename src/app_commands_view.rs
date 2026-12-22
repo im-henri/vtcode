@@ -480,7 +480,7 @@ impl App {
                         .enumerate()
                         .filter(|(i, _)| *i != self.active_tab)
                         .map(|(i, tab)| {
-                            let name = tab.editor.file_name().to_string();
+                            let name = tab.editor.file_display_name();
                             PaletteCommand {
                                 name: format!("Compare with: {name}"),
                                 shortcut: String::new(),

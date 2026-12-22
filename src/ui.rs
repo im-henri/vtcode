@@ -1151,9 +1151,7 @@ fn draw_overlays(f: &mut Frame, app: &mut App) {
         } else {
             app.dragging_explorer_path
                 .as_ref()
-                .and_then(|p| p.file_name())
-                .and_then(|n| n.to_str())
-                .map(ToString::to_string)
+                .map(|p| crate::remote::workspace::name_label(p).into_owned())
         };
         if let Some(name) = drag_name {
             let badge_text = format!(" ⇄ {name} ");

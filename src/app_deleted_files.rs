@@ -206,7 +206,7 @@ impl App {
         if recovered != 0 {
             self.notify_warn(format!(
                 "Unsaved edits from {} kept in Untitled",
-                path.display()
+                self.display_path_label(path)
             ));
         }
         true

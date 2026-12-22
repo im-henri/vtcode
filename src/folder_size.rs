@@ -672,11 +672,7 @@ pub(crate) fn describe_counts(summary: &Summary) -> String {
 
 impl crate::app::App {
     pub(crate) fn start_folder_size(&mut self, target: PathBuf) {
-        let label = self
-            .remote_workspace
-            .as_ref()
-            .and_then(|remote| remote.context_path(&target).ok())
-            .unwrap_or_else(|| target.display().to_string());
+        let label = self.copyable_path(&target);
         let progress = Arc::new(Progress::default());
         let worker_progress = Arc::clone(&progress);
         let sender = self.background.sender.clone();
@@ -728,7 +724,7 @@ impl crate::app::App {
         let name = self.folder_size.as_ref().map_or_else(String::new, |scan| {
             scan.target
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
+                .map(|_| crate::remote::workspace::name_label(&scan.target).into_owned())
                 .unwrap_or_else(|| scan.label.clone())
         });
         format!("Size: {name}")

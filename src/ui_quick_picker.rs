@@ -280,20 +280,17 @@ fn items(app: &App, kind: Kind, range: std::ops::Range<usize>) -> Vec<Item> {
             .skip(range.start)
             .take(range.len())
             .map(|path| {
-                let name = path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
+                use crate::remote::workspace::{name_label, path_label_in};
+                let name = name_label(path).into_owned();
                 let (icon, color) = crate::file_icons::for_path(path, &app.language_associations);
-                let relative = path.strip_prefix(&app.explorer.root).unwrap_or(path);
+                let root = &app.explorer.root;
                 Item {
                     name,
-                    detail: relative.display().to_string(),
-                    badge: relative
+                    detail: path_label_in(path, root),
+                    badge: path
                         .parent()
-                        .filter(|p| !p.as_os_str().is_empty())
-                        .map_or(String::new(), |p| p.display().to_string()),
+                        .filter(|p| p != root)
+                        .map_or(String::new(), |p| path_label_in(p, root)),
                     icon: icon.trim().into(),
                     color,
                 }
@@ -570,7 +567,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, kind: Kind) {
             .binary_open_prompt_path
             .as_deref()
             .unwrap_or_else(|| std::path::Path::new("File"));
-        let filename = path.file_name().unwrap_or_default().to_string_lossy();
+        let filename = crate::remote::workspace::name_label(path);
         f.render_widget(Block::default().style(Style::default().bg(bg)), rows[1]);
         text(
             f,
@@ -582,7 +579,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, kind: Kind) {
             text(
                 f,
                 Rect::new(rows[1].x, rows[1].y + 1, rows[1].width, 1),
-                ellipsis(&path.display().to_string(), rows[1].width as usize),
+                ellipsis(&app.display_path_label(path), rows[1].width as usize),
                 Style::default().fg(dim).bg(bg),
             );
         }

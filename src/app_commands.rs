@@ -1356,14 +1356,14 @@ impl App {
             }
             "copy_filename" => {
                 if let Some(ed) = self.editor() {
-                    let name = ed.file_name().to_string();
+                    let name = ed.file_display_name().into_owned();
                     let _ = crate::clipboard::set_text(&name); // Error OK: clipboard may be unavailable
                 }
             }
             "copy_filepath" => {
                 if let Some(ed) = self.editor() {
                     if let Some(path) = &ed.file_path {
-                        let path_str = path.display().to_string();
+                        let path_str = self.copyable_path(path);
                         let _ = crate::clipboard::set_text(&path_str); // Error OK: clipboard may be unavailable
                     } else {
                         self.notify("No file path to copy");
@@ -1373,11 +1373,7 @@ impl App {
             "copy_relative_path" => {
                 if let Some(ed) = self.editor() {
                     if let Some(path) = &ed.file_path {
-                        let root = &self.explorer.root;
-                        let relative = path.strip_prefix(root).map_or_else(
-                            |_| path.display().to_string(),
-                            |p| p.display().to_string(),
-                        );
+                        let relative = self.copyable_relative_path(path);
                         let _ = crate::clipboard::set_text(&relative); // Error OK: clipboard may be unavailable
                     } else {
                         self.notify("No file path to copy");
@@ -1414,7 +1410,7 @@ impl App {
             }
             "copy_path" => {
                 if let Some(path) = self.editor().and_then(|e| e.file_path.as_ref()) {
-                    let path_str = path.display().to_string();
+                    let path_str = self.copyable_path(path);
                     let _ = crate::clipboard::set_text(&path_str); // Error OK: clipboard may be unavailable
                 }
             }

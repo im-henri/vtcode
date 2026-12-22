@@ -324,11 +324,7 @@ impl crate::app::App {
             return;
         }
         let label = if targets.len() == 1 {
-            targets[0]
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
+            crate::remote::workspace::name_label(&targets[0]).into_owned()
         } else {
             format!("{} selected items", targets.len())
         };

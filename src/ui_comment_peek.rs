@@ -242,7 +242,7 @@ pub(crate) fn go(app: &mut App, forward: bool) {
         (Some(other), _) => {
             app.comment_peek = None;
             app.open_file(&other);
-            let name = other.file_name().unwrap_or_default().to_string_lossy();
+            let name = crate::remote::workspace::name_label(&other);
             app.notify(format!("Comments continue in {name}"));
         }
         (None, Some(file)) => {

@@ -237,7 +237,7 @@ pub(crate) fn draw_queue(f: &mut Frame, app: &mut App, area: Rect) {
                 .and_then(|name| name.to_str())
                 .unwrap_or(&file.path);
             let name_space = usize::from(width.saturating_sub(5));
-            let name = crate::ui_pickers::truncate_to_width(name, name_space);
+            let name = crate::ui_pickers::truncate_to_width(&app.git_path_label(name), name_space);
             let parent_space = name_space.saturating_sub(name.width());
             spans.push(Span::styled(name, style));
             if parent_space > 2
@@ -247,7 +247,10 @@ pub(crate) fn draw_queue(f: &mut Frame, app: &mut App, area: Rect) {
                 spans.push(Span::styled(
                     format!(
                         "  {}",
-                        crate::ui_pickers::truncate_to_width(parent, parent_space - 2)
+                        crate::ui_pickers::truncate_to_width(
+                            &app.git_path_label(parent),
+                            parent_space - 2
+                        )
                     ),
                     style.fg(theme.description_color(row_bg)),
                 ));
@@ -513,9 +516,13 @@ pub(crate) fn draw_inspector(f: &mut Frame, app: &mut App, area: Rect) {
     } else {
         "Index → Working Tree"
     };
-    let path = crate::ui_workspaces::escaped(&change.path);
+    let path = app.git_path_label(&change.path);
+    let path = crate::ui_workspaces::escaped(&path);
     let header = if let Some(old) = &change.original_path {
-        format!(" {} → {path}", crate::ui_workspaces::escaped(old))
+        format!(
+            " {} → {path}",
+            crate::ui_workspaces::escaped(&app.git_path_label(old))
+        )
     } else {
         format!(" {path}")
     };

@@ -181,7 +181,10 @@ impl App {
             }
             Err(error) => {
                 self.untracked_folders.folders.remove(&directory);
-                self.status_message = format!("Could not expand {} ({error})", directory.display());
+                self.status_message = format!(
+                    "Could not expand {} ({error})",
+                    self.git_path_label(&directory.to_string_lossy())
+                );
                 self.notify_warn(self.status_message.clone());
             }
         }

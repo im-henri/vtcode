@@ -234,7 +234,7 @@ impl App {
             self.refresh_source_control_for_navigation();
             self.refresh_git_line_status_async();
             if !shared.bg_loading {
-                self.status_message = format!("Opened: {}", self.display_path(&source.path));
+                self.status_message = format!("Opened: {}", self.display_path_label(&source.path));
             }
         }
         true

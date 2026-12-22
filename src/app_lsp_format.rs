@@ -294,7 +294,10 @@ impl App {
     ) {
         if let Some(path) = save.as_deref() {
             if let Err(error) = self.save_open_file_by_path(path) {
-                self.show_formatting_error(format!("Could not save {}: {error}", path.display()));
+                self.show_formatting_error(format!(
+                    "Could not save {}: {error}",
+                    self.display_path_label(path)
+                ));
                 return;
             }
         }

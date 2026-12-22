@@ -238,7 +238,20 @@ pub(crate) fn display_key(path: &Path) -> Option<String> {
     for part in path.components() {
         root.push(part.as_os_str());
         if marker {
-            let value = key_path(&root, path).ok()?.display();
+            let value = key_path(&root, path).ok()?;
+            let absolute = value.is_absolute();
+            let value = value.display();
+            // Absolute Windows paths are stored as /C:/folder.
+            let value = value
+                .strip_prefix('/')
+                .filter(|path| {
+                    let path = path.as_bytes();
+                    absolute
+                        && path.first().is_some_and(u8::is_ascii_alphabetic)
+                        && path.get(1) == Some(&b':')
+                        && path.get(2).is_none_or(|&byte| byte == b'/')
+                })
+                .unwrap_or(&value);
             let mut label = String::new();
             for ch in value.chars() {
                 if ch.is_control() {
@@ -255,6 +268,97 @@ pub(crate) fn display_key(path: &Path) -> Option<String> {
             .is_some_and(|value| value.starts_with("\0vtcode-remote-"));
     }
     None
+}
+/// A filename as people know it, for native paths and view keys alike.
+pub(crate) fn name_label(path: &Path) -> std::borrow::Cow<'_, str> {
+    display_name(path).map_or_else(
+        || path.file_name().unwrap_or_default().to_string_lossy(),
+        Into::into,
+    )
+}
+/// A location that never exposes a view key. Use App::display_path_label when
+/// the app is at hand: it can also name the folder on the remote machine.
+pub(crate) fn path_label(path: &Path) -> String {
+    display_key(path).unwrap_or_else(|| path.display().to_string())
+}
+/// Like path_label, but files inside `root` are named relative to it.
+pub(crate) fn path_label_in(path: &Path, root: &Path) -> String {
+    display_key(path).unwrap_or_else(|| {
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    })
+}
+/// Breadcrumb text, one label per component of the path below `root`. Keep the
+/// component count: clicks map a label's position back to its folder.
+pub(crate) fn breadcrumb_labels(path: &Path, root: &Path) -> Vec<String> {
+    let relative = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
+    relative
+        .split(['/', '\\'])
+        .map(|part| {
+            if !is_view_key(path) {
+                part.to_owned()
+            } else if part == "~host" {
+                "/".into()
+            } else {
+                relative_label(part)
+            }
+        })
+        .collect()
+}
+/// Decode a repository-relative path that came from a remote Git status.
+pub(crate) fn relative_label(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    if !path.contains('%') {
+        return path;
+    }
+    let Ok(bytes) = uncomponent(&path) else {
+        return path;
+    };
+    let mut label = String::with_capacity(bytes.len());
+    for ch in String::from_utf8_lossy(&bytes).chars() {
+        if ch.is_control() {
+            label.extend(ch.escape_default());
+        } else {
+            label.push(ch);
+        }
+    }
+    label
+}
+/// Remove internal path spellings from finished messages. Errors can embed a
+/// path at any depth, including text written by an older remote server.
+pub(crate) fn plain_message(mut text: String) -> String {
+    const MARKER: &str = "\0vtcode-remote-";
+    while let Some(marker) = text.find(MARKER) {
+        let before = &text[..marker];
+        let start = before
+            .strip_suffix("C:\\")
+            .or_else(|| before.strip_suffix('/'))
+            .unwrap_or(before)
+            .len();
+        let rest = &text[marker + MARKER.len()..];
+        let id = rest
+            .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_')
+            .unwrap_or(rest.len());
+        let separator = usize::from(rest[id..].starts_with(['/', '\\']));
+        text.replace_range(start..marker + MARKER.len() + id + separator, "");
+    }
+    if text.contains(r"\\?\") {
+        text = text.replace(r"\\?\UNC\", r"\\");
+        let mut from = 0;
+        while let Some(offset) = text[from..].find(r"\\?\") {
+            let start = from + offset;
+            let tail = &text.as_bytes()[start + 4..];
+            if tail.first().is_some_and(u8::is_ascii_alphabetic) && tail.get(1) == Some(&b':') {
+                text.replace_range(start..start + 4, "");
+                from = start;
+            } else {
+                from = start + 4;
+            }
+        }
+    }
+    text
 }
 fn key_path(root: &Path, key: &Path) -> io::Result<RemotePath> {
     let relative = key
@@ -689,7 +793,17 @@ impl Workspace {
         if !self.root_unicode {
             return self.display_path(key);
         }
-        let root = &self.client.hello().root;
+        // Windows servers report their canonical root with an extended prefix.
+        let root = plain_message(self.client.hello().root.clone());
+        if text.is_empty() && !path.is_absolute() {
+            // Name the workspace folder without a trailing separator.
+            let name = root.trim_end_matches(['/', '\\']);
+            return Ok(if name.is_empty() || name.ends_with(':') {
+                root
+            } else {
+                name.to_owned()
+            });
+        }
         if root.starts_with('/') {
             Ok(if path.is_absolute() {
                 path.display()

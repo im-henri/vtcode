@@ -702,7 +702,7 @@ impl App {
         let deferred_preview = preview && self.enable_preview_tabs && !candidates.is_empty();
         #[cfg(windows)]
         let preview = preview && !deferred_preview;
-        self.status_message = format!("Loading: {}...", self.display_path(&open_path));
+        self.status_message = format!("Loading: {}...", self.display_path_label(&open_path));
         let tab = Tab::new_file(editor);
         if let Some(zone) = split {
             self.open_tab_in_split(tab, zone);

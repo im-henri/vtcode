@@ -654,11 +654,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         inner.width.saturating_sub(pad * 2),
         inner.height.saturating_sub(1),
     );
-    let repository = app
-        .source_control_root()
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
+    let repository = crate::remote::workspace::name_label(app.source_control_root());
     single(
         f,
         Rect::new(body.x, body.y, body.width, body.height.min(1)),

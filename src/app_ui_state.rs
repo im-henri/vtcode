@@ -128,7 +128,7 @@ impl App {
                 .map(|tab| crate::background::ProblemsFileTarget {
                     navigation_id: tab.editor.navigation_id,
                     file_path: tab.editor.file_path.clone(),
-                    file_name: tab.editor.file_name().to_string(),
+                    file_name: tab.editor.file_display_name().into_owned(),
                     content_version: tab.editor.content_version,
                     len_bytes: tab.editor.rope.len_bytes(),
                     line_count: tab.editor.rope.len_lines(),
@@ -161,7 +161,7 @@ impl App {
                 || file.line_count != editor.rope.len_lines()
                 || file.file_path.as_ref().map(|path| path.as_os_str())
                     != editor.file_path.as_ref().map(|path| path.as_os_str())
-                || file.file_name != editor.file_name()
+                || file.file_name != editor.file_display_name()
             {
                 return false;
             }
@@ -187,7 +187,7 @@ impl App {
             .filter(|tab| !tab.editor.large_file_mode && !tab.editor.bg_loading)
             .map(|tab| {
                 (
-                    tab.editor.file_name().to_string(),
+                    tab.editor.file_display_name().into_owned(),
                     tab.editor.rope.clone(),
                     tab.editor.navigation_id,
                 )
@@ -947,7 +947,7 @@ impl App {
     pub(crate) fn show_save_error(&mut self, message: impl Into<String>) {
         self.save_conflict = None;
         self.modal.kind = None;
-        let message = message.into();
+        let message = crate::remote::workspace::plain_message(message.into());
         if self.workspace_visible {
             self.notify_error(message.clone());
         } else {
@@ -958,7 +958,8 @@ impl App {
     }
 
     fn notify_level(&mut self, msg: impl Into<String>, level: NotifyLevel) {
-        let msg = msg.into();
+        // Errors from any layer can carry a path; never show an internal one.
+        let msg = crate::remote::workspace::plain_message(msg.into());
         self.notification_history.push((
             msg,
             level,
@@ -1348,12 +1349,7 @@ impl App {
     fn compare_path_label(&self, path: Option<&Path>, fallback: &str) -> String {
         path.map_or_else(
             || fallback.to_string(),
-            |path| {
-                path.strip_prefix(&self.explorer.root)
-                    .unwrap_or(path)
-                    .to_string_lossy()
-                    .replace('\\', "/")
-            },
+            |path| crate::app_chat_files::file_label(path, &self.explorer.root),
         )
     }
 

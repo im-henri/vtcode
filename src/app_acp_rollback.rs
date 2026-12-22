@@ -1177,7 +1177,7 @@ impl App {
             {
                 return Some(format!(
                     "{} has unsaved edits, is read-only, or has a pending save. No files were changed.",
-                    path.display()
+                    self.display_path_label(path)
                 ));
             }
         }
@@ -1594,7 +1594,7 @@ impl App {
                     );
                     for (path, count) in files {
                         add(
-                            format!("● {}", path.display()),
+                            format!("● {}", self.git_path_label(&path.to_string_lossy())),
                             format!("{count} pending chunks"),
                             ChatAction::Picker(Picker::ChangedFile(path.to_path_buf())),
                         );
@@ -1610,7 +1610,7 @@ impl App {
                 Picker::ChangedFile(path) => {
                     add(
                         "Accept file".into(),
-                        path.display().to_string(),
+                        self.git_path_label(&path.to_string_lossy()).into_owned(),
                         resolve(Selection::File(path.clone()), true),
                     );
                     add(
@@ -1662,7 +1662,8 @@ impl App {
                                     chunk.line,
                                     chunk.preview
                                 ),
-                                edit.path.display().to_string(),
+                                self.git_path_label(&edit.path.to_string_lossy())
+                                    .into_owned(),
                                 ChatAction::Picker(Picker::ChangeChunk(*id, i)),
                             );
                         }
@@ -1738,7 +1739,7 @@ impl App {
                         .collect();
                     for path in paths {
                         add(
-                            path.display().to_string(),
+                            self.git_path_label(&path.to_string_lossy()).into_owned(),
                             "Affected file".into(),
                             ChatAction::Picker(Picker::ChangedFile(path)),
                         );

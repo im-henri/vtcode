@@ -472,7 +472,7 @@ pub(super) fn workspace_lines(app: &App) -> Vec<(String, String)> {
     {
         let editor = &tab.editor;
         lines.extend([
-            ("Name".into(), editor.file_name().to_string()),
+            ("Name".into(), editor.file_display_name().into_owned()),
             ("Lines".into(), editor.line_count().to_string()),
             (
                 "Text size (UTF-8)".into(),

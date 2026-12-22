@@ -149,6 +149,38 @@ fn nested_directory_rename_commits_from_keyboard_context_menu_and_clicking_away(
 }
 
 #[test]
+fn remote_rename_edits_the_real_name_instead_of_its_encoded_key() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("100% old~"), "text").unwrap();
+    let workspace =
+        workspace::Workspace::new(connection(directory.path(), Arc::default(), Arc::default()));
+    let mut app = app_for_workspace(&workspace);
+    let begin = |app: &mut crate::app::App| {
+        app.explorer_context_target = Some(workspace.target_key("100% old~").unwrap());
+        let rename = app
+            .explorer_context_menu_items()
+            .iter()
+            .position(|&label| label == "Rename")
+            .unwrap();
+        app.execute_explorer_context(rename);
+        assert_eq!(app.rename.query, "100% old~");
+    };
+    begin(&mut app);
+    key(&mut app, KeyCode::Enter);
+    assert!(!app.rename.active && !app.bg_filesystem_action_running);
+    assert!(directory.path().join("100% old~").is_file());
+
+    begin(&mut app);
+    key(&mut app, KeyCode::End);
+    key(&mut app, KeyCode::Char('2'));
+    key(&mut app, KeyCode::Enter);
+    app.wait_for_background(Duration::from_secs(5), |app| {
+        !app.bg_filesystem_action_running
+    });
+    assert!(directory.path().join("100% old~2").is_file());
+}
+
+#[test]
 fn remote_rename_reports_a_busy_file_operation_and_keeps_the_name_for_retry() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::create_dir(directory.path().join("original")).unwrap();

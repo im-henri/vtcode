@@ -939,7 +939,7 @@ impl App {
         self.context_menu_items = roots
             .iter()
             .map(|root| {
-                let path = self.display_path(root);
+                let path = self.display_path_label(root);
                 let name = path
                     .rsplit(['/', '\\'])
                     .find(|part| !part.is_empty())

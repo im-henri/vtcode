@@ -713,7 +713,7 @@ pub(crate) fn sidebar(app: &mut App, x: u16, y: u16) {
                         app.remote_workspace
                             .as_ref()
                             .and_then(|remote| remote.context_path(&path).ok())
-                            .unwrap_or_else(|| path.display().to_string()),
+                            .unwrap_or_else(|| crate::remote::workspace::path_label(&path)),
                         u64::from(loc.range.start.line) + 1
                     )),
                 );

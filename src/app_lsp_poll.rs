@@ -591,7 +591,7 @@ pub(crate) fn poll_lsp_until(app: &mut App, needs_redraw: &mut bool, deadline: s
                     .uri
                     .to_file_path()
                     .ok()
-                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+                    .map(|p| crate::remote::workspace::name_label(&p).into_owned());
                 // Find tab index for this file if it's open
                 let file_path = sym.location.uri.to_file_path().ok();
                 let tab_index = file_path.as_ref().and_then(|fp| {
@@ -655,11 +655,7 @@ pub(crate) fn poll_lsp_until(app: &mut App, needs_redraw: &mut bool, deadline: s
         app.call_hierarchy_results.clear();
         for call in &calls {
             let path = call.from.uri.to_file_path().unwrap_or_default();
-            let file_name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_string();
+            let file_name = crate::remote::workspace::name_label(&path).into_owned();
             app.call_hierarchy_results
                 .push(crate::app::CallHierarchyEntry {
                     name: call.from.name.clone(),
@@ -679,11 +675,7 @@ pub(crate) fn poll_lsp_until(app: &mut App, needs_redraw: &mut bool, deadline: s
         app.call_hierarchy_results.clear();
         for call in &calls {
             let path = call.to.uri.to_file_path().unwrap_or_default();
-            let file_name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_string();
+            let file_name = crate::remote::workspace::name_label(&path).into_owned();
             app.call_hierarchy_results
                 .push(crate::app::CallHierarchyEntry {
                     name: call.to.name.clone(),
@@ -823,11 +815,7 @@ pub(crate) fn poll_lsp_until(app: &mut App, needs_redraw: &mut bool, deadline: s
         app.type_hierarchy_results.clear();
         for item in &items {
             let path = item.uri.to_file_path().unwrap_or_default();
-            let file_name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_string();
+            let file_name = crate::remote::workspace::name_label(&path).into_owned();
             app.type_hierarchy_results
                 .push(crate::app::CallHierarchyEntry {
                     name: item.name.clone(),
@@ -847,11 +835,7 @@ pub(crate) fn poll_lsp_until(app: &mut App, needs_redraw: &mut bool, deadline: s
         app.type_hierarchy_results.clear();
         for item in &items {
             let path = item.uri.to_file_path().unwrap_or_default();
-            let file_name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_string();
+            let file_name = crate::remote::workspace::name_label(&path).into_owned();
             app.type_hierarchy_results
                 .push(crate::app::CallHierarchyEntry {
                     name: item.name.clone(),

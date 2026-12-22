@@ -25,7 +25,7 @@ impl App {
         }
         self.status_message = format!(
             "{} changed on disk; your unsaved edits are preserved.",
-            self.display_path(path)
+            self.display_path_label(path)
         );
         self.notify_warn(self.status_message.clone());
         true
@@ -356,7 +356,7 @@ impl App {
                 if self.remote_change_warnings.insert(path.clone()) {
                     self.notify_warn(format!(
                         "Could not check {}: {error}",
-                        self.display_path(&path)
+                        self.display_path_label(&path)
                     ));
                     return true;
                 }

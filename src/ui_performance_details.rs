@@ -254,7 +254,7 @@ fn entries(monitor: &ActivityMonitor, section: Section, now: Instant) -> Vec<Ent
 }
 
 fn clean_path(path: &Path) -> String {
-    path.to_string_lossy()
+    crate::remote::workspace::path_label(path)
         .chars()
         .map(|ch| {
             if ch.is_control() {
@@ -1046,7 +1046,12 @@ fn task_line(
     };
     let action_width = UnicodeWidthStr::width(action.as_str());
     let (action, name) = if let Some(path) = entry.path.filter(|_| room >= action_width + 5) {
-        let path = path.strip_prefix(root).unwrap_or(path);
+        // A view key must stay whole to be decoded; its label is relative.
+        let path = if crate::remote::workspace::is_view_key(path) {
+            path
+        } else {
+            path.strip_prefix(root).unwrap_or(path)
+        };
         (
             action,
             format!(
@@ -1342,7 +1347,13 @@ fn draw_list(f: &mut Frame, app: &mut App, body: Rect, p: Palette, now: Instant)
         };
         let path = entry
             .path
-            .map(|path| clean_path(path.strip_prefix(&app.explorer.root).unwrap_or(path)))
+            .map(|path| {
+                if crate::remote::workspace::is_view_key(path) {
+                    clean_path(path)
+                } else {
+                    clean_path(path.strip_prefix(&app.explorer.root).unwrap_or(path))
+                }
+            })
             .unwrap_or_else(|| {
                 if entry.count > 1 {
                     format!("{} tasks", entry.count)

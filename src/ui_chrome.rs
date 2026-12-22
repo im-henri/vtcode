@@ -1174,12 +1174,10 @@ fn draw_explorer_impl(f: &mut Frame, app: &mut App, area: Rect, indexed_selectio
     }
 
     // Folder name header
-    let folder_name = app
-        .explorer
-        .root
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("Folder");
+    let folder_name = match crate::remote::workspace::name_label(&app.explorer.root) {
+        name if name.is_empty() => "Folder".into(),
+        name => name,
+    };
     let ws_hovered = app.mouse_row == tree_area.y
         && app.mouse_col >= tree_area.x
         && app.mouse_col < tree_area.x + tree_area.width;

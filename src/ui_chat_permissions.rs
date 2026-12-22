@@ -81,7 +81,7 @@ pub(super) fn request_summary(app: &App) -> (String, String) {
     }
     if let Some(tool) = tool {
         for location in &tool.locations {
-            parts.push(app.display_path(&location.path));
+            parts.push(app.display_path_label(&location.path));
         }
         for content in &tool.content {
             if let p::ToolCallContent::Content(content) = content {

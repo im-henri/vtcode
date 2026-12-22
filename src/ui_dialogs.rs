@@ -572,7 +572,7 @@ pub(crate) fn draw_lsp_references(f: &mut Frame, app: &App) {
                 .uri
                 .to_file_path()
                 .ok()
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+                .map(|p| crate::remote::workspace::name_label(&p).into_owned());
             match file_name {
                 Some(name) => {
                     let _ = write!(

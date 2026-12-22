@@ -34,26 +34,7 @@ pub(crate) fn cwd(app: &App) -> PathBuf {
 
 pub(crate) fn label(app: &App, path: &Path) -> String {
     if crate::remote::workspace::is_view_key(path) {
-        let mut label = app.display_path_label(path);
-        if let Some(remote) = app.remote_workspace.as_ref() {
-            // The server sends its canonical Windows path. Convert the common
-            // drive and UNC prefixes for display without touching local disk.
-            if remote.windows_paths() {
-                if let Some(rest) = label.strip_prefix(r"\\?\UNC\") {
-                    label = format!(r"\\{rest}");
-                } else if let Some(rest) = label.strip_prefix(r"\\?\")
-                    && rest.as_bytes().get(1..3) == Some(b":\\")
-                {
-                    label = rest.to_owned();
-                }
-                if label.len() > 3 && label.ends_with('\\') {
-                    label.pop();
-                }
-            } else if label.len() > 1 && label.ends_with('/') {
-                label.pop();
-            }
-        }
-        label
+        app.display_path_label(path)
     } else {
         app.display_path_label(&crate::portable::filesystem_spelling(path))
     }

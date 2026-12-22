@@ -1852,7 +1852,7 @@ fn draw_inline_diff_body(f: &mut Frame, app: &mut App, area: Rect) {
     };
     let title = format!(
         "{base} → {target}{unsaved}  • Inline Diff: {}",
-        editor.file_name()
+        editor.file_display_name()
     );
     draw_diff_header(f, app, layout.title_area, &title, false);
 

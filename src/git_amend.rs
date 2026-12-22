@@ -263,7 +263,7 @@ impl App {
             let remote = self.remote_workspace.clone();
             let repository = remote
                 .as_ref()
-                .and_then(|remote| remote.display_path(&root).ok())
+                .and_then(|remote| remote.context_path(&root).ok())
                 .unwrap_or_else(|| root.display().to_string());
             self.amend_commits.insert(
                 view,

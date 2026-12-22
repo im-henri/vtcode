@@ -2737,7 +2737,7 @@ fn diff_rows(
             rows,
             format!(
                 "  ↗ {} · Review",
-                diff.path.file_name().unwrap_or_default().to_string_lossy()
+                crate::remote::workspace::name_label(&diff.path)
             ),
             c.ui.fg_chat_edited_file,
             Some(ChatAction::Review(Arc::new(diff.clone()))),
@@ -2774,7 +2774,7 @@ fn diff_rows(
         Span::styled(
             format!(
                 "  ↗ {}  ",
-                clean(&diff.path.file_name().unwrap_or_default().to_string_lossy())
+                clean(&crate::remote::workspace::name_label(&diff.path))
             ),
             Style::default().fg(c.ui.fg_chat_edited_file),
         ),

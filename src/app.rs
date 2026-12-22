@@ -2403,7 +2403,7 @@ impl App {
                     if saving && completed == total {
                         self.status_message = format!(
                             "Saving {} · upload complete, waiting for disk",
-                            self.display_path(&path)
+                            self.display_path_label(&path)
                         );
                         continue;
                     }
@@ -2415,7 +2415,7 @@ impl App {
                     self.status_message = format!(
                         "{} {} · {:.1}/{:.1} MiB ({percent}%)",
                         if saving { "Saving" } else { "Opening" },
-                        self.display_path(&path),
+                        self.display_path_label(&path),
                         completed as f64 / 1_048_576.0,
                         total as f64 / 1_048_576.0
                     );
@@ -2626,11 +2626,7 @@ impl App {
                             && self.rename.placeholder_active
                             && let Some(path) = self.rename.target.clone()
                         {
-                            let name = path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned();
+                            let name = crate::remote::workspace::name_label(&path).into_owned();
                             self.explorer.insert_remote_placeholder(
                                 path,
                                 name,
@@ -3362,7 +3358,7 @@ impl App {
                             self.explorer_line_count_cache.remove(&change.path);
                             self.notify_warn(format!(
                                 "File deleted externally: {}",
-                                change.path.display()
+                                self.display_path_label(&change.path)
                             ));
                             if self.compare_base_path.as_ref() == Some(&change.path) {
                                 self.compare_diff_base_revision = None;
@@ -3861,7 +3857,7 @@ impl App {
                             self.desks.sync_stamp = None;
                         }
                         has_visual_changes = true;
-                        self.status_message = format!("Opened: {}", self.display_path(&path));
+                        self.status_message = format!("Opened: {}", self.display_path_label(&path));
                         if applied_file
                             && self.editor().and_then(|editor| editor.file_path.as_ref())
                                 == Some(&path)
@@ -3882,9 +3878,7 @@ impl App {
                         } else if loaded_large_file_mode {
                             self.notify(format!(
                                 "Large file mode: rich features paused for {}",
-                                path.file_name()
-                                    .and_then(|name| name.to_str())
-                                    .unwrap_or("file")
+                                crate::remote::workspace::name_label(&path)
                             ));
                         }
                         self.start_pending_git_compare_for_path(&path);
@@ -4046,11 +4040,13 @@ impl App {
                         }
                         if recovered_unsaved {
                             self.queue_file_disk_checks(std::iter::once(path.clone()));
-                            self.status_message =
-                                format!("Restored unsaved content: {}", path.display());
+                            self.status_message = format!(
+                                "Restored unsaved content: {}",
+                                self.display_path_label(&path)
+                            );
                             self.notify_warn(format!(
                                 "Restored unsaved content; disk file is unavailable: {}",
-                                path.display()
+                                self.display_path_label(&path)
                             ));
                         } else {
                             self.status_message = format!("Error: {error}");
@@ -4061,11 +4057,13 @@ impl App {
                         if self.pending_git_compare_path.as_ref() == Some(&path) {
                             self.clear_diff_state();
                         }
-                        self.status_message =
-                            format!("Session file unavailable: {}", path.display());
+                        self.status_message = format!(
+                            "Session file unavailable: {}",
+                            self.display_path_label(&path)
+                        );
                         self.notify_warn(format!(
                             "Session file no longer exists: {}",
-                            path.display()
+                            self.display_path_label(&path)
                         ));
                     }
                 }
@@ -4145,7 +4143,7 @@ impl App {
                                 if self.remote_change_warnings.insert(path.clone()) {
                                     self.notify_error(format!(
                                         "Could not reload {}: {error}",
-                                        self.display_path(&path)
+                                        self.display_path_label(&path)
                                     ));
                                 }
                             }
@@ -5239,7 +5237,7 @@ impl App {
             }
             let was_placeholder = tab.editor.save_content_error().is_some();
             if tab.editor.apply_reloaded_file(loaded.clone()) {
-                file_reload_names.push(tab.editor.file_name().to_string());
+                file_reload_names.push(tab.editor.file_display_name().into_owned());
                 applied = true;
             }
             if was_placeholder || loaded.encoding == "Binary" {
@@ -6165,7 +6163,7 @@ impl App {
                     let s = rope.line(i).to_string();
                     lines.push(s.trim_end_matches(['\n', '\r']).to_owned());
                 }
-                let file_path = tab.editor.file_name().to_string();
+                let file_path = tab.editor.file_display_name().into_owned();
                 self.peek_definition = Some(PeekDefinition {
                     lines,
                     file_path,

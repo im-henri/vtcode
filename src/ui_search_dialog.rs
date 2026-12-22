@@ -889,11 +889,7 @@ pub(crate) fn draw_global_search(f: &mut Frame, app: &mut App) {
         let bg = row_style.bg.unwrap_or(popup_bg);
         let fg = row_style.fg.unwrap_or(popup_fg);
 
-        let file_name = result
-            .file_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("?");
+        let file_name = crate::remote::workspace::name_label(&result.file_path);
         let line_prefix = format!("{file_name}:{} ", result.line_num);
 
         let entry_area = Rect::new(inner.x, y, inner.width, 1);

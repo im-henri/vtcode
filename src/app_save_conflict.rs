@@ -100,7 +100,7 @@ impl App {
     pub(crate) fn save_conflict_path(&self) -> Option<String> {
         self.save_conflict
             .as_ref()
-            .map(|conflict| self.display_path(&conflict.target.path))
+            .map(|conflict| self.display_path_label(&conflict.target.path))
     }
     fn conflict_editor(&self, target: &Target) -> Option<&crate::editor::Editor> {
         if target.generation != self.workspace_generation {
@@ -127,7 +127,7 @@ impl App {
             || error.kind() == io::ErrorKind::AlreadyExists;
         self.show_save_error(format!(
             "Could not save {}: {error}",
-            self.display_path(path)
+            self.display_path_label(path)
         ));
         let target = Target {
             path: path.to_owned(),

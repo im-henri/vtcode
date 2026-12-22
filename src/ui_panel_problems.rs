@@ -300,7 +300,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, area: Rect) {
                 let Some((path, diagnostic)) = diagnostics.next() else {
                     break;
                 };
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let name = crate::remote::workspace::name_label(path);
                 let icon = format!(" {} ", crate::lsp::severity_icon(diagnostic.severity));
                 let location = format!("{name}:{} ", diagnostic.line + 1);
                 let message = diagnostic.message.lines().next().unwrap_or_default();

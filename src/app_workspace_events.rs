@@ -229,14 +229,8 @@ impl App {
             if !change.exists {
                 if self.close_deleted_file_tabs(&change.path, false) {
                     has_visual_changes = true;
-                    deleted_names.push(
-                        change
-                            .path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
+                    deleted_names
+                        .push(crate::remote::workspace::name_label(&change.path).into_owned());
                 }
                 continue;
             }

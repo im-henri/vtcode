@@ -940,7 +940,7 @@ impl App {
         if conflict {
             self.remote_connection.conflicts += 1;
             self.remote_change_warnings.insert(check.path.clone());
-            self.notify_warn(format!("{} changed or is unavailable after reconnecting. Your local edits are preserved; compare before saving.", self.display_path(&check.path)));
+            self.notify_warn(format!("{} changed or is unavailable after reconnecting. Your local edits are preserved; compare before saving.", self.display_path_label(&check.path)));
         }
         self.recheck_deferred_remote_file(&check.path);
         self.complete_remote_reconnect_if_ready();

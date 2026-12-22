@@ -2082,7 +2082,7 @@ pub(crate) fn expand(cx: &Ctx<'_, '_>, s: &str) -> String {
     let file = || -> String {
         cx.editor()
             .and_then(|ed| ed.file_path.as_ref())
-            .map(|p| p.display().to_string())
+            .map(|p| crate::remote::workspace::path_label(p))
             .unwrap_or_default()
     };
     let word = |big: bool| -> String {

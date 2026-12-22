@@ -410,12 +410,7 @@ pub(crate) fn handle_explorer_key(app: &mut App, code: KeyCode, modifiers: KeyMo
                     || !app.explorer_multi_selected.is_empty()) =>
         {
             if let Some(entry) = app.explorer.entries.get(app.explorer.selected) {
-                let initial = entry
-                    .path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("")
-                    .to_string();
+                let initial = crate::remote::workspace::name_label(&entry.path).into_owned();
                 app.begin_rename(entry.path.clone(), initial, true, false);
             }
         }

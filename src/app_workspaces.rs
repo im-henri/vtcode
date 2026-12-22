@@ -380,7 +380,8 @@ impl App {
                 )
                 .into_owned()
             },
-            path: crate::ui_workspaces::escaped(&app.display_path(&app.explorer.root)).into_owned(),
+            path: crate::ui_workspaces::escaped(&app.display_path_label(&app.explorer.root))
+                .into_owned(),
             active,
             unread: app.workspace_activity.unread,
             attention: app.workspace_activity.attention

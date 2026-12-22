@@ -31,6 +31,74 @@ fn remote_tab(workspace: &Workspace, bytes: &[u8]) -> Tab {
     Tab::new_file(editor)
 }
 
+fn screen(app: &mut App) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+    let frame = terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+    frame
+        .buffer
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect()
+}
+
+#[test]
+fn remote_dialogs_breadcrumbs_and_messages_never_show_view_keys() {
+    let workspace = workspace();
+    let key = |path: &str| workspace.view_key(&RemotePath::new(path.into()).unwrap());
+    let mut app = App::test_new();
+    app.explorer.root = workspace.view_root.clone();
+    app.remote_workspace = Some(workspace.clone());
+    app.tabs = vec![remote_tab(&workspace, b"100%/old~dir/part:one.rs")];
+    app.active_tab = 0;
+
+    let text = screen(&mut app);
+    assert!(text.contains("100% › old~dir"), "{text}");
+    assert!(!text.contains("vtcode-remote-") && !text.contains('\0'));
+
+    app.request_explorer_move(key("src/part:one.rs"), key("lib/part:one.rs"));
+    let text = screen(&mut app);
+    assert!(text.contains("From   /repo/src/part:one.rs"), "{text}");
+    assert!(text.contains("To     /repo/lib/part:one.rs"), "{text}");
+    assert!(!text.contains("vtcode-remote-") && !text.contains('\0'));
+
+    app.notify_error(format!(
+        "Cannot read {}: denied",
+        key("src/plain.rs").display()
+    ));
+    let message = &app.notification_history.last().unwrap().0;
+    assert_eq!(
+        message.replace('\\', "/"),
+        "Cannot read repo/src/plain.rs: denied"
+    );
+
+    let path = key("src/part:one.rs");
+    assert_eq!(app.copyable_path(&path), "/repo/src/part:one.rs");
+    assert_eq!(app.copyable_relative_path(&path), "src/part:one.rs");
+    assert_eq!(app.display_path_label(&workspace.view_root), "/repo");
+    assert_eq!(app.git_path_label(r"src\old%7e.rs"), "src/old~.rs");
+    app.remote_workspace = None;
+    assert_eq!(app.git_path_label("src/old%7e.rs"), "src/old%7e.rs");
+    // A key stays readable after its connection is gone.
+    assert_eq!(app.display_path_label(&path), "src/part:one.rs");
+}
+
+#[test]
+fn messages_drop_windows_extended_prefixes_but_keep_other_text() {
+    use crate::remote::workspace::plain_message;
+    for (text, expected) in [
+        (r"Moved: \\?\C:\work\a.rs", r"Moved: C:\work\a.rs"),
+        (
+            r"\\?\UNC\server\share\a.rs: denied",
+            r"\\server\share\a.rs: denied",
+        ),
+        (r"Invalid regex: \\?\d+", r"Invalid regex: \\?\d+"),
+        ("Saved 100%25.rs", "Saved 100%25.rs"),
+    ] {
+        assert_eq!(plain_message(text.into()), expected);
+    }
+}
+
 #[test]
 fn remote_tab_names_decode_all_reserved_punctuation_once() {
     let workspace = workspace();

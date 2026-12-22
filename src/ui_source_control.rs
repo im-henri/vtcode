@@ -776,11 +776,11 @@ fn draw_repository_headers(f: &mut Frame, app: &mut App, area: Rect) -> Rect {
         let expanded = active && app.repositories.expanded;
         let total = repo.change_count(app.sc_visibility);
         let suffix = format!(" ({total})");
-        let name = repo
-            .root
-            .file_name()
-            .unwrap_or(repo.root.as_os_str())
-            .to_string_lossy();
+        let name = if repo.root.file_name().is_some() {
+            crate::remote::workspace::name_label(&repo.root)
+        } else {
+            repo.root.to_string_lossy()
+        };
         let available = area.width.saturating_sub(close_width) as usize;
         let prefix_width = if count > 1 { 3 } else { 1 };
         let active_label = " Active ";
@@ -966,7 +966,7 @@ fn draw_sc_repository_failure(f: &mut Frame, app: &mut App, area: Rect) {
     let path = app
         .remote_workspace
         .as_ref()
-        .and_then(|remote| remote.display_path(&error.root).ok())
+        .and_then(|remote| remote.context_path(&error.root).ok())
         .unwrap_or_else(|| {
             let path = error.root.to_string_lossy();
             #[cfg(windows)]
@@ -1042,11 +1042,12 @@ fn draw_sc_repository_state(f: &mut Frame, app: &mut App, area: Rect, missing: b
             && area.height > 1
             && let Some(root) = &app.repositories.loading_root
         {
-            let name = root
-                .file_name()
-                .map(std::path::Path::new)
-                .unwrap_or(root.as_path());
-            let name = app.display_path(name);
+            let name = if root.file_name().is_some() {
+                crate::ui_workspaces::escaped(&crate::remote::workspace::name_label(root))
+                    .into_owned()
+            } else {
+                app.display_path_label(root)
+            };
             let name = if app.cached_git_branch.is_empty() {
                 name
             } else {
@@ -1118,7 +1119,7 @@ fn draw_sc_repository_state(f: &mut Frame, app: &mut App, area: Rect, missing: b
         } else {
             "All Git repositories are closed."
         };
-        let path = parent.map_or(String::new(), |path| path.display().to_string());
+        let path = parent.map_or(String::new(), |path| app.display_path_label(path));
         f.render_widget(
             Paragraph::new(format!("{message}\n{path}"))
                 .style(Style::default().fg(app.colors.ui.sidebar_text_color(app.colors.bg_sidebar)))
@@ -1532,6 +1533,7 @@ fn draw_sc_changes_panel(f: &mut Frame, app: &mut App, area: Rect) {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(&file.path);
+        let file_name = &app.git_path_label(file_name);
         let expanded_parent = (file.status == '?' && !file.directory)
             .then(|| app.source_control_expanded_parent(path))
             .flatten();
@@ -1539,10 +1541,14 @@ fn draw_sc_changes_panel(f: &mut Frame, app: &mut App, area: Rect) {
             .and_then(|folder| path.strip_prefix(folder).ok())
             .unwrap_or(path);
         let parent = display_path.parent().and_then(|p| p.to_str()).unwrap_or("");
-        let moved_path = file
-            .original_path
-            .as_ref()
-            .map(|old| format!("{old} → {}", file.path));
+        let parent = &app.git_path_label(parent);
+        let moved_path = file.original_path.as_ref().map(|old| {
+            format!(
+                "{} → {}",
+                app.git_path_label(old),
+                app.git_path_label(&file.path)
+            )
+        });
         let parent = moved_path.as_deref().unwrap_or(parent);
         let (icon, icon_color) = if file.directory {
             ("📁", app.colors.ui.folder_icon_color(row_bg))
@@ -1811,7 +1817,7 @@ pub(crate) fn draw_action_tooltip(f: &mut Frame, app: &App) {
         crate::ui_widgets::Tooltip::hover(
             vec![
                 Line::raw("Close Repository"),
-                Line::raw(app.display_path(root)),
+                Line::raw(app.display_path_label(root)),
             ],
             &app.colors,
         )
@@ -1832,7 +1838,7 @@ pub(crate) fn draw_action_tooltip(f: &mut Frame, app: &App) {
             } else {
                 "Switch to repository"
             }),
-            Line::raw(app.display_path(root)),
+            Line::raw(app.display_path_label(root)),
         ];
         if active && app.repositories.open_count() > 1 {
             lines.push(Line::raw(if app.repositories.expanded {

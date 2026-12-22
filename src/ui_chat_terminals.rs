@@ -244,12 +244,12 @@ pub(super) fn draw_row(f: &mut Frame, app: &mut App, rect: Rect, row: &TerminalR
         Part::Directory => Some(format!(
             "  {}",
             clean(
-                &row.reported
-                    .as_ref()
-                    .and_then(|t| t.cwd.as_deref())
-                    .unwrap_or_else(|| &terminal.unwrap().cwd)
-                    .display()
-                    .to_string()
+                &app.display_path_label(
+                    row.reported
+                        .as_ref()
+                        .and_then(|t| t.cwd.as_deref())
+                        .unwrap_or_else(|| &terminal.unwrap().cwd)
+                )
             )
         )),
         _ => None,

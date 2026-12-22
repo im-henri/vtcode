@@ -395,7 +395,7 @@ impl App {
             if self.diff_tabs.index_writes.contains(&write.diff) {
                 return Err("Wait for the staged version to finish saving".into());
             }
-            let name = tab.editor.file_name().to_string();
+            let name = tab.editor.file_display_name().into_owned();
             write
                 .run(
                     self.remote_workspace.as_ref(),
@@ -418,10 +418,7 @@ impl App {
         result: Result<(), String>,
     ) {
         self.diff_tabs.index_writes.remove(&diff);
-        let name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |name| name.to_string_lossy().into(),
-        );
+        let name = crate::remote::workspace::name_label(&path).into_owned();
         match result {
             Ok(()) => {
                 self.mark_index_saved(diff, version, rope);

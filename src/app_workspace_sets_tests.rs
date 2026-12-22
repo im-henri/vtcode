@@ -703,7 +703,7 @@ fn reopening_last_remote_folders_replaces_the_default_folder_without_asking() {
     assert!(
         entries
             .iter()
-            .all(|entry| entry.path != app.display_path(&first.view_root))
+            .all(|entry| entry.path != app.display_path_label(&first.view_root))
     );
     let active = app.remote_workspace.as_ref().unwrap();
     assert!(active.client.same_transport(&first.client) && active.client.connected());

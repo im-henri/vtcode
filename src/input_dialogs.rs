@@ -31,7 +31,7 @@ pub(crate) fn save_text_documents_before_exit(app: &mut App) -> Result<(), Strin
         if editor.read_only || editor.bg_loading {
             return Err(format!(
                 "Cannot save {} while it is read-only or loading",
-                editor.file_name()
+                editor.file_display_name()
             ));
         }
         let request = editor
@@ -361,7 +361,7 @@ pub(crate) fn handle_tab_context_key(app: &mut App, key: KeyEvent) -> Option<boo
                         if let Some(path) =
                             app.tabs.get(tab).and_then(|t| t.editor.file_path.as_ref())
                         {
-                            let path_str = path.display().to_string();
+                            let path_str = app.copyable_path(path);
                             let _ = crate::clipboard::set_text(&path_str);
                         }
                     }
@@ -369,8 +369,7 @@ pub(crate) fn handle_tab_context_key(app: &mut App, key: KeyEvent) -> Option<boo
                         if let Some(path) =
                             app.tabs.get(tab).and_then(|t| t.editor.file_path.as_ref())
                         {
-                            let rel = path.strip_prefix(&app.explorer.root).unwrap_or(path);
-                            let path_str = rel.display().to_string();
+                            let path_str = app.copyable_relative_path(path);
                             let _ = crate::clipboard::set_text(&path_str);
                         }
                     }

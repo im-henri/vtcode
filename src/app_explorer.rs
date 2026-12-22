@@ -192,8 +192,36 @@ impl App {
             .remote_workspace
             .as_ref()
             .and_then(|remote| remote.context_path(path).ok())
-            .unwrap_or_else(|| path.display().to_string());
+            .unwrap_or_else(|| crate::remote::workspace::path_label(path));
         Self::escape_path_controls(display)
+    }
+    /// Path text for the clipboard, in the spelling of the file's own machine.
+    pub(crate) fn copyable_path(&self, path: &Path) -> String {
+        self.remote_workspace
+            .as_ref()
+            .and_then(|remote| remote.context_path(path).ok())
+            .unwrap_or_else(|| crate::remote::workspace::path_label(path))
+    }
+    pub(crate) fn copyable_relative_path(&self, path: &Path) -> String {
+        self.remote_workspace
+            .as_ref()
+            .and_then(|remote| remote.remote_path(path).ok())
+            .map(|path| path.display())
+            .or_else(|| crate::remote::workspace::display_key(path))
+            .unwrap_or_else(|| {
+                path.strip_prefix(&self.explorer.root)
+                    .unwrap_or(path)
+                    .display()
+                    .to_string()
+            })
+    }
+    /// Remote Git status paths use the encoded components of view keys.
+    pub(crate) fn git_path_label<'a>(&self, path: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.remote_workspace.is_some() && path.contains(['%', '\\']) {
+            crate::remote::workspace::relative_label(path).into()
+        } else {
+            path.into()
+        }
     }
     fn escape_path_controls(display: String) -> String {
         if !display.chars().any(char::is_control) {
@@ -451,11 +479,7 @@ impl App {
             }
             "Rename" => {
                 if let Some(target) = &self.explorer_context_target {
-                    let initial = target
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("")
-                        .to_string();
+                    let initial = crate::remote::workspace::name_label(target).into_owned();
                     self.begin_rename(target.clone(), initial, true, false);
                 }
             }
@@ -552,28 +576,12 @@ impl App {
             }
             "Copy Path" => {
                 if let Some(target) = &self.explorer_context_target {
-                    let path = self
-                        .remote_workspace
-                        .as_ref()
-                        .and_then(|remote| remote.context_path(target).ok())
-                        .unwrap_or_else(|| target.display().to_string());
-                    let _ = crate::clipboard::set_text(path);
+                    let _ = crate::clipboard::set_text(self.copyable_path(target));
                 }
             }
             "Copy Relative Path" => {
                 if let Some(target) = &self.explorer_context_target {
-                    let rel = target
-                        .strip_prefix(&self.explorer.root)
-                        .unwrap_or(target)
-                        .to_string_lossy()
-                        .to_string();
-                    let rel = self
-                        .remote_workspace
-                        .as_ref()
-                        .and_then(|remote| remote.remote_path(target).ok())
-                        .map(|path| path.display())
-                        .unwrap_or(rel);
-                    let _ = crate::clipboard::set_text(rel);
+                    let _ = crate::clipboard::set_text(self.copyable_relative_path(target));
                 }
             }
             "Calculate Folder Size" => {
@@ -625,6 +633,14 @@ impl App {
             };
             let name = self.rename.query.trim();
             if name.is_empty() {
+                self.cancel_rename();
+                return;
+            }
+            // The shown name can escape control characters or replace invalid
+            // text, so confirming it unchanged must not rename the file.
+            if !self.rename.placeholder_active
+                && self.rename.query == crate::remote::workspace::name_label(&target)
+            {
                 self.cancel_rename();
                 return;
             }

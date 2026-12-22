@@ -1691,7 +1691,7 @@ impl App {
                     } else {
                         self.notify_warn(format!(
                             "Could not automatically save replacements in {}",
-                            self.display_path(&path)
+                            self.display_path_label(&path)
                         ));
                     }
                 }

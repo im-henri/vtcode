@@ -617,7 +617,7 @@ impl App {
         }
         self.notify_warn(format!(
             "Skipped unavailable navigation target: {}",
-            path.display()
+            self.display_path_label(path)
         ));
         true
     }

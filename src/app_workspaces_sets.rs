@@ -308,7 +308,7 @@ impl App {
             self.notify_warn("Wait for folders or saved workspaces to finish loading");
             return;
         }
-        let name = self.display_path(&path);
+        let name = self.display_path_label(&path);
         let opened: Vec<_> = std::iter::once((self.workspaces.active, self.explorer.root.clone()))
             .chain(
                 self.workspaces

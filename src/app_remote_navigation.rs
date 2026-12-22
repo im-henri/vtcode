@@ -389,7 +389,7 @@ impl App {
             return;
         }
         self.remote_navigation.next = self.remote_navigation.next.wrapping_add(1);
-        let status = format!("Opening: {}...", self.display_path(&path));
+        let status = format!("Opening: {}...", self.display_path_label(&path));
         let request = Request {
             id: self.remote_navigation.next,
             generation: self.workspace_generation,
@@ -564,7 +564,7 @@ impl App {
                 } else if request.source == Source::FileCommand {
                     self.remote_location_error(
                         request.source,
-                        format!("{} is a folder, not a file", self.display_path(&path)),
+                        format!("{} is a folder, not a file", self.display_path_label(&path)),
                     );
                 } else if request.source == Source::Terminal {
                     self.reveal_terminal_directory(&path);
@@ -622,7 +622,10 @@ impl App {
                 ) {
                     self.remote_location_error(
                         request.source,
-                        format!("Cannot open {}: {error}", self.display_path(&request.path)),
+                        format!(
+                            "Cannot open {}: {error}",
+                            self.display_path_label(&request.path)
+                        ),
                     );
                 } else {
                     self.remote_location_error(request.source, error.to_string());
@@ -657,7 +660,7 @@ impl App {
         };
         let status = format!(
             "Opening {} · {:.1}/{:.1} MiB ({percent}%)",
-            self.display_path(&request.path),
+            self.display_path_label(&request.path),
             completed as f64 / 1_048_576.0,
             total as f64 / 1_048_576.0
         );

@@ -5378,7 +5378,7 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
                 if Some(title_key) != last_title_key {
                     last_title_key = Some(title_key);
                     let title = if let Some(tab) = app.tabs.get(app.active_tab) {
-                        let name = tab.editor.file_name();
+                        let name = tab.editor.file_display_name();
                         let modified = if tab.has_unsaved_changes() {
                             "● "
                         } else {

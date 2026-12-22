@@ -667,16 +667,13 @@ fn draw_results(f: &mut Frame, app: &mut App, area: Rect) {
             let row_bg = row_style.bg.unwrap_or(bg);
             let dim = app.colors.ui.description_color(row_bg);
             let collapsed = app.is_global_search_file_collapsed(&result.file_path);
-            let name = result
-                .file_path
-                .file_name()
-                .and_then(|v| v.to_str())
-                .unwrap_or("?");
+            let root = &app.explorer.root;
+            let name = crate::remote::workspace::name_label(&result.file_path);
             let dir = result
                 .file_path
                 .parent()
-                .and_then(|p| p.strip_prefix(&app.explorer.root).ok())
-                .map(|p| p.to_string_lossy())
+                .filter(|p| p != root && p.starts_with(root))
+                .map(|p| crate::remote::workspace::path_label_in(p, root))
                 .unwrap_or_default();
             let count = app.global_search_results.file_matches(&result.file_path);
             items.push(

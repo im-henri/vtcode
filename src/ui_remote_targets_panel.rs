@@ -45,7 +45,7 @@ fn current_connection(f: &mut Frame, app: &mut App, area: Rect, y: u16) -> u16 {
         .or(recipe.as_ref())
         .map_or("SSH", |target| target.name.as_str())
         .to_string();
-    let path = app.display_path(&app.explorer.root);
+    let path = app.display_path_label(&app.explorer.root);
     let bg = app.colors.bg_sidebar;
     let fg = app.colors.ui.sidebar_text_color(bg);
     let dim = app.colors.ui.description_color(bg);

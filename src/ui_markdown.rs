@@ -504,7 +504,7 @@ pub(crate) fn draw_markdown_preview_with_active_tabs(
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                editor.file_name().to_owned(),
+                editor.file_display_name(),
                 Style::default().fg(colors.fg_text),
             ),
         ]))

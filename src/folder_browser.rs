@@ -899,14 +899,14 @@ impl App {
             Ok(path) => {
                 self.folder_browser.error = Some(format!(
                     "{} is outside the remote workspace {}.",
-                    self.display_path(&path),
-                    self.display_path(&root)
+                    self.display_path_label(&path),
+                    self.display_path_label(&root)
                 ));
             }
             Err(error) => {
                 self.folder_browser.error = Some(format!(
                     "Cannot open {}: {error}",
-                    self.display_path(&requested)
+                    self.display_path_label(&requested)
                 ));
             }
         }
