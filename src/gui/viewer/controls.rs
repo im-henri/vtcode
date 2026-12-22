@@ -775,6 +775,7 @@ impl Viewer {
             if w.resize.request((w.info.w, w.info.h), next) {
                 self.send(Input::Resize(id, next.0, next.1));
             }
+            self.align(id, true);
         }
         if let Some(app) = app {
             // The choice still applies to this session if the settings

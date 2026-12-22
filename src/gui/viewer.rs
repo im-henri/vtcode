@@ -24,6 +24,7 @@ use winit::{
 
 mod controls;
 mod menu;
+mod place;
 mod screen;
 mod zoom;
 
@@ -71,6 +72,7 @@ struct Local {
     hidden: bool,
     pointer: (u16, u16),
     resize: Resize,
+    placement: place::Placement,
     chrome: controls::Chrome,
     // The last presented frame included the menu.
     covered: bool,
@@ -603,18 +605,6 @@ impl Viewer {
         minimized
     }
 
-    // Popups keep their remote offset from the owner, at the owner's scale.
-    fn popup_position(&self, info: &Window) -> Option<PhysicalPosition<i32>> {
-        let p = self.windows.get(&info.parent?)?;
-        let orig = p.window.inner_position().ok()?;
-        let offset =
-            |a: i16, b: i16| ((i32::from(a) - i32::from(b)) as f32 * p.zoom).round() as i32;
-        Some(PhysicalPosition::new(
-            orig.x + offset(info.x, p.info.x),
-            orig.y + offset(info.y, p.info.y),
-        ))
-    }
-
     fn show(&mut self, el: &ActiveEventLoop, info: Window) -> io::Result<()> {
         if !wire::dimensions(info.w, info.h) {
             return Err(io::Error::other("Invalid display dimensions"));
@@ -660,7 +650,9 @@ impl Viewer {
             if info.title != w.info.title {
                 w.window.set_title(&title(&info));
             }
+            let id = info.id;
             w.info = info;
+            self.align(id, false);
             return Ok(());
         }
         if self.windows.len() >= 128 {
@@ -733,6 +725,7 @@ impl Viewer {
             hidden: false,
             pointer: (0, 0),
             resize: Resize::default(),
+            placement: Default::default(),
             chrome: controls::Chrome::new(hide_title_bar),
             covered: false,
             zoom,
@@ -812,6 +805,7 @@ impl Viewer {
             Update::Present(seq) => {
                 let mut opened = None;
                 let mut raise = None;
+                let mut shown = Vec::new();
                 for w in self.windows.values_mut() {
                     if std::mem::take(&mut w.held) || w.arrived.is_empty() {
                         continue;
@@ -820,6 +814,7 @@ impl Viewer {
                     if !w.shown {
                         w.window.set_visible(true);
                         w.shown = true;
+                        shown.push(w.info.id);
                         opened = Some(w.info.id);
                         if !w.info.popup {
                             raise = Some(w.window.clone());
@@ -833,6 +828,9 @@ impl Viewer {
                 // foreground for windows the user has not seen yet.
                 if let Some(window) = raise {
                     window.focus_window();
+                }
+                for id in shown {
+                    self.align(id, true);
                 }
                 if let Some(id) = opened {
                     self.remind_menu(id);
@@ -958,6 +956,9 @@ impl ApplicationHandler<()> for Viewer {
         if self.update_visibility(id, &event) || self.control(id, &event) {
             return;
         }
+        if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+            self.align(id, true);
+        }
         let Some(w) = self.windows.get_mut(&id) else {
             return;
         };
@@ -987,7 +988,6 @@ impl ApplicationHandler<()> for Viewer {
                 }
                 Input::Resize(id, width, height)
             }
-            WindowEvent::Moved(pos) if !w.info.popup => Input::Move(id, pos.x, pos.y),
             WindowEvent::CursorMoved { position, .. } => {
                 w.pointer = w.remote_point(position.x, position.y);
                 Input::Point(id, w.pointer.0, w.pointer.1)

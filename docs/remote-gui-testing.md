@@ -45,6 +45,14 @@ Repeat with the menu's top row. Turn on **Show title bar**, reopen the app
 and check that the title bar is still there. Check that dragging a selection across the top edge
 does not open the menu.
 
+## Popups at the screen edges
+
+The unit tests cover the placement math. On a desktop, maximize an app and
+right-click near the bottom, the right edge and the bottom right corner.
+Check that each menu opens fully on screen and that its items respond.
+Repeat with a submenu near the right edge, in full screen, at an output
+scale of 150%, and on a second monitor.
+
 ## File dialogs on a host with a desktop session
 
 Use an SSH host with a logged-in desktop. In a new remote GUI terminal,

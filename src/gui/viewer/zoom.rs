@@ -6,7 +6,7 @@ pub const PRESETS: [u16; 5] = [100, 125, 150, 175, 200];
 pub const MIN: u16 = 50;
 pub const MAX: u16 = 400;
 // The largest window the remote display accepts.
-const REMOTE: (u32, u32) = (3840, 2160);
+pub const REMOTE: (u32, u32) = (3840, 2160);
 
 pub fn factor(percent: u16) -> f32 {
     f32::from(percent.clamp(MIN, MAX)) / 100.
