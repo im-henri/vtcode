@@ -132,6 +132,63 @@ fn ascii_glob_sets_preserve_the_original_engine_for_mixed_and_unusual_paths() {
 }
 
 #[test]
+fn unicode_paths_use_byte_globs_only_where_units_are_not_counted() {
+    let names = [
+        "café/node_modules/a.js",
+        "CAFÉ/NODE_MODULES/a.js",
+        "käyttäjä/.git",
+        "käyttäjä\\.GIT",
+        "🦀.rs",
+        "é.rs",
+        "sub/🦀🦀.RS",
+        // Characters whose simple case mappings reach ASCII letters.
+        "\u{212a}.key",
+        "s\u{17f}.s\u{17f}",
+        "\u{131}.i",
+        "line\u{2028}break.rs",
+        "line\u{85}break.rs",
+        "a\nü.rs",
+    ];
+    for (pattern, bytes) in [
+        ("**/node_modules", true),
+        ("**/node_modules/**", true),
+        ("**/.git", true),
+        ("**/*.rs", true),
+        ("**/k.key", true),
+        ("**/ss.ss", true),
+        ("**/i.i", true),
+        ("*/**/*.{js,rs}", true),
+        ("**", false),
+        ("?.rs", false),
+        ("**/[!a].rs", false),
+        ("**/{??,x}.rs", false),
+    ] {
+        for ignore_case in [false, true] {
+            let mut builder = GlobBuilder {
+                ignore_case,
+                ..Default::default()
+            };
+            add_glob(&mut builder, pattern);
+            let globs = builder.finish();
+            assert_eq!(globs.1.as_ref().unwrap().any_text, bytes, "{pattern:?}");
+            for name in names {
+                let path = Path::new(name);
+                let candidate = Candidate::new(path);
+                assert_eq!(
+                    candidate.matches(&globs, path),
+                    legacy_match(&globs, path),
+                    "{pattern:?}, {name:?}, ignore_case={ignore_case}"
+                );
+                let prepared = candidate.prepared.borrow();
+                let units = prepared.first.as_ref().unwrap().1.utf16.get();
+                let bytes = bytes && !name.contains(['\u{131}', '\u{17f}']);
+                assert_eq!(units.is_none(), bytes, "{pattern:?}, {name:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn ascii_matching_avoids_utf16_allocation_until_a_fallback_is_needed() {
     let path = Path::new("src/main.rs");
     let candidate = Candidate::new(path);

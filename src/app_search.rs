@@ -305,17 +305,14 @@ impl QuickOpenIndex {
             return Some(std::sync::Arc::clone(&index.entries));
         }
         let rules = crate::search_paths::ExcludeRules::new(excludes, &Default::default());
-        let entries = walkdir::WalkDir::new(root)
-            .min_depth(1)
-            .into_iter()
-            .filter_entry(|entry| {
+        let mut entries = crate::search_walk::collect_files(
+            root,
+            |entry| {
                 !rules.excludes(&crate::search_paths::Candidate::new(entry.path()), root)
                     && !crate::editor::is_save_temporary_path(entry.path())
                     && !crate::fs_ops::is_copy_temporary_name(entry.file_name())
-            })
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_type().is_file())
-            .map(|entry| {
+            },
+            |entry| {
                 let name = entry.file_name().to_str().unwrap_or("").to_lowercase();
                 let relative = entry
                     .path()
@@ -329,8 +326,12 @@ impl QuickOpenIndex {
                     name,
                     relative,
                 }
-            })
-            .collect();
+            },
+        );
+        // Workers finish in any order; keep unchanged listings comparable.
+        entries.sort_unstable_by(|a, b| {
+            (&a.relative, a.path.as_os_str()).cmp(&(&b.relative, b.path.as_os_str()))
+        });
         let entries = std::sync::Arc::new(entries);
         *self
             .files
@@ -2562,6 +2563,45 @@ mod tests {
         assert_eq!(index.files(root, 2, true, &cancel).unwrap().len(), 6);
         cancel.cancel();
         assert!(index.files(root, 2, true, &cancel).is_none());
+    }
+
+    #[test]
+    fn quick_open_index_lists_every_file_in_a_stable_order() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        // Ignore files and hidden names must not filter the picker.
+        std::fs::write(root.join(".gitignore"), "ignored/\n*.log\n").unwrap();
+        std::fs::write(root.join(".ignore"), "*.rs\n").unwrap();
+        for folder in 0..40 {
+            for name in [".hidden", "ignored", "node_modules", "Ünicode"] {
+                let folder = root.join(format!("dir{folder}/{name}"));
+                std::fs::create_dir_all(&folder).unwrap();
+                for file in ["a.rs", "B.log", ".env"] {
+                    std::fs::write(folder.join(file), "").unwrap();
+                }
+            }
+        }
+        let mut expected: Vec<_> = walkdir::WalkDir::new(root)
+            .into_iter()
+            .map(Result::unwrap)
+            .filter(|entry| entry.file_type().is_file())
+            .map(walkdir::DirEntry::into_path)
+            .filter(|path| !path.iter().any(|part| part == "node_modules"))
+            .collect();
+        expected.sort();
+        assert_eq!(expected.len(), 40 * 3 * 3 + 2);
+        let cancel = crate::background::CancellationToken::new();
+        let paths = |index: &super::QuickOpenIndex| -> Vec<PathBuf> {
+            let files = index.files(root, 1, true, &cancel).unwrap();
+            files.iter().map(|entry| entry.path.clone()).collect()
+        };
+        let first = paths(&Default::default());
+        for _ in 0..5 {
+            assert_eq!(paths(&Default::default()), first);
+        }
+        let mut sorted = first;
+        sorted.sort();
+        assert_eq!(sorted, expected);
     }
 
     #[test]

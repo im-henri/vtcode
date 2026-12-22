@@ -311,6 +311,70 @@ pub(crate) fn visit(
     }
 }
 
+/// Leave a processor for the UI, and bound concurrent directory reads.
+pub(crate) fn worker_count() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .saturating_sub(1)
+        .clamp(1, 8)
+}
+
+/// One worker's results, handed over when its part of the walk ends.
+struct Collected<'a, T> {
+    items: Vec<T>,
+    all: &'a Mutex<Vec<T>>,
+}
+
+impl<T> Drop for Collected<'_, T> {
+    fn drop(&mut self) {
+        self.all
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .append(&mut self.items);
+    }
+}
+
+/// Every regular file below `root`, in no particular order. Links are not
+/// followed. `accept` also prunes directories.
+pub(crate) fn collect_files<T: Send>(
+    root: &Path,
+    accept: impl Fn(&ignore::DirEntry) -> bool + Sync,
+    map: impl Fn(ignore::DirEntry) -> T + Sync,
+) -> Vec<T> {
+    let all = Mutex::new(Vec::new());
+    ignore::WalkBuilder::new(root)
+        .standard_filters(false)
+        .threads(worker_count())
+        .build_parallel()
+        .run(|| {
+            let mut found = Collected {
+                items: Vec::new(),
+                all: &all,
+            };
+            let (accept, map) = (&accept, &map);
+            let mut lowered = false;
+            Box::new(move |entry| {
+                if !lowered {
+                    crate::worker_priority::lower_current_thread();
+                    lowered = true;
+                }
+                if let Ok(entry) = entry
+                    && entry.depth() != 0
+                {
+                    if !accept(&entry) {
+                        return ignore::WalkState::Skip;
+                    }
+                    if entry.file_type().is_some_and(|kind| kind.is_file()) {
+                        found.items.push(map(entry));
+                    }
+                }
+                ignore::WalkState::Continue
+            })
+        });
+    all.into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn builder(
     workspace: &Path,
     folder: &Path,

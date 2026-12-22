@@ -994,10 +994,7 @@ impl App {
             // ripgrep. The results view orders matches by path on arrival.
             if !truncated && !cancel.is_cancelled() {
                 use std::sync::atomic::{AtomicUsize, Ordering};
-                let workers = std::thread::available_parallelism()
-                    .map_or(1, usize::from)
-                    .saturating_sub(1)
-                    .clamp(1, 8);
+                let workers = crate::search_walk::worker_count();
                 // Stops traversal when the search is superseded or full.
                 let scan_cancel = CancellationToken::new();
                 let accepted = AtomicUsize::new(sent + results.len());

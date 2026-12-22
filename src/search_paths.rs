@@ -24,23 +24,16 @@ struct PreparedPaths<'a> {
 struct PreparedText<'a> {
     text: Cow<'a, str>,
     ascii: bool,
+    /// Has one of the two characters that `regress` folds to an ASCII letter
+    /// when ignoring case: dotless i and long s. Bytes only fold ASCII.
+    folds_to_ascii: bool,
     utf16: OnceCell<Vec<u16>>,
 }
 
 impl PreparedText<'_> {
     fn utf16(&self) -> &[u16] {
-        self.utf16.get_or_init(|| {
-            self.text
-                .encode_utf16()
-                .map(|unit| {
-                    if unit == u16::from(b'\\') {
-                        u16::from(b'/')
-                    } else {
-                        unit
-                    }
-                })
-                .collect()
-        })
+        self.utf16
+            .get_or_init(|| self.text.encode_utf16().collect())
     }
 }
 
@@ -72,15 +65,14 @@ impl<'a> Candidate<'a> {
         }
         let source = path.to_string_lossy();
         let ascii = source.is_ascii();
-        // Unicode candidates go straight to UTF-16. Normalize there rather
-        // than allocating an unused intermediate UTF-8 spelling on Windows.
-        let text = if ascii && source.as_bytes().contains(&b'\\') {
+        let text = if source.as_bytes().contains(&b'\\') {
             Cow::Owned(source.replace('\\', "/"))
         } else {
             source
         };
         let text = PreparedText {
             ascii,
+            folds_to_ascii: !ascii && text.contains(['\u{131}', '\u{17f}']),
             text,
             utf16: OnceCell::new(),
         };
@@ -114,12 +106,15 @@ pub(crate) struct SearchGlobs(Vec<regress::Regex>, Option<FastGlobs>);
 struct FastGlobs {
     matcher: regex::bytes::RegexSet,
     fallback: Vec<usize>,
+    /// No pattern in `matcher` counts single units, so UTF-8 bytes and UTF-16
+    /// units also agree on paths outside ASCII.
+    any_text: bool,
 }
 
 #[derive(Default)]
 struct GlobBuilder {
     original: Vec<regress::Regex>,
-    ascii_sources: Vec<Option<String>>,
+    ascii_sources: Vec<Option<AsciiRegex>>,
     ignore_case: bool,
 }
 
@@ -143,7 +138,10 @@ impl GlobBuilder {
     fn finish(self) -> SearchGlobs {
         let fast = if self.ascii_sources.iter().any(Option::is_some) {
             regex::bytes::RegexSetBuilder::new(
-                self.ascii_sources.iter().filter_map(Option::as_deref),
+                self.ascii_sources
+                    .iter()
+                    .flatten()
+                    .map(|source| &source.pattern),
             )
             .unicode(false)
             .case_insensitive(self.ignore_case)
@@ -153,6 +151,11 @@ impl GlobBuilder {
             .ok()
             .map(|matcher| FastGlobs {
                 matcher,
+                any_text: self
+                    .ascii_sources
+                    .iter()
+                    .flatten()
+                    .all(|source| !source.counts_units),
                 fallback: self
                     .ascii_sources
                     .iter()
@@ -167,13 +170,28 @@ impl GlobBuilder {
     }
 }
 
-// UTF-8 bytes and UTF-16 units agree on ASCII paths. Unicode candidates always
-// use the original engine, preserving VS Code's question-mark semantics.
+// UTF-8 bytes and UTF-16 units agree on ASCII paths. Unicode candidates use the
+// original engine for patterns that count units, preserving VS Code's
+// question-mark semantics.
 fn ascii_glob(pattern: &str) -> bool {
     pattern.is_ascii()
 }
 
-fn ascii_regex(source: &str) -> Option<String> {
+struct AsciiRegex {
+    pattern: String,
+    /// Some part matches exactly one UTF-16 unit, such as `?` or `[a-z]`.
+    counts_units: bool,
+}
+
+fn ascii_regex(source: &str) -> Option<AsciiRegex> {
+    // Repeated classes that accept every unit outside ASCII span the same text
+    // in bytes and units. Any other class or a dot (which also excludes
+    // U+2028/9 in JavaScript) needs units.
+    let mut remaining = source.to_owned();
+    for repeated in ["[^/]*", "[^/]+", "[\\s\\S]*"] {
+        remaining = remaining.replace(repeated, "");
+    }
+    let counts_units = remaining.replace("\\.", "").contains(['[', '.']);
     let mut output = String::with_capacity(source.len());
     let mut chars = source.chars().peekable();
     let mut in_class = false;
@@ -201,13 +219,16 @@ fn ascii_regex(source: &str) -> Option<String> {
             _ => output.push(ch),
         }
     }
-    Some(output)
+    Some(AsciiRegex {
+        pattern: output,
+        counts_units,
+    })
 }
 
 impl SearchGlobs {
     fn is_match(&self, text: &PreparedText<'_>) -> bool {
-        if text.ascii
-            && let Some(fast) = &self.1
+        if let Some(fast) = &self.1
+            && (text.ascii || fast.any_text && !text.folds_to_ascii)
         {
             return fast.matcher.is_match(text.text.as_bytes())
                 || !fast.fallback.is_empty()
