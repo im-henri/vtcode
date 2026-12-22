@@ -435,9 +435,17 @@ fn draw_and_find(app: &mut App, text: &str) -> (u16, u16) {
     panic!("{text} is not on screen (code area {code:?}):\n{screen}");
 }
 
-fn hover(app: &mut App, (x, y): (u16, u16)) {
-    app.mouse_position_known = true;
-    (app.mouse_col, app.mouse_row) = (x, y);
+/// Move the mouse there, as the event loop does.
+fn hover(app: &mut App, (column, row): (u16, u16)) {
+    crate::mouse::handle_mouse(
+        app,
+        crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Moved,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        },
+    );
 }
 
 #[test]
@@ -486,13 +494,17 @@ fn block_buttons_revert_and_stage_blocks_in_both_layouts() {
         let revert = f.app.diff_block_button(BlockAction::Revert).unwrap();
         let stage = f.app.diff_block_button(BlockAction::Stage).unwrap();
         for button in [revert, stage] {
-            assert_eq!((button.width, button.height), (3, 2));
-            // They cover line numbers, never code.
+            assert_eq!((button.width, button.height), (3, 1));
+            // They cover line numbers, never the editable text.
             assert!(button.right() <= f.app.code_area.unwrap().x);
         }
-        assert!(revert.intersection(stage).is_empty());
-        // Every cell of both buttons keeps them and is part of the button,
-        // also over the unchanged row below this one-row block.
+        assert_eq!(stage.x, revert.right() + 1, "one cell apart");
+        // Every column from the code to the buttons keeps them in place.
+        for x in (revert.x..=at.0).rev() {
+            hover(&mut f.app, (x, revert.y));
+            assert_eq!(f.app.diff_block_button(BlockAction::Revert), Some(revert));
+        }
+        // Every cell of both buttons is part of the button.
         for (action, button) in [(BlockAction::Revert, revert), (BlockAction::Stage, stage)] {
             for position in button.positions() {
                 hover(&mut f.app, (position.x, position.y));
@@ -510,7 +522,7 @@ fn block_buttons_revert_and_stage_blocks_in_both_layouts() {
         let painted: String = (revert.x..stage.right())
             .map(|x| buffer[(x, revert.y)].symbol())
             .collect();
-        assert_eq!(painted, " → ▏+ ");
+        assert_eq!(painted, " ↶   + ");
 
         click(&mut f.app, revert.right() - 1, revert.bottom() - 1);
         f.app.sync_duplicate_file_tabs();

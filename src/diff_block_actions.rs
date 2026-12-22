@@ -9,7 +9,7 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use ratatui::{Frame, layout::Rect, text::Line};
+use ratatui::{Frame, layout::Rect, style::Modifier, text::Line};
 
 use super::*;
 
@@ -31,24 +31,25 @@ impl BlockAction {
 
     fn symbol(self) -> &'static str {
         match self {
-            Self::Revert => "→",
+            Self::Revert => "↶",
             Self::Stage => "+",
             Self::Unstage => "−",
         }
     }
 }
 
-/// A button's size in cells. Two of them side by side fit in the divider and
-/// the narrowest gutter, so they hide line numbers but no code. Changed blocks
-/// are at least one row apart, so two rows never reach into the next block.
+/// A button is one row high, with its icon in the middle cell. Neighbours are
+/// one cell apart.
 const BUTTON_WIDTH: u16 = 3;
-const BUTTON_HEIGHT: u16 = 2;
+const BUTTON_GAP: u16 = 1;
 
 /// The buttons of one block, as painted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BlockButtons {
     /// The block's first visible aligned row.
     row: usize,
+    /// The line numbers around the buttons, blank while they show.
+    numbers: Rect,
     cells: Vec<(BlockAction, Rect)>,
 }
 
@@ -57,7 +58,9 @@ struct Geometry {
     area: Rect,
     first: usize,
     aligned: bool,
-    button_x: u16,
+    /// The columns the buttons are centered in: the line numbers beside the
+    /// editable text, with the divider of a side-by-side diff.
+    slot: Range<u16>,
 }
 
 /// Lines of a change block: `original` in the base text, `target` in the editor.
@@ -134,11 +137,12 @@ impl App {
                 let split = self.diff_split_area?;
                 let left = self.diff_left_code_area?;
                 let divider = self.diff_divider_area?;
+                let code = self.code_area?;
                 Some(Geometry {
                     area: Rect::new(split.x, left.y, split.width, left.height),
                     first: self.aligned_diff_scroll_row(self.editor()?.scroll_offset),
                     aligned: true,
-                    button_x: divider.x,
+                    slot: divider.x..code.x,
                 })
             }
             DiffMode::Inline => {
@@ -148,7 +152,7 @@ impl App {
                     area: Rect::new(area.x, code.y, area.width, code.height),
                     first: self.diff_inline_scroll.row,
                     aligned: false,
-                    button_x: code.x.saturating_sub(self.gutter_width),
+                    slot: code.x.saturating_sub(self.gutter_width)..code.x,
                 })
             }
             DiffMode::Off => None,
@@ -222,14 +226,26 @@ impl App {
         if actions.is_empty() {
             return None;
         }
+        let count = actions.len() as u16;
+        let width = count * BUTTON_WIDTH + (count - 1) * BUTTON_GAP;
+        let slot = &geometry.slot;
+        // The narrowest gutter is a cell short of two buttons. They then start
+        // left of the divider rather than cover the editable text.
+        let left = match (slot.end - slot.start).checked_sub(width) {
+            Some(spare) => slot.start + spare / 2,
+            None => slot.end.saturating_sub(width),
+        };
+        // The divider beside the buttons stays.
+        let numbers = slot.start + u16::from(geometry.aligned);
         Some(BlockButtons {
             row,
+            numbers: Rect::new(numbers, top, slot.end.saturating_sub(numbers), 1),
             cells: actions
                 .into_iter()
                 .enumerate()
                 .map(|(i, action)| {
-                    let x = geometry.button_x + i as u16 * BUTTON_WIDTH;
-                    let button = Rect::new(x, top, BUTTON_WIDTH, BUTTON_HEIGHT);
+                    let x = left + i as u16 * (BUTTON_WIDTH + BUTTON_GAP);
+                    let button = Rect::new(x, top, BUTTON_WIDTH, 1);
                     (action, button.intersection(geometry.area))
                 })
                 .collect(),
@@ -263,20 +279,13 @@ impl App {
         if !geometry.area.contains((col, row).into()) {
             return None;
         }
-        // The buttons of a one-row block reach over the row below it.
-        for y in [Some(row), row.checked_sub(1)].into_iter().flatten() {
-            let Some(buttons) = self.block_buttons(&geometry, y) else {
-                continue;
-            };
-            if let Some(&(action, _)) = buttons
-                .cells
-                .iter()
-                .find(|(_, button)| button.contains((col, row).into()))
-            {
-                return Some((buttons, Some(action)));
-            }
-        }
-        Some((self.block_buttons(&geometry, row)?, None))
+        let buttons = self.block_buttons(&geometry, row)?;
+        let hovered = buttons
+            .cells
+            .iter()
+            .find(|(_, button)| button.contains((col, row).into()))
+            .map(|&(action, _)| action);
+        Some((buttons, hovered))
     }
 
     /// A click on a block button. Returns whether it hit one.
@@ -524,21 +533,24 @@ pub(crate) fn draw_block_buttons(frame: &mut Frame, app: &App) {
     };
     let screen = frame.area();
     let buffer = frame.buffer_mut();
-    for (i, (action, button)) in buttons.cells.into_iter().enumerate() {
-        let style =
-            app.colors
-                .ui
-                .button_style(app.colors.bg_editor, false, hovered == Some(action), true);
+    for position in buttons.numbers.intersection(screen).positions() {
+        buffer[position].set_symbol(" ");
+    }
+    for (action, button) in buttons.cells {
+        // The button under the pointer takes the accent color.
+        let hovered = hovered == Some(action);
+        let style = app
+            .colors
+            .ui
+            .button_style(app.colors.bg_editor, hovered, hovered, true)
+            .remove_modifier(Modifier::UNDERLINED)
+            .add_modifier(Modifier::BOLD);
         for position in button.intersection(screen).positions() {
             let cell = &mut buffer[position];
             cell.reset();
             cell.set_style(style);
-            if position.y == button.y && position.x == button.x + BUTTON_WIDTH / 2 {
+            if position.x == button.x + BUTTON_WIDTH / 2 {
                 cell.set_symbol(action.symbol());
-            } else if i > 0 && position.x == button.x {
-                // A thin line keeps neighbouring buttons apart.
-                let line = app.colors.ui.description_color(cell.bg);
-                cell.set_symbol("▏").set_fg(line);
             }
         }
     }

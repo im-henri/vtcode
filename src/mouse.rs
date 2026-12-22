@@ -723,8 +723,10 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                 || app.hovered_minimap
                 || app.hovered_h_scrollbar
                 || app.hovered_explorer.is_some();
-            // Clear all chrome hover states in one batch
+            // Clear all chrome hover states in one batch. The pointer itself
+            // is still here, for what the editor shows under it.
             app.reset_hover_states();
+            app.mouse_position_known = true;
             app.hovered_problem_row = None;
             // Handle gutter hover
             if extension_hover {

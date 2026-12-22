@@ -245,7 +245,13 @@ fn draw_side_by_side_diff_body(f: &mut Frame, app: &mut App, area: Rect) {
         let bg = app.colors.bg_editor;
         let highlighted = !app.rendering_inactive_editor
             && (app.resizing_diff_split
-                || (app.terminal_has_focus && diff_divider_hit(app, app.mouse_col, app.mouse_row)));
+                || (app.terminal_has_focus
+                    && diff_divider_hit(app, app.mouse_col, app.mouse_row)
+                    // A block button over the divider takes the click.
+                    && !matches!(
+                        app.diff_block_buttons_at(app.mouse_col, app.mouse_row),
+                        Some((_, Some(_)))
+                    )));
         let border = highlighted
             .then(|| {
                 app.colors
