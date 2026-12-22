@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Update {
     pub uri: String,
     /// None for a workspace file, Some for a live editor snapshot.
@@ -14,6 +14,44 @@ pub struct Update {
     /// `compile_commands.json`, rather than a source.
     #[serde(default)]
     pub config: bool,
+    /// The folder or source list this file is built from, as a URI. Sent to
+    /// providers with `onDemand`, whose sources can come from many projects.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Where the file's includes lead, with `onDemand`: the spelling after
+    /// its opening `"` or `<`, that character included, and the target URI.
+    #[serde(default)]
+    pub includes: Vec<(String, String)>,
+}
+
+/// What a provider with `onDemand` can ask the host to look for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Look {
+    /// Files that seem to define the words, the nearest first.
+    Definitions,
+    /// Files with one of the words, in this project and those it includes from.
+    Uses,
+    /// The same, and in every project that includes from where the words are
+    /// found. Slower: for explicit requests, not for views at the cursor.
+    Everywhere,
+    /// Files containing the text in any letter case.
+    Text,
+    /// Files whose include directives name these files.
+    Includes,
+    /// Paths of the headers in reach. They are listed, not loaded.
+    Headers,
+}
+
+/// Return this from `request` when the answer needs sources that are not
+/// loaded. The host searches the project of the document and the projects it
+/// includes from, sends the files it finds as updates, then calls
+/// `vtcode/searched` with the same `look` and `words` and repeats the
+/// request. `limited: true` there means files may be missing. Remember what was searched and do not ask for it again until
+/// `vtcode/searched` arrives with `reset: true`. A request with
+/// `vtcodeFinal: true` must be answered with what is there.
+pub fn needs(look: Look, words: &[String]) -> Value {
+    serde_json::json!({"vtcodeNeeds": {"look": look, "words": words}})
 }
 
 #[cfg(target_arch = "wasm32")]

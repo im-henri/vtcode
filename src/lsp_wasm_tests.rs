@@ -19,7 +19,11 @@ fn wait(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
 
 fn open(app: &mut App, path: &Path) {
     let text = std::fs::read_to_string(path).unwrap();
-    let mut ed = Editor::test_with_text(&text);
+    open_text(app, path, &text);
+}
+
+fn open_text(app: &mut App, path: &Path, text: &str) {
+    let mut ed = Editor::test_with_text(text);
     ed.file_path = Some(path.to_owned());
     app.lsp_manager
         .sync_document(path, ed.content_version, ed.rope.clone());
@@ -246,6 +250,55 @@ fn wasm_worker_restarts_trapped_guest_publishes_diagnostics_and_watches_settings
     });
 }
 
+#[test]
+fn an_on_demand_index_loads_an_open_file_and_what_it_includes() {
+    let ext = tempfile::tempdir().unwrap();
+    write_guest(ext.path());
+    let manifest = ext.path().join("extension.json");
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+    value["languageServer"]["sourceScope"] = serde_json::json!({"onDemand": true});
+    std::fs::write(&manifest, value.to_string()).unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let root = ws.path().canonicalize().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let main = write("p/main.x", "#include \"a.x\"\n");
+    write("p/a.x", "#include \"b.x\"\n");
+    let b = write("p/b.x", "b\n");
+    write("p/build/flags.txt", "flags\n");
+    for i in 0..20 {
+        write(&format!("p/unrelated{i}.x"), "x\n");
+        write(&format!("q{i}/other.x"), "x\n");
+    }
+    let mut app = start(&root, ext.path());
+    open(&mut app, &main);
+    // main.x, a.x and b.x of 43 files.
+    wait(&mut app, "the include chain", |a| {
+        let scope = a.lsp_manager.wasm_scopes.get("xlang");
+        scope.is_some_and(|s| s.count == 3)
+    });
+    let scope = app.lsp_manager.wasm_scopes["xlang"].clone();
+    assert!(scope.active.path().ends_with("p"));
+    let shown = hover(&mut app, &main).unwrap();
+    assert_eq!(shown.trim(), "u3c1");
+    // An included file changes on disk: only it is read again.
+    std::fs::write(&b, "changed\n").unwrap();
+    app.lsp_manager.refresh_wasm_sources(&[], true);
+    let start = Instant::now();
+    loop {
+        app.lsp_manager.hover_content = None;
+        if hover(&mut app, &main).is_some_and(|h| h.trim() == "u4c1") {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+}
+
 /// Fuel and time of the C/C++ Navigator on a real project, request by request,
 /// through the same guest calls as the worker. Run with
 /// `VTCODE_CPP_DIR=<extension> VTCODE_CPP_PROJECT=<sources>`.
@@ -408,7 +461,9 @@ fn cpp_wasm_fuel_on_real_project() {
 /// file, its diagnostics come before the rest, and a workspace-wide request
 /// waits for all of it. Run with
 /// `VTCODE_CPP_DIR=<extension> VTCODE_CPP_PROJECT=<folder> VTCODE_CPP_FILE=<file in it>`,
-/// and `VTCODE_CPP_BUSY_MS` for how long requests keep coming (3000).
+/// and `VTCODE_CPP_BUSY_MS` for how long requests keep coming (3000),
+/// `VTCODE_CPP_WORD` for a name in it to find references of, and
+/// `VTCODE_CPP_REMOTE=1` to go through a remote service.
 #[test]
 #[ignore = "requires VTCODE_CPP_DIR, VTCODE_CPP_PROJECT and VTCODE_CPP_FILE"]
 fn cpp_wasm_open_file_first() {
@@ -419,7 +474,22 @@ fn cpp_wasm_open_file_first() {
     assert_eq!(found.len(), 1, "{notices:?}");
     let mut app = App::test_new();
     app.tabs.clear();
-    app.explorer.root = root.clone();
+    let mut file = file;
+    let on_disk = file.clone();
+    // Through the protocol of a remote workspace, on this computer.
+    if std::env::var_os("VTCODE_CPP_REMOTE").is_some() {
+        let workspace = crate::remote::workspace::Workspace::new(crate::remote::tests::connection(
+            &root,
+            Default::default(),
+            Default::default(),
+        ));
+        let name = file.strip_prefix(&root).unwrap().to_string_lossy();
+        file = workspace.target_key(&name.replace('\\', "/")).unwrap();
+        app.explorer.root = workspace.view_root.clone();
+        app.remote_workspace = Some(workspace);
+    } else {
+        app.explorer.root = root.clone();
+    }
     let notices = app.extension_manager.sync_discovered(found, notices);
     app.refresh_language_servers(false);
     assert!(
@@ -427,7 +497,8 @@ fn cpp_wasm_open_file_first() {
         "{notices:?}"
     );
     // The first identifier of the first line that is code.
-    let text = std::fs::read_to_string(&file).unwrap();
+    let text = std::fs::read_to_string(&on_disk).unwrap();
+    let word = std::env::var("VTCODE_CPP_WORD").ok();
     let (line, col) = text
         .lines()
         .enumerate()
@@ -436,12 +507,15 @@ fn cpp_wasm_open_file_first() {
             if t.is_empty() || t.starts_with(['#', '/', '*']) {
                 return None;
             }
+            if let Some(word) = &word {
+                return Some((i as u32, l.find(word)? as u32));
+            }
             let col = l.find(|c: char| c.is_ascii_alphabetic() || c == '_')?;
             Some((i as u32, col as u32))
         })
         .unwrap();
     let opened = Instant::now();
-    open(&mut app, &file);
+    open_text(&mut app, &file, &text);
     let start = Instant::now();
     while !app.lsp_manager.request_hover(&file, line, col) {
         app.lsp_manager.poll();
@@ -495,8 +569,8 @@ fn cpp_wasm_open_file_first() {
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(app.lsp_manager.request_references(&file, line, col));
     let start = Instant::now();
+    assert!(app.lsp_manager.request_references(&file, line, col));
     while !app.lsp_manager.references_dirty {
         app.lsp_manager.poll();
         assert!(
@@ -505,7 +579,16 @@ fn cpp_wasm_open_file_first() {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
-    let referenced = opened.elapsed();
+    let referenced = start.elapsed();
+    let start = Instant::now();
+    app.lsp_manager.references_dirty = false;
+    app.lsp_manager.refresh_wasm_sources(&[], true);
+    assert!(app.lsp_manager.request_references(&file, line, col));
+    wait(&mut app, "references", |a| a.lsp_manager.references_dirty);
+    println!(
+        "references again after a change on disk took {:.2?}",
+        start.elapsed()
+    );
     let settle = Instant::now();
     while settle.elapsed() < Duration::from_secs(2) {
         app.lsp_manager.poll();
@@ -516,10 +599,149 @@ fn cpp_wasm_open_file_first() {
         messages(&app)
     );
     println!(
-        "{}:{}:{}: hover after {hovered:.2?}, references (whole workspace read) after {referenced:.2?}, {} references",
+        "{}:{}:{}: hover after {hovered:.2?}, references took {referenced:.2?}, {} references",
         file.display(),
         line + 1,
         col + 1,
         app.lsp_manager.reference_locations.len()
     );
+}
+
+/// Two applications that share a library in a workspace of many projects:
+/// answers must reach across files the index never held, locally and over a
+/// remote connection. `VTCODE_CPP_DIR=<extension>`.
+#[test]
+#[ignore = "requires VTCODE_CPP_DIR"]
+fn cpp_wasm_navigates_on_demand() {
+    let dir = PathBuf::from(std::env::var_os("VTCODE_CPP_DIR").unwrap());
+    let ws = tempfile::tempdir().unwrap();
+    let root = ws.path().to_owned();
+    let main = "#include \"app.h\"\n#include \"log.h\"\n#include \"nowhere.h\"\nint main(void)\n{\n    log_it(1);\n    return app_run();\n}\n";
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+    };
+    write("app/Makefile", "CFLAGS = -Iinclude -I../lib/include\n");
+    write("app/src/main.c", main);
+    write("app/include/app.h", "int app_run(void);\n");
+    write(
+        "app/src/run.c",
+        "#include \"app.h\"\n#include \"log.h\"\nint app_run(void)\n{\n    return log_it(2);\n}\n",
+    );
+    write("lib/Makefile", "all:\n");
+    write("lib/include/log.h", "int log_it(int level);\n");
+    write(
+        "lib/src/log.c",
+        "#include \"log.h\"\nint log_it(int level)\n{\n    return level;\n}\n",
+    );
+    write("gui/Makefile", "CFLAGS = -I../lib/include\n");
+    write(
+        "gui/src/gui.c",
+        "#include \"log.h\"\nint gui(void) { return log_it(3); }\n",
+    );
+    for i in 0..40 {
+        write(&format!("p{i}/Makefile"), "all:\n");
+        write(
+            &format!("p{i}/src/x.c"),
+            "int log_it(int a) { return a; }\nint app_run(void) { return log_it(1); }\n",
+        );
+    }
+    for remote in [false, true] {
+        let (found, notices) =
+            crate::extension_manifest::discover_extensions(std::slice::from_ref(&dir));
+        assert_eq!(found.len(), 1, "{notices:?}");
+        let mut app = App::test_new();
+        app.tabs.clear();
+        let traffic = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let key: Box<dyn Fn(&str) -> PathBuf> = if remote {
+            let workspace = crate::remote::workspace::Workspace::new(
+                crate::remote::tests::connection_with_traffic(
+                    &root,
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                    traffic.clone(),
+                ),
+            );
+            app.explorer.root = workspace.view_root.clone();
+            app.remote_workspace = Some(workspace.clone());
+            app.lsp_manager.remote_workspace = Some(workspace.clone());
+            Box::new(move |name| workspace.target_key(name).unwrap())
+        } else {
+            app.explorer.root = root.clone();
+            let root = root.clone();
+            Box::new(move |name| name.split('/').fold(root.clone(), |p, n| p.join(n)))
+        };
+        let notices = app.extension_manager.sync_discovered(found, notices);
+        app.refresh_language_servers(false);
+        assert!(
+            app.lsp_manager.wasm_servers.contains_key("cpp"),
+            "{notices:?}"
+        );
+        let started = Instant::now();
+        let file = key("app/src/main.c");
+        open_text(&mut app, &file, main);
+        // The chain: main.c, app.h, log.h; main.c has no header of its own.
+        wait(&mut app, "the include chain", |a| {
+            let scope = a.lsp_manager.wasm_scopes.get("cpp");
+            scope.is_some_and(|s| s.count == 3)
+        });
+        assert_eq!(app.lsp_manager.wasm_scopes["cpp"].active.path(), key("app"));
+        println!(
+            "remote {remote}: chain after {:.2?}, {} bytes received",
+            started.elapsed(),
+            traffic.load(std::sync::atomic::Ordering::Relaxed)
+        );
+        wait(&mut app, "diagnostics", |a| {
+            a.lsp_manager.diagnostics.contains_key(&file)
+        });
+        let messages: Vec<_> = app.lsp_manager.diagnostics[&file]
+            .iter()
+            .map(|d| d.line)
+            .collect();
+        assert_eq!(messages, [2], "only nowhere.h is missing");
+        let place = |uri: &lsp_types::Url| uri.to_file_path().unwrap();
+        let define = |app: &mut App, line, col| {
+            let started = Instant::now();
+            assert!(app.lsp_manager.request_definition(&file, line, col));
+            app.lsp_manager.definition_dirty = false;
+            wait(app, "definition", |a| a.lsp_manager.definition_dirty);
+            println!("  definition in {:.2?}", started.elapsed());
+            let found = &app.lsp_manager.definition_locations;
+            found
+                .iter()
+                .map(|l| (place(&l.uri), l.range.start.line))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(define(&mut app, 6, 12), [(key("app/src/run.c"), 2)]);
+        assert_eq!(define(&mut app, 5, 5), [(key("lib/src/log.c"), 1)]);
+        let started = Instant::now();
+        assert!(app.lsp_manager.request_references(&file, 5, 5));
+        wait(&mut app, "references", |a| a.lsp_manager.references_dirty);
+        println!("  references in {:.2?}", started.elapsed());
+        let mut uses: Vec<_> = app
+            .lsp_manager
+            .reference_locations
+            .iter()
+            .map(|l| place(&l.uri))
+            .collect();
+        uses.sort();
+        let mut expected = [
+            "app/src/main.c",
+            "app/src/run.c",
+            "gui/src/gui.c",
+            "lib/include/log.h",
+            "lib/src/log.c",
+        ]
+        .map(&key);
+        expected.sort();
+        assert_eq!(uses, expected);
+        assert!(app.lsp_manager.request_rename(&file, 5, 5, "log_all"));
+        wait(&mut app, "rename", |a| a.lsp_manager.rename_edit.is_some());
+        let edit = app.lsp_manager.rename_edit.take().unwrap();
+        assert_eq!(edit.changes.unwrap().len(), 5);
+        // main.c, its headers, and the files with those two names.
+        assert_eq!(app.lsp_manager.wasm_scopes["cpp"].count, 6);
+    }
 }

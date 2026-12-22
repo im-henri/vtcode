@@ -11,6 +11,8 @@ pub(super) enum Sender {
     Remote(Arc<Shared>),
 }
 pub(super) struct Receiver(Arc<Shared>);
+/// Ends a `recv_wake` without a message.
+pub(super) struct Waker(Arc<Shared>);
 pub(super) struct Shared {
     state: Mutex<State>,
     ready: Condvar,
@@ -20,6 +22,7 @@ struct State {
     messages: VecDeque<LspOutbound>,
     json_bytes: usize,
     closed: bool,
+    woken: bool,
 }
 
 pub(super) fn channel() -> (Sender, Receiver) {
@@ -95,7 +98,45 @@ impl Drop for Sender {
         }
     }
 }
+impl Waker {
+    pub(super) fn wake(&self) {
+        self.0.state.lock().unwrap().woken = true;
+        self.0.ready.notify_all();
+    }
+}
 impl Receiver {
+    pub(super) fn waker(&self) -> Waker {
+        Waker(self.0.clone())
+    }
+
+    /// Wait for a message, a wake or `timeout`. `Ok(None)` is one of the
+    /// latter two.
+    pub(super) fn recv_wake(
+        &self,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<Option<LspOutbound>, mpsc::RecvError> {
+        let mut state = self.0.state.lock().unwrap();
+        let idle = |s: &mut State| s.messages.is_empty() && !s.closed && !s.woken;
+        state = match timeout {
+            Some(timeout) => {
+                let waited = self.0.ready.wait_timeout_while(state, timeout, idle);
+                waited.unwrap().0
+            }
+            None => self.0.ready.wait_while(state, idle).unwrap(),
+        };
+        state.woken = false;
+        match state.messages.pop_front() {
+            Some(message) => {
+                if let LspOutbound::Json(json) = &message {
+                    state.json_bytes -= json.len();
+                }
+                Ok(Some(message))
+            }
+            None if state.closed => Err(mpsc::RecvError),
+            None => Ok(None),
+        }
+    }
+
     pub(super) fn recv(&self) -> Result<LspOutbound, mpsc::RecvError> {
         let mut state = self.0.state.lock().unwrap();
         while state.messages.is_empty() && !state.closed {

@@ -1349,6 +1349,20 @@ fn serve_service(
         output.clone(),
         cancels.clone(),
     );
+    // Include chains answer in milliseconds: neither a file listing nor a
+    // search through a project may hold them up.
+    let mut language = LazyActor::new(
+        "headless-language",
+        new_service(),
+        output.clone(),
+        cancels.clone(),
+    );
+    let mut language_search = LazyActor::new(
+        "headless-language-search",
+        new_service(),
+        output.clone(),
+        cancels.clone(),
+    );
     let mut explorer = LazyActor::new(
         "headless-explorer",
         new_service(),
@@ -1655,9 +1669,11 @@ fn serve_service(
             Command::Open { .. } | Command::OpenLocation { .. } | Command::Reload { .. } => {
                 reads.get()?
             }
-            Command::Context(context::Command::Suggest { .. }) | Command::Language(_) => {
-                index.get()?
+            Command::Context(context::Command::Suggest { .. }) => index.get()?,
+            Command::Language(language::Query::Related(ref query)) if query.searches() => {
+                language_search.get()?
             }
+            Command::Language(_) => language.get()?,
             Command::Context(_) => {
                 if context_actor.is_none() {
                     context_actor = Some(actor(

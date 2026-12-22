@@ -134,3 +134,54 @@ fn language_reads_enforce_workspace_limits_and_cancellation() {
         io::ErrorKind::Interrupted
     );
 }
+
+#[test]
+fn related_sources_arrive_in_one_round_trip_with_exact_view_keys() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for (path, text) in [
+        ("app #1/Makefile", "CFLAGS = -Iinc\n"),
+        ("app #1/inc/\u{3b1} %.h", "int run(void);\n"),
+        (
+            "app #1/src/main.c",
+            "#include \"\u{3b1} %.h\"\nint main(void) { return run(); }\n",
+        ),
+        ("app #1/src/run.c", "int run(void)\n{\n    return 0;\n}\n"),
+        ("other/src/run.c", "int run(void) { return 1; }\n"),
+    ] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::write(root.join(path), text).unwrap();
+    }
+    let remote = workspace::Workspace::new(super::super::tests::connection(
+        root,
+        Default::default(),
+        Default::default(),
+    ));
+    let cancel = CancellationToken::new();
+    let key = |name| remote.target_key(name).unwrap();
+    let mut ask = Ask {
+        focus: Some(key("app #1/src/main.c")),
+        seeds: vec![Seed {
+            path: key("app #1/src/main.c"),
+            includes: vec!["\"\u{3b1} %.h".into()],
+        }],
+        patterns: vec!["*.c".into(), "*.h".into()],
+        budget: 1 << 20,
+        patience: 10_000,
+        ..Ask::default()
+    };
+    let answer = remote.language_related(&ask, &cancel).unwrap();
+    let scope = &answer.roots[answer.scope.unwrap() as usize];
+    assert_eq!(scope.path, key("app #1"));
+    let sent: Vec<_> = answer.files.iter().filter(|f| f.text.is_some()).collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].path, key("app #1/inc/\u{3b1} %.h"));
+    ask.search = Some(Search {
+        look: related::Look::Definitions,
+        words: vec!["run".into()],
+    });
+    let answer = remote.language_related(&ask, &cancel).unwrap();
+    assert_eq!(answer.matched, [key("app #1/src/run.c")]);
+    cancel.cancel();
+    assert!(remote.language_related(&ask, &cancel).is_err());
+}

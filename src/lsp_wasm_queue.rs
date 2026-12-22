@@ -247,6 +247,14 @@ impl IndexQueue {
 
 /// `#include` and `#import` paths, in order.
 pub(crate) fn include_paths(text: &str) -> Vec<String> {
+    include_lines(text)
+        .into_iter()
+        .map(|mut line| line.split_off(1))
+        .collect()
+}
+
+/// `#include` and `#import` paths after their opening quote or bracket.
+pub(crate) fn include_lines(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines() {
         let Some(rest) = line.trim_start().strip_prefix('#') else {
@@ -269,7 +277,7 @@ pub(crate) fn include_paths(text: &str) -> Vec<String> {
         if let Some(end) = rest[1..].find(close) {
             let path = rest[1..1 + end].trim().replace('\\', "/");
             if !path.is_empty() {
-                out.push(path);
+                out.push(format!("{}{path}", &rest[..1]));
             }
         }
     }
@@ -280,7 +288,7 @@ fn file_name(path: &Path) -> Option<String> {
     Some(path.file_name()?.to_string_lossy().to_ascii_lowercase())
 }
 
-fn is_header(name: &str) -> bool {
+pub(crate) fn is_header(name: &str) -> bool {
     matches!(
         name.rsplit_once('.').map(|(_, e)| e),
         Some("h" | "hpp" | "hh" | "hxx" | "h++" | "inl" | "ipp" | "tpp" | "tcc")
@@ -294,7 +302,7 @@ fn stem(name: &str) -> Option<&str> {
 }
 
 /// Whether `path` ends with the `/`-separated, lower-case `suffix`.
-fn ends_with_path(path: &Path, suffix: &str) -> bool {
+pub(crate) fn ends_with_path(path: &Path, suffix: &str) -> bool {
     let mut parts = path.components().rev();
     suffix
         .rsplit('/')
@@ -307,7 +315,7 @@ fn ends_with_path(path: &Path, suffix: &str) -> bool {
 }
 
 /// Shared leading components of a path and a folder.
-fn affinity(path: &Path, dir: &Path) -> usize {
+pub(crate) fn affinity(path: &Path, dir: &Path) -> usize {
     path.components()
         .zip(dir.components())
         .take_while(|(a, b)| a == b)

@@ -294,9 +294,25 @@ pub(crate) fn read_source_with(
     if len > max as u64 {
         return None;
     }
-    let mut source = String::with_capacity(len as usize);
-    file.take(max as u64 + 1).read_to_string(&mut source).ok()?;
-    (source.len() <= max && !source.contains('\0')).then_some(source)
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(max as u64 + 1).read_to_end(&mut bytes).ok()?;
+    if memchr::memchr(0, &bytes).is_some() {
+        return None;
+    }
+    // Older sources spell comments in a national encoding. One character per
+    // byte keeps their columns.
+    let source = String::from_utf8(bytes).unwrap_or_else(|e| {
+        encoding_rs::WINDOWS_1252
+            .decode(e.as_bytes())
+            .0
+            .into_owned()
+    });
+    (source.len() <= max).then_some(source)
+}
+
+/// Where `path`, written relative to `dir`, lies in the workspace.
+pub(crate) fn inside_workspace(root: &Path, dir: &Path, path: &Path) -> Option<PathBuf> {
+    resolve(root, &CanonicalRoot::new(), dir, path)
 }
 
 type CanonicalRoot = std::cell::OnceCell<Option<PathBuf>>;

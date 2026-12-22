@@ -151,6 +151,35 @@ impl LanguageServer for Notes {
   `"defaultScope": "workspace"` to start from the whole workspace instead
   of the open file's folder, as C and C++ need for headers kept elsewhere;
   users can still narrow it to a folder or list.
+- A provider for large workspaces can index on demand: add
+  `"onDemand": true` to `sourceScope`. It then never receives a whole folder,
+  only the open documents, what they include directly and indirectly, and the
+  matching header or source of each. The host follows `#include` lines on the
+  machine that has the files, so a remote workspace needs one round trip for
+  a whole chain. The guest sees this in `initialize` as
+  `params.vtcode.onDemand` and gets:
+  - `vtcode/project {uri, settings}`: a project and the URIs of the settings
+    files that apply to it. Projects are found by build files such as
+    `Makefile`, `CMakeLists.txt` or `compile_commands.json`, then by folder
+    layout. A choice in the source picker takes precedence.
+  - `Update.project` and `Update.includes` with each source: where it belongs,
+    and what its include lines resolve to, each keyed with its opening `"` or
+    `<`. `vtcode/links {uri, project, includes}` sends the same for a source
+    whose text the guest already has.
+  - `compile_commands.json` reduced to its distinct sets of flags, as
+    `[{"directory", "arguments", "count"}]`.
+
+  When an answer needs more, return `language::needs(look, words)`, for
+  example `needs(Look::Definitions, &["parse_line".into()])`. The host searches
+  the text of the project's files for the words, sends the files that match,
+  calls `vtcode/searched {look, words, limited}` and repeats the request, at
+  most three times. `limited` means the search was cut off. After the last
+  try `params.vtcodeFinal` is true: answer with what is there.
+  `vtcode/searched {reset: true}` follows changes on disk: forget what was
+  searched. Do not ask for locals or for names whose definition is loaded.
+  Requests that follow the cursor search only once the cursor rests.
+- Return `{"vtcodeError": "message"}` from a request to refuse it with an
+  explanation, for example a rename that could not reach every use.
 - Set `"sourceBrowser": true` on the sidebar view that lists indexed files
   to give it a dedicated full-width Files row and native source pickers.
   The host includes `sourceBrowser: true` in its sidebar and inspect requests

@@ -19,6 +19,10 @@ pub(crate) use projects::{allowed_path, source_path_problem, workspace_spelling}
 #[path = "lsp_wasm_queue.rs"]
 mod queue;
 use queue::IndexQueue;
+#[path = "lsp_wasm_demand.rs"]
+mod demand;
+#[path = "lsp_wasm_related.rs"]
+pub(crate) mod related;
 
 #[derive(Clone)]
 pub(crate) struct Selection {
@@ -53,6 +57,11 @@ impl PartialEq for Provider {
 }
 
 impl Provider {
+    /// Only open files and what they relate to are loaded.
+    fn on_demand(&self) -> bool {
+        self.workspace_files && self.source_scope.as_ref().is_some_and(|s| s.on_demand)
+    }
+
     /// A watched change that may be one of the settings files.
     fn is_config_change(&self, path: &Path) -> bool {
         self.config_files.iter().any(|c| path.ends_with(c))
@@ -336,36 +345,37 @@ impl Sources {
     fn allowed(&self, uri: &str) -> bool {
         (self.open.contains_key(uri) && self.includes(uri)) || self.disk.contains_key(uri)
     }
+}
 
-    fn filter_targets(&self, method: &str, result: &mut Value) {
-        let field = match method {
-            "textDocument/definition"
-            | "textDocument/declaration"
-            | "textDocument/references"
-            | "textDocument/implementation"
-            | "textDocument/typeDefinition" => "uri",
-            "textDocument/documentLink" => "target",
-            "workspace/symbol" => "location",
-            _ => return,
-        };
-        let permitted = |item: &Value| {
-            item.get(field)
-                .map(|value| {
-                    if field == "location" {
-                        &value["uri"]
-                    } else {
-                        value
-                    }
-                })
-                .or_else(|| item.get("targetUri"))
-                .and_then(Value::as_str)
-                .is_some_and(|uri| self.allowed(uri))
-        };
-        if let Some(items) = result.as_array_mut() {
-            items.retain(permitted);
-        } else if !permitted(result) {
-            *result = Value::Null;
-        }
+/// Keep only locations in files the provider was sent.
+fn filter_targets(method: &str, result: &mut Value, allowed: &dyn Fn(&str) -> bool) {
+    let field = match method {
+        "textDocument/definition"
+        | "textDocument/declaration"
+        | "textDocument/references"
+        | "textDocument/implementation"
+        | "textDocument/typeDefinition" => "uri",
+        "textDocument/documentLink" => "target",
+        "workspace/symbol" => "location",
+        _ => return,
+    };
+    let permitted = |item: &Value| {
+        item.get(field)
+            .map(|value| {
+                if field == "location" {
+                    &value["uri"]
+                } else {
+                    value
+                }
+            })
+            .or_else(|| item.get("targetUri"))
+            .and_then(Value::as_str)
+            .is_some_and(allowed)
+    };
+    if let Some(items) = result.as_array_mut() {
+        items.retain(permitted);
+    } else if !permitted(result) {
+        *result = Value::Null;
     }
 }
 
@@ -451,7 +461,8 @@ impl LspManager {
             if !rescan {
                 for change in changes {
                     let source = matches_file_patterns(&client.file_patterns, &change.path)
-                        && active.is_none_or(|info| info.contains(&change.path))
+                        && (provider.on_demand()
+                            || active.is_none_or(|info| info.contains(&change.path)))
                         && !client.is_file_open(&change.path);
                     if !change.is_dir && (source || provider.is_config_change(&change.path)) {
                         paths.push(change.path.clone());
@@ -639,18 +650,7 @@ impl Worker {
                         || queue::include_paths(&text.line(line).to_string()).is_empty()
                 });
             }
-            items.truncate(1000);
-            if items.is_empty() && !published.remove(&uri) {
-                continue;
-            }
-            if !items.is_empty() {
-                published.insert(uri.clone());
-            }
-            let note = json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics",
-                "params":{"uri":uri,"version":version,"diagnostics":items}});
-            if let Some(event) = LspClient::parse_value(note, &self.pending) {
-                self.emit(event);
-            }
+            self.publish(&uri, *version, items, published);
         }
         Ok(())
     }
@@ -1111,6 +1111,104 @@ impl Worker {
         Ok(())
     }
 
+    /// Pass a request's result on.
+    fn respond(&self, method: &str, id: i64, mut result: Value, allowed: &dyn Fn(&str) -> bool) {
+        if matches!(method, "vtcode/sidebar" | "vtcode/inspect") {
+            if self.pending.lock().unwrap().remove(&id).is_none() {
+                return;
+            }
+            let rows = crate::extension_sidebar::decode(result)
+                .into_iter()
+                .map(|mut row| {
+                    row.actions.retain(|a| a.allowed(allowed));
+                    row
+                })
+                .filter(|row| {
+                    row.location
+                        .as_ref()
+                        .is_none_or(|loc| allowed(loc.uri.as_str()))
+                })
+                .collect();
+            self.emit(LspEvent::Sidebar {
+                method: method.into(),
+                id,
+                rows,
+            });
+            return;
+        }
+        if method == "textDocument/hover"
+            && let Some(rows) = result.get_mut("vtcodeRows")
+            && let Some(items) = rows.as_array_mut()
+        {
+            items.truncate(10);
+            self.emit(LspEvent::HoverRows {
+                id,
+                rows: crate::extension_sidebar::decode(rows.take()),
+            });
+        }
+        // The guest explains why it will not answer, such as an incomplete rename.
+        if let Some(error) = result.get("vtcodeError").and_then(Value::as_str) {
+            return self.refuse(method, id, error);
+        }
+        let mut reply = json!({"id": id, "jsonrpc": "2.0"});
+        reply["result"] = result;
+        if let Some(event) = LspClient::parse_value(reply, &self.pending) {
+            self.emit(event);
+        }
+    }
+
+    /// Answer a request whose guest had to be restarted.
+    fn fail(&self, method: &str, id: i64, error: &str) {
+        let name = &self.provider.extension_id;
+        self.refuse(
+            method,
+            id,
+            &format!("{name} stopped this request and restarted: {error}"),
+        );
+    }
+
+    fn refuse(&self, method: &str, id: i64, message: &str) {
+        if matches!(method, "vtcode/sidebar" | "vtcode/inspect") {
+            if self.pending.lock().unwrap().remove(&id).is_some() {
+                self.emit(LspEvent::Sidebar {
+                    method: method.into(),
+                    id,
+                    rows: Vec::new(),
+                });
+            }
+            return;
+        }
+        let reply = json!({"id": id, "jsonrpc": "2.0", "error": {
+            "code": -32603,
+            "message": message,
+        }});
+        if let Some(event) = LspClient::parse_value(reply, &self.pending) {
+            self.emit(event);
+        }
+    }
+
+    /// Show a document's diagnostics, or remove those shown before.
+    fn publish(
+        &self,
+        uri: &str,
+        version: i32,
+        mut items: Vec<Value>,
+        published: &mut HashSet<String>,
+    ) {
+        items.truncate(1000);
+        if items.is_empty() && !published.remove(uri) {
+            return;
+        }
+        if !items.is_empty() {
+            published.insert(uri.to_owned());
+        }
+        let note = json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics",
+            "params":{"uri":uri,"version":version,"diagnostics":items}});
+        if let Some(event) = LspClient::parse_value(note, &self.pending) {
+            self.emit(event);
+        }
+    }
+
     fn emit(&self, event: LspEvent) {
         if self.tx.send(event).is_ok() {
             self.wake.notify();
@@ -1118,6 +1216,9 @@ impl Worker {
     }
 
     fn run(&self, rx: outbound::Receiver) -> Result<()> {
+        if self.provider.on_demand() && self.root.is_absolute() {
+            return demand::Demand::new(self, &rx)?.run(rx);
+        }
         let mut guest = Guest::new(&self.provider.module, self.remote.clone())?;
         let mut sources = Sources::default();
         // The initialize request as the guest saw it, replayed on a restart.
@@ -1384,23 +1485,7 @@ impl Worker {
                             self.restart(&mut guest, &mut sources, init)?;
                             mark_all(&sources, &mut dirty);
                             let Some(id) = id else { continue };
-                            if matches!(method, "vtcode/sidebar" | "vtcode/inspect") {
-                                if self.pending.lock().unwrap().remove(&id).is_some() {
-                                    self.emit(LspEvent::Sidebar {
-                                        method: method.into(),
-                                        id,
-                                        rows: Vec::new(),
-                                    });
-                                }
-                            } else {
-                                let reply = json!({"id": id, "jsonrpc": "2.0", "error": {
-                                    "code": -32603,
-                                    "message": format!("{} stopped this request and restarted: {error}", self.provider.extension_id),
-                                }});
-                                if let Some(event) = LspClient::parse_value(reply, &self.pending) {
-                                    self.emit(event);
-                                }
-                            }
+                            self.fail(method, id, &error.to_string());
                             continue;
                         }
                         (Err(error), _) => return Err(error),
@@ -1408,7 +1493,7 @@ impl Worker {
                     if id.is_some() {
                         guest.pending_parse_bytes = 0;
                     }
-                    sources.filter_targets(method, &mut result);
+                    filter_targets(method, &mut result, &|uri| sources.allowed(uri));
                     if method == "initialize" {
                         ensure!(
                             result["capabilities"].is_object(),
@@ -1422,43 +1507,7 @@ impl Worker {
                         }
                     }
                     let Some(id) = id else { continue };
-                    if matches!(method, "vtcode/sidebar" | "vtcode/inspect") {
-                        if self.pending.lock().unwrap().remove(&id).is_some() {
-                            self.emit(LspEvent::Sidebar {
-                                method: method.into(),
-                                id,
-                                rows: crate::extension_sidebar::decode(result)
-                                    .into_iter()
-                                    .map(|mut row| {
-                                        row.actions
-                                            .retain(|a| a.allowed(|uri| sources.allowed(uri)));
-                                        row
-                                    })
-                                    .filter(|row| {
-                                        row.location
-                                            .as_ref()
-                                            .is_none_or(|loc| sources.allowed(loc.uri.as_str()))
-                                    })
-                                    .collect(),
-                            });
-                        }
-                    } else {
-                        if method == "textDocument/hover"
-                            && let Some(rows) = result.get_mut("vtcodeRows")
-                            && let Some(items) = rows.as_array_mut()
-                        {
-                            items.truncate(10);
-                            self.emit(LspEvent::HoverRows {
-                                id,
-                                rows: crate::extension_sidebar::decode(rows.take()),
-                            });
-                        }
-                        let mut reply = json!({"id": id, "jsonrpc": "2.0"});
-                        reply["result"] = result;
-                        if let Some(event) = LspClient::parse_value(reply, &self.pending) {
-                            self.emit(event);
-                        }
-                    }
+                    self.respond(method, id, result, &|uri| sources.allowed(uri));
                 }
             }
         }

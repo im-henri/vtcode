@@ -97,6 +97,10 @@ pub(crate) struct SourceScope {
     /// Where the scope starts before the user picks a folder or list.
     #[serde(default)]
     pub default_scope: DefaultScope,
+    /// Load only open files and what they relate to. Other sources are read
+    /// when the provider asks for a name with `vtcodeNeeds`.
+    #[serde(default)]
+    pub on_demand: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
