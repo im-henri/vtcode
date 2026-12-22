@@ -1594,3 +1594,15 @@ fn keyword_completion_also_uses_other_open_buffers() {
     keys(&mut app, ":b 1<CR>oelse<C-n><Esc>");
     assert_eq!(text(&app), "first\nelsewhere_word\n");
 }
+
+#[test]
+fn gx_asks_before_opening_a_link() {
+    let mut app = vim_app("https://example.com/docs here");
+    keys(&mut app, "gx");
+    assert_eq!(
+        app.link_prompt.as_ref().map(url::Url::as_str),
+        Some("https://example.com/docs")
+    );
+    keys(&mut app, "<Esc>");
+    assert!(app.link_prompt.is_none());
+}

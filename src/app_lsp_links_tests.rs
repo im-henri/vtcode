@@ -439,3 +439,24 @@ fn ctrl_repaints_only_when_a_link_decoration_can_change() {
     assert!(app.update_link_hover_key(press));
     assert!(app.update_link_hover_key(release));
 }
+
+#[test]
+fn ctrl_click_on_a_web_link_asks_before_opening_it() {
+    let (mut app, _server, _directory) = fixture("import source\n");
+    app.lsp_document_links
+        .push((0, 7, 13, "https://example.com/source".into()));
+    let at = cell(&draw(&mut app, 60), "source");
+    crate::mouse::handle_mouse(
+        &mut app,
+        MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: at.0,
+            row: at.1,
+            modifiers: KeyModifiers::CONTROL,
+        },
+    );
+    assert_eq!(
+        app.link_prompt.as_ref().map(url::Url::as_str),
+        Some("https://example.com/source")
+    );
+}

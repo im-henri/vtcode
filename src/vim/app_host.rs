@@ -2860,7 +2860,7 @@ fn command(app: &mut App, id: &str) -> Result<(), String> {
                 .map(|(_, w)| w);
             match url {
                 Some(u) => {
-                    app.open_external(crate::external_open::Request::Url(u));
+                    app.ask_open_link(&u);
                     Ok(())
                 }
                 None => {

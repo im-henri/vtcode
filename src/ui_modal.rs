@@ -18,6 +18,7 @@ use unicode_width::UnicodeWidthStr;
 pub(crate) enum Kind {
     About,
     UpdateRestart,
+    OpenLink,
     SaveError,
     FormattingError,
     AgentSettings,
@@ -97,6 +98,8 @@ pub(crate) fn active(app: &App) -> Option<Kind> {
         Some(Kind::About)
     } else if app.update_prompt.is_some() {
         Some(Kind::UpdateRestart)
+    } else if app.link_prompt.is_some() {
+        Some(Kind::OpenLink)
     } else if app.chat.confirm_close_agent.is_some() {
         Some(Kind::CloseAgent)
     } else if app.terminal_close.is_some() {
@@ -174,6 +177,8 @@ fn sync(app: &mut App, kind: Kind) {
                 Kind::About => 1,
                 // Restarting can end running programs, so make it deliberate.
                 Kind::UpdateRestart => 1,
+                // A quick Enter or double-click must not open the link.
+                Kind::OpenLink => 2,
                 Kind::SaveError if app.save_conflict.is_some() => 1,
                 Kind::FormattingError => 1,
                 Kind::CloseAgent | Kind::CloseTerminal | Kind::ThemeDelete => 1,
@@ -230,6 +235,7 @@ fn labels(app: &App, kind: Kind) -> Vec<&'static str> {
     match kind {
         Kind::About => vec!["Copy Info", "Close"],
         Kind::UpdateRestart => vec!["Restart", "Later"],
+        Kind::OpenLink => vec!["Open link", "Copy link", "Cancel"],
         Kind::SaveError if app.save_conflict.is_some() => vec!["Overwrite", "View Diff"],
         Kind::SaveError => vec!["Dismiss"],
         Kind::FormattingError => vec!["Formatter settings…", "Dismiss"],
@@ -354,6 +360,7 @@ fn dismiss(app: &mut App, kind: Kind) {
     match kind {
         Kind::About => app.about_info = None,
         Kind::UpdateRestart => app.update_prompt = None,
+        Kind::OpenLink => app.link_prompt = None,
         Kind::SaveError => app.dismiss_save_error(),
         Kind::FormattingError => app.formatting.error = None,
         Kind::ScopeBubbleSettings => crate::ui_scope_bubble_settings::activate(
@@ -443,6 +450,8 @@ fn activate(app: &mut App, kind: Kind, index: usize) -> bool {
             }
         }
         Kind::UpdateRestart => app.confirm_update_restart(),
+        Kind::OpenLink if index == 0 => app.confirm_open_link(),
+        Kind::OpenLink => app.copy_prompted_link(),
         Kind::SaveError => {}
         Kind::FormattingError => {
             app.formatting.error = None;
@@ -924,6 +933,19 @@ fn copy(app: &App, kind: Kind) -> Copy {
                 field: "",
             }
         }
+        Kind::OpenLink => {
+            let url = app.link_prompt.as_ref();
+            Copy {
+                title: "Open this link?",
+                message: url.map(ToString::to_string).unwrap_or_default(),
+                context: url
+                    .and_then(url::Url::host_str)
+                    .map(|host| vec![format!("Site   {host}")])
+                    .unwrap_or_default(),
+                help: "This opens outside VTCode, in your browser or another app. Only open links you trust.".into(),
+                field: "",
+            }
+        }
         Kind::SaveError if app.save_conflict.is_some() => Copy {
             title: "File changed outside VTCode",
             message: "This file was edited outside VTCode. Overwrite will replace the version on disk with your local edits and lose the external changes.".into(),
@@ -1332,6 +1354,7 @@ pub(crate) fn draw_active(f: &mut Frame, app: &mut App) {
     match active(app) {
         Some(Kind::About) => draw(f, app, Kind::About),
         Some(Kind::UpdateRestart) => draw(f, app, Kind::UpdateRestart),
+        Some(Kind::OpenLink) => draw(f, app, Kind::OpenLink),
         Some(Kind::SaveError) => draw(f, app, Kind::SaveError),
         Some(Kind::FormattingError) => draw(f, app, Kind::FormattingError),
         Some(Kind::AgentSettings) => crate::ui_agent_settings::draw(f, app),
@@ -1980,6 +2003,9 @@ mod tests {
             Kind::UpdateRestart => {
                 app.update_prompt = Some(vec!["1 terminal will close".into()]);
             }
+            Kind::OpenLink => {
+                app.ask_open_link("https://example.com/docs/a/long/path?with=a&query=string")
+            }
             Kind::SaveError => app.show_save_error("This file changed on disk. Save cancelled."),
             Kind::FormattingError => {
                 app.show_formatting_error("The language server could not format this document.")
@@ -2374,6 +2400,7 @@ mod tests {
         for kind in [
             Kind::About,
             Kind::UpdateRestart,
+            Kind::OpenLink,
             Kind::SaveError,
             Kind::CloseAgent,
             Kind::CloseTerminal,
@@ -2467,6 +2494,7 @@ mod tests {
     #[test]
     fn polished_dialog_close_and_cancel_hit_regions_are_real() {
         for kind in [
+            Kind::OpenLink,
             Kind::ThemeInstall,
             Kind::CloseTerminal,
             Kind::ThemeDelete,

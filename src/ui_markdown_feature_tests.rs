@@ -108,6 +108,43 @@ fn remote_markdown_directory_link_reveals_explorer_and_keeps_preview_tabs() {
             .any(|tab| tab.kind == crate::app::TabKind::MarkdownPreview)
     );
 }
+
+#[test]
+fn ctrl_click_on_a_preview_web_link_asks_before_opening_it() {
+    let mut app = crate::app::App::test_new();
+    let editor = crate::editor::Editor::test_with_text("[Docs](https://example.com/docs)\n");
+    app.tabs = vec![crate::app::Tab::new_file(editor)];
+    app.active_tab = 0;
+    app.toggle_markdown_preview_tab();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 25)).unwrap();
+    settle_preview_for_test(&mut app, |app| {
+        terminal
+            .draw(|frame| draw_markdown_preview(frame, app, Rect::new(0, 0, 90, 25)))
+            .unwrap();
+    });
+    let view = app
+        .editor()
+        .unwrap()
+        .markdown_preview_scroll
+        .as_ref()
+        .unwrap();
+    let (index, link) = view
+        .links
+        .iter()
+        .enumerate()
+        .find_map(|(index, links)| links.first().map(|link| (index, link)))
+        .unwrap();
+    let (col, row) = (
+        view.body.x + link.cells.start as u16,
+        view.body.y + index as u16,
+    );
+    assert!(app.markdown_preview_link_click(col, row));
+    assert_eq!(
+        app.link_prompt.as_ref().map(url::Url::as_str),
+        Some("https://example.com/docs")
+    );
+}
+
 fn text(rows: &[Row]) -> String {
     rows.iter()
         .map(|row| {

@@ -387,7 +387,7 @@ pub(crate) fn handle_editor_area_left_click(
                                 }
                             }
                         } else if target.starts_with("http://") || target.starts_with("https://") {
-                            app.open_external(crate::external_open::Request::Url(target));
+                            app.ask_open_link(&target);
                             opened_link = true;
                         }
                     }

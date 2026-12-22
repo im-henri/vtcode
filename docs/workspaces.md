@@ -189,6 +189,10 @@ includes look in the workspace's `include/` directory and root first. Literal fi
 references in Rust, JavaScript, TypeScript, shell scripts, and CMake work the same
 way, without requiring a language server.
 
+Links to websites, mail and phone numbers in Markdown previews and documents always
+ask before they open. The dialog shows the full address and its site, and can copy
+the link instead. Vim's `gx` asks too.
+
 ## Layout
 
 Enable **Dock-Style Tabs** under **Settings → Workbench → Editor Management**

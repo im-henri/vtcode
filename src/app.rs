@@ -508,6 +508,8 @@ pub(crate) struct App {
     pub about_info: Option<String>,
     /// What "Restart to Update" would end, while its dialog is open.
     pub(crate) update_prompt: Option<Vec<String>>,
+    /// A link from a document, waiting for the user to agree to open it.
+    pub(crate) link_prompt: Option<url::Url>,
     pub(crate) update_mode: crate::update::Mode,
     pub shortcuts_active: bool,
     pub shortcuts_scroll: usize,
@@ -1640,6 +1642,7 @@ impl App {
             tab_drop_target_group: None,
             about_info: None,
             update_prompt: None,
+            link_prompt: None,
             update_mode: Default::default(),
             shortcuts_active: false,
             shortcuts_scroll: 0,

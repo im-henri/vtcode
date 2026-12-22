@@ -2531,9 +2531,7 @@ impl App {
             self.remote_workspace.as_ref(),
         );
         match url.as_ref().map(url::Url::scheme) {
-            Some("http" | "https" | "mailto" | "tel") => {
-                self.open_external(crate::external_open::Request::Url(url.unwrap().to_string()))
-            }
+            Some("http" | "https" | "mailto" | "tel") => self.ask_open_link(url.unwrap().as_str()),
             Some("file") => {
                 let url = url.unwrap();
                 let path = self.remote_workspace.as_ref().map_or_else(
