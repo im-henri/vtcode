@@ -330,6 +330,20 @@ impl App {
                     self.max_global_search_results
                 ));
             }
+            "large_file_confirmation_mb" => {
+                self.large_file_confirmation_mb = match self.large_file_confirmation_mb {
+                    0 => 10,
+                    value if value < 30 => 30,
+                    30..100 => 100,
+                    100..500 => 500,
+                    500..1024 => 1024,
+                    _ => 0,
+                };
+                self.notify(match self.large_file_confirmation_mb {
+                    0 => "Large files open without asking".into(),
+                    limit => format!("Files over {limit} MB ask before they open"),
+                });
+            }
             "large_file_threshold_mb" => {
                 self.large_file_threshold_mb = match self.large_file_threshold_mb {
                     value if value < 25 => 25,
@@ -737,6 +751,10 @@ impl App {
                 value.max_global_search_results = Some(raw.max(1) as usize)
             }
             "search_debounce_ms" => value.search_debounce_ms = Some(raw),
+            "large_file_confirmation_mb" => {
+                value.large_file_confirmation_mb =
+                    Some(raw.min(crate::large_file_open::MAX_CONFIRMATION_MB))
+            }
             "large_file_threshold_mb" => value.large_file_threshold_mb = Some(raw.clamp(1, 16_384)),
             "large_file_analysis_timeout_ms" => {
                 value.large_file_analysis_timeout_ms = Some(raw.clamp(100, 60_000))

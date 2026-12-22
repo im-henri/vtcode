@@ -193,6 +193,11 @@ pub(crate) fn handle_keyboard_event_inner(app: &mut App, key: crossterm::event::
         return false;
     }
 
+    // The buttons shown in place of a large file, which has no text to edit.
+    if crate::large_file_open::handle_key(app, key) {
+        return false;
+    }
+
     // Native Vim mode owns the focused editor's keys (and adds Vim-style
     // navigation to sidebars, lists and terminals) before workbench shortcuts.
     if let Some(quit) = crate::vim::app_host::handle_key(app, key) {

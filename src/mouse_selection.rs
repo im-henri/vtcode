@@ -48,6 +48,9 @@ pub(crate) fn handle_editor_area_left_click(
     row: u16,
     modifiers: KeyModifiers,
 ) {
+    if crate::large_file_open::click(app, (col, row).into()) {
+        return;
+    }
     if app
         .tabs
         .get(app.active_tab)

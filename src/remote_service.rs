@@ -250,7 +250,7 @@ impl Service {
         path: RemotePath,
         cancel: &crate::background::CancellationToken,
     ) -> io::Result<Reply> {
-        self.open_source(path, cancel, true)
+        self.open_source(path, None, cancel, true)
     }
     fn reload_source(
         &mut self,
@@ -340,6 +340,7 @@ impl Service {
     fn open_source(
         &mut self,
         path: RemotePath,
+        limit: Option<u64>,
         cancel: &crate::background::CancellationToken,
         allow_directory: bool,
     ) -> io::Result<Reply> {
@@ -358,6 +359,11 @@ impl Service {
         check()?;
         if metadata.is_dir() {
             return Ok(Reply::Directory { identity });
+        }
+        if limit.is_some_and(|limit| metadata.len() > limit) {
+            return Ok(Reply::TooLarge {
+                size: metadata.len(),
+            });
         }
         let loaded = crate::editor::decode_text_source(file, metadata, &native, Some(cancel))?;
         let doc = Document {
@@ -846,9 +852,22 @@ impl Service {
                 });
                 Ok(Reply::Entries(entries))
             }
-            Command::Open { path } => {
-                self.open_source(path, &crate::background::CancellationToken::new(), false)
-            }
+            Command::Open { path } => self.open_source(
+                path,
+                None,
+                &crate::background::CancellationToken::new(),
+                false,
+            ),
+            Command::OpenWithin {
+                path,
+                limit,
+                location,
+            } => self.open_source(
+                path,
+                Some(limit),
+                &crate::background::CancellationToken::new(),
+                location,
+            ),
             Command::OpenLocation { path } => {
                 self.open_location(path, &crate::background::CancellationToken::new())
             }
@@ -1617,6 +1636,7 @@ fn serve_service(
                 | Command::HoverInfo { .. }
                 | Command::OpenLocation { .. }
                 | Command::Open { .. }
+                | Command::OpenWithin { .. }
                 | Command::Reload { .. }
                 | Command::GitStatus { .. }
                 | Command::GitDiffSources { .. }
@@ -1666,9 +1686,10 @@ fn serve_service(
                 }
                 diagnostics.as_ref().unwrap()
             }
-            Command::Open { .. } | Command::OpenLocation { .. } | Command::Reload { .. } => {
-                reads.get()?
-            }
+            Command::Open { .. }
+            | Command::OpenLocation { .. }
+            | Command::OpenWithin { .. }
+            | Command::Reload { .. } => reads.get()?,
             Command::Context(context::Command::Suggest { .. }) => index.get()?,
             Command::Language(language::Query::Related(ref query)) if query.searches() => {
                 language_search.get()?
@@ -2123,7 +2144,10 @@ fn actor_with_inbox(
                 let _read = read_pool::ReadJob::new(worker_load.clone());
                 let source_read = matches!(
                     request.command,
-                    Command::Open { .. } | Command::OpenLocation { .. } | Command::Reload { .. }
+                    Command::Open { .. }
+                        | Command::OpenLocation { .. }
+                        | Command::OpenWithin { .. }
+                        | Command::Reload { .. }
                 );
                 let root = request.workspace.as_ref().map_or_else(
                     || Ok(default_root.clone()),
@@ -2177,8 +2201,18 @@ fn actor_with_inbox(
                 } else {
                     match request.command {
                         Command::Open { path } => {
-                            service.open_source(path, cancel.as_ref().unwrap(), false)
+                            service.open_source(path, None, cancel.as_ref().unwrap(), false)
                         }
+                        Command::OpenWithin {
+                            path,
+                            limit,
+                            location,
+                        } => service.open_source(
+                            path,
+                            Some(limit),
+                            cancel.as_ref().unwrap(),
+                            location,
+                        ),
                         Command::OpenLocation { path } => {
                             service.open_location(path, cancel.as_ref().unwrap())
                         }

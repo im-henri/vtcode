@@ -55,11 +55,30 @@ fn file_load_result(
 ) -> crate::background::BackgroundResult {
     match result {
         Ok(loaded) => loaded_file_result(generation, path, loaded, skip_open_prompt),
-        Err(error) => crate::background::BackgroundResult::FileLoadFailed {
-            workspace_generation: generation,
+        Err(error) => failed_load_result(generation, path, error, Vec::new(), skip_open_prompt),
+    }
+}
+
+fn failed_load_result(
+    workspace_generation: u64,
+    path: std::path::PathBuf,
+    error: std::io::Error,
+    session_restores: Vec<crate::session::SessionRestore>,
+    skip_open_prompt: bool,
+) -> crate::background::BackgroundResult {
+    match crate::large_file_open::unconfirmed_size(&error) {
+        Some(size) => crate::background::BackgroundResult::FileTooLarge {
+            workspace_generation,
+            path,
+            size,
+            session_restores,
+            skip_open_prompt,
+        },
+        None => crate::background::BackgroundResult::FileLoadFailed {
+            workspace_generation,
             path,
             error: error.to_string(),
-            session_restores: Vec::new(),
+            session_restores,
         },
     }
 }
@@ -160,10 +179,22 @@ impl App {
         });
     }
 
+    /// Load a file the user agreed to open, or one whose size is no concern.
     pub(crate) fn queue_background_file_load(
         &mut self,
         path: std::path::PathBuf,
         skip_open_prompt: bool,
+    ) {
+        self.queue_background_file_load_within(path, skip_open_prompt, None);
+    }
+
+    /// `limit` is the size in bytes above which the file isn't read and its
+    /// tab asks first.
+    pub(crate) fn queue_background_file_load_within(
+        &mut self,
+        path: std::path::PathBuf,
+        skip_open_prompt: bool,
+        limit: Option<u64>,
     ) {
         let workspace_generation = self.workspace_generation;
         let sender = self.background.sender.clone();
@@ -196,10 +227,11 @@ impl App {
                         .spawn(move || remote.prefetch_git_sources(&key, hint.as_deref(), limit));
                 }
                 let result = remote.map_or_else(
-                    || crate::editor::load_text_file(&path),
+                    || crate::editor::load_text_file_within(&path, limit),
                     |remote| {
                         remote.load_progress(
                             &path,
+                            limit,
                             crate::remote::text::progress(
                                 sender.clone(),
                                 workspace_generation,
@@ -235,6 +267,10 @@ impl App {
             .remote_workspace
             .clone()
             .filter(|_| crate::remote::workspace::is_view_key(&path));
+        // Unsaved edits need their file; only a clean tab can wait and ask.
+        let limit = self
+            .open_size_limit(&path)
+            .filter(|_| session_restores.iter().all(|restore| restore.is_clean()));
         self.background
             .read_for_file("session-file-load", &activity_path, foreground, move || {
                 crate::session::hydrate_saved_tabs(
@@ -269,10 +305,11 @@ impl App {
                     }
                 } else {
                     remote.as_ref().map_or_else(
-                        || crate::editor::load_text_file(&path),
+                        || crate::editor::load_text_file_within(&path, limit),
                         |remote| {
                             remote.load_progress(
                                 &path,
+                                limit,
                                 crate::remote::text::progress(
                                     sender.clone(),
                                     workspace_generation,
@@ -314,12 +351,13 @@ impl App {
                         let _ = sender.send(result);
                     }
                     Err(error) => {
-                        let _ = sender.send(crate::background::BackgroundResult::FileLoadFailed {
+                        let _ = sender.send(failed_load_result(
                             workspace_generation,
                             path,
-                            error: error.to_string(),
+                            error,
                             session_restores,
-                        });
+                            true,
+                        ));
                     }
                 }
             });
@@ -733,7 +771,10 @@ impl App {
                 candidates,
             );
             #[cfg(not(windows))]
-            self.queue_background_file_load(open_path, skip_open_prompt);
+            {
+                let limit = self.open_size_limit(&open_path);
+                self.queue_background_file_load_within(open_path, skip_open_prompt, limit);
+            }
         }
     }
 

@@ -471,6 +471,16 @@ fn describe(command: &Command) -> Option<(&'static str, String)> {
         Command::FolderSize { path: p } => path("Calculate folder size", p),
         Command::Open { path: p } => path("Read file", p),
         Command::OpenLocation { path: p } => path("Open location", p),
+        Command::OpenWithin {
+            path: p, location, ..
+        } => path(
+            if *location {
+                "Open location"
+            } else {
+                "Read file"
+            },
+            p,
+        ),
         Command::Save {
             path: p,
             change,

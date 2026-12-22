@@ -116,8 +116,12 @@ impl SessionRestore {
     }
 
     pub(crate) fn can_defer(&self) -> bool {
-        self.load == RestoreLoad::Eager
-            && !self.tab.has_recovery_sidecars()
+        self.load == RestoreLoad::Eager && self.is_clean()
+    }
+
+    /// Nothing but the file on disk is needed to restore this tab.
+    pub(crate) fn is_clean(&self) -> bool {
+        !self.tab.has_recovery_sidecars()
             && self.tab.pending_unsaved_content.is_none()
             && self.tab.undo_entries.is_none()
             && self.tab.redo_entries.is_none()

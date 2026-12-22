@@ -726,6 +726,11 @@ impl App {
             }
             tab.editor.refresh_document();
             let editor = &tab.editor;
+            // Nothing of a large file was read before the user confirms it, so
+            // there is nothing to compare, and checking would download it.
+            if editor.unconfirmed_size().is_some() {
+                continue;
+            }
             let Some(path) = editor
                 .file_path
                 .clone()

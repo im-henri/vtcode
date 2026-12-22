@@ -259,6 +259,7 @@ impl App {
             show_word_count: Some(self.show_word_count),
             screencast_mode: Some(self.screencast_mode),
             max_global_search_results: Some(self.max_global_search_results),
+            large_file_confirmation_mb: Some(self.large_file_confirmation_mb),
             large_file_threshold_mb: Some(self.large_file_threshold_mb),
             large_file_analysis_timeout_ms: Some(self.large_file_analysis_timeout_ms),
             rulers: Some(self.rulers.clone()),
@@ -770,6 +771,9 @@ impl App {
         }
         if let Some(v) = s.max_global_search_results {
             self.max_global_search_results = v.max(1);
+        }
+        if let Some(v) = s.large_file_confirmation_mb {
+            self.large_file_confirmation_mb = v.min(crate::large_file_open::MAX_CONFIRMATION_MB);
         }
         if let Some(v) = s.large_file_threshold_mb {
             self.large_file_threshold_mb = v.clamp(1, 16_384);
@@ -1743,6 +1747,8 @@ impl App {
             && let Some(restore) = &tab.editor.pending_session_restore
         {
             let mut saved = restore.tab.clone();
+            // The file may have been renamed since, without being loaded.
+            saved.file_path.clone_from(&tab.editor.file_path);
             saved.text_color = tab.text_color;
             saved.untitled_word_wrap = tab.editor.untitled_word_wrap;
             if restore.load != crate::session::RestoreLoad::Eager {

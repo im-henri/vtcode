@@ -153,6 +153,7 @@ fn large_remote_binary_can_open_as_information_or_in_hex_viewer_without_a_full_t
     let key_path = workspace.target_key("large.bin").unwrap();
     for hex in [false, true] {
         let mut app = app(local.path());
+        app.large_file_confirmation_mb = 0;
         app.remote_workspace = Some(workspace.clone());
         app.open_file(&key_path);
         app.wait_for_background(Duration::from_secs(15), |app| app.binary_open_prompt_active);

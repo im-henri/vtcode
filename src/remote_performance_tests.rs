@@ -1166,6 +1166,7 @@ fn native_and_headless_open_reject_named_pipes_without_waiting_for_a_writer() {
                 1 => worker_workspace
                     .open_location(
                         &worker_workspace.view_key(&path("pipe.txt")),
+                        None,
                         &worker_cancel,
                         false,
                         |_, _| {},

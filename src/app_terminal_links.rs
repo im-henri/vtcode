@@ -144,6 +144,7 @@ fn open(app: &mut App, surface: TerminalSurface, location: Location) {
 pub(crate) fn open_local_location(
     path: &Path,
     root: &Path,
+    limit: Option<u64>,
     cancel: &crate::background::CancellationToken,
     source: crate::app_remote_navigation::Source,
 ) -> io::Result<crate::remote::workspace::Location> {
@@ -173,6 +174,7 @@ pub(crate) fn open_local_location(
             return Ok(Location::Directory(root.join(relative)));
         }
         let (file, metadata) = crate::fs_ops::open_document_source(path, false)?;
+        crate::large_file_open::check_size(metadata.len(), limit)?;
         crate::editor::decode_text_source(file, metadata, path, Some(cancel)).map(Location::File)
     })();
     result.map_err(|error: io::Error| match error.kind() {

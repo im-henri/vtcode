@@ -2942,7 +2942,7 @@ fn text_files_larger_than_64_mib_open_and_save_through_bounded_chunks() {
     let key = workspace.target_key("large.txt").unwrap();
     let mut last = (0, 0);
     let loaded = workspace
-        .load_progress(&key, |done, total| {
+        .load_progress(&key, None, |done, total| {
             assert!(done >= last.0);
             assert!(done <= total);
             last = (done, total);

@@ -40,6 +40,10 @@ fn open_editor_close_hit(area: ratatui::layout::Rect, col: u16) -> bool {
 pub(crate) fn handle_mouse(app: &mut App, mouse: event::MouseEvent) {
     let previous = (app.mouse_col, app.mouse_row).into();
     handle_mouse_workbench(app, mouse);
+    if mouse.kind == MouseEventKind::Moved {
+        let current = (app.mouse_col, app.mouse_row).into();
+        app.mouse_hover_changed |= crate::large_file_open::hover_changed(app, previous, current);
+    }
     if app.dock_style_tabs && mouse.kind == MouseEventKind::Moved {
         let current = (app.mouse_col, app.mouse_row).into();
         app.mouse_hover_changed |= current != previous

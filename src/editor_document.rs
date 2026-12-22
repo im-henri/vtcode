@@ -121,6 +121,7 @@ struct Document {
     read_only: bool,
     disk_unavailable: bool,
     load_failed: bool,
+    size_gate: crate::large_file_open::SizeGate,
     disk_modified: Option<std::time::SystemTime>,
     file_size: u64,
     large_file: bool,
@@ -155,6 +156,7 @@ impl Document {
             read_only: e.read_only,
             disk_unavailable: e.disk_unavailable,
             load_failed: e.load_failed,
+            size_gate: e.size_gate,
             disk_modified: e.last_disk_modified,
             file_size: e.file_size,
             large_file: e.large_file_mode,
@@ -184,6 +186,7 @@ impl Document {
             && self.read_only == e.read_only
             && self.disk_unavailable == e.disk_unavailable
             && self.load_failed == e.load_failed
+            && self.size_gate == e.size_gate
             && self.disk_modified == e.last_disk_modified
             && self.file_size == e.file_size
             && self.large_file == e.large_file_mode
@@ -340,6 +343,7 @@ impl Editor {
         self.read_only = doc.read_only;
         self.disk_unavailable = doc.disk_unavailable;
         self.load_failed = doc.load_failed;
+        self.size_gate = doc.size_gate;
         self.last_disk_modified = doc.disk_modified;
         self.file_size = doc.file_size;
         self.large_file_mode = doc.large_file;

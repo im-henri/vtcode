@@ -38,8 +38,10 @@ impl App {
             if !matches!(tab.kind, TabKind::File | TabKind::MarkdownPreview)
                 || (tab.editor.bg_loading
                     && tab.editor.pending_session_restore.is_some()
+                    && tab.editor.unconfirmed_size().is_none()
                     && !tab.editor.restoring_deferred_file())
                 || !(confirmed
+                    || tab.editor.unconfirmed_size().is_some()
                     || tab.editor.last_disk_modified.is_some()
                     || tab.editor.saved_rope.is_some()
                     || (tab.editor.bg_loading && tab.editor.pending_session_restore.is_none()))

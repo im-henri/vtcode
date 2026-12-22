@@ -1723,9 +1723,10 @@ impl Client {
                             .sum::<usize>(),
                     ),
                 Command::Rollback(command) => command.retained_bytes(),
-                Command::Open { .. } | Command::OpenLocation { .. } | Command::Reload { .. } => {
-                    text::INLINE_BYTES * 4
-                }
+                Command::Open { .. }
+                | Command::OpenLocation { .. }
+                | Command::OpenWithin { .. }
+                | Command::Reload { .. } => text::INLINE_BYTES * 4,
                 Command::Text(text::Command::Read { start, end, .. }) => {
                     end.saturating_sub(*start).saturating_mul(4)
                 }

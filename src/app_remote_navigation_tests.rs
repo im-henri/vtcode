@@ -549,8 +549,10 @@ fn remote_link_open_reuses_its_one_file_response_and_keeps_deferred_cursor_and_u
     let request = remote::Request {
         id: 1,
         workspace: None,
-        command: remote::Command::OpenLocation {
+        command: remote::Command::OpenWithin {
             path: workspace.remote_path(&path).unwrap(),
+            limit: crate::large_file_open::DEFAULT_CONFIRMATION_MB * 1024 * 1024,
+            location: true,
         },
     };
     let mut expected = Vec::new();
@@ -671,7 +673,13 @@ fn remote_directory_aliases_are_canonical_and_outside_directories_are_rejected()
     let workspace = fixture.app.remote_workspace.as_ref().unwrap();
     let cancel = CancellationToken::new();
     let Location::Directory(identity) = workspace
-        .open_location(&key(&fixture, "inside-alias"), &cancel, false, |_, _| {})
+        .open_location(
+            &key(&fixture, "inside-alias"),
+            None,
+            &cancel,
+            false,
+            |_, _| {},
+        )
         .unwrap()
     else {
         panic!()
@@ -679,7 +687,13 @@ fn remote_directory_aliases_are_canonical_and_outside_directories_are_rejected()
     assert_eq!(identity, key(&fixture, "inside"));
     assert!(
         workspace
-            .open_location(&key(&fixture, "outside-alias"), &cancel, false, |_, _| {})
+            .open_location(
+                &key(&fixture, "outside-alias"),
+                None,
+                &cancel,
+                false,
+                |_, _| {},
+            )
             .is_err()
     );
     let path = key(&fixture, "outside-alias");

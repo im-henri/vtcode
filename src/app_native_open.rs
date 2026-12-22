@@ -69,9 +69,11 @@ impl App {
             if request.deferred_preview {
                 self.finish_native_file_open_distinct_preview(&request);
             }
-            self.queue_background_file_load(request.path, request.skip_open_prompt);
+            let limit = self.open_size_limit(&request.path);
+            self.queue_background_file_load_within(request.path, request.skip_open_prompt, limit);
             return;
         }
+        let limit = self.open_size_limit(&request.path);
 
         let generation = self.workspace_generation;
         let sender = self.background.sender.clone();
@@ -108,7 +110,7 @@ impl App {
                 } else {
                     request.path
                 };
-                let loaded = crate::editor::load_text_file(&path);
+                let loaded = crate::editor::load_text_file_within(&path, limit);
                 let _ = sender.send(file_load_result(generation, path, loaded, skip_open_prompt));
             });
     }

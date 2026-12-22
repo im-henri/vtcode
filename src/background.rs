@@ -804,6 +804,14 @@ pub enum BackgroundResult {
         /// extension-specific open handlers after binary/text detection.
         skip_open_prompt: bool,
     },
+    /// Only the file's size was read: loading it needs the user's agreement.
+    FileTooLarge {
+        workspace_generation: u64,
+        path: PathBuf,
+        size: u64,
+        session_restores: Vec<crate::session::SessionRestore>,
+        skip_open_prompt: bool,
+    },
     /// File content failed to load in background
     FileLoadFailed {
         workspace_generation: u64,

@@ -849,7 +849,7 @@ impl Workspace {
     }
     #[cfg(test)]
     pub(crate) fn load(&self, key: &Path) -> io::Result<crate::editor::LoadedTextFile> {
-        self.load_progress(key, |_, _| {})
+        self.load_progress(key, None, |_, _| {})
     }
     pub(crate) fn reload(
         &self,
@@ -966,6 +966,7 @@ impl Workspace {
     pub(crate) fn load_progress(
         &self,
         key: &Path,
+        limit: Option<u64>,
         progress: impl FnMut(u64, u64),
     ) -> io::Result<crate::editor::LoadedTextFile> {
         let path = self.remote_path(key)?;
@@ -977,7 +978,14 @@ impl Workspace {
                 if let Some(operation) = &operation {
                     operation.stage("Request file");
                 }
-                let reply = self.client.call_file(Command::Open { path })?;
+                let reply = self.client.call_file(match limit {
+                    Some(limit) => Command::OpenWithin {
+                        path,
+                        limit,
+                        location: false,
+                    },
+                    None => Command::Open { path },
+                })?;
                 if let Some(operation) = &operation {
                     operation.stage("Decode document / receive text");
                 }
@@ -995,6 +1003,7 @@ impl Workspace {
     pub(crate) fn open_location(
         &self,
         key: &Path,
+        limit: Option<u64>,
         cancel: &crate::background::CancellationToken,
         browse_folders: bool,
         progress: impl FnMut(u64, u64),
@@ -1008,9 +1017,15 @@ impl Workspace {
                 if let Some(operation) = &operation {
                     operation.stage("Request location");
                 }
-                let reply = self
-                    .client
-                    .call_file_cancellable(Command::OpenLocation { path }, cancel)?;
+                let command = match limit {
+                    Some(limit) => Command::OpenWithin {
+                        path,
+                        limit,
+                        location: true,
+                    },
+                    None => Command::OpenLocation { path },
+                };
+                let reply = self.client.call_file_cancellable(command, cancel)?;
                 if let Reply::Directory { identity } = reply {
                     if identity.is_absolute() && !browse_folders {
                         return Err(io::Error::other(
@@ -1070,6 +1085,9 @@ impl Workspace {
                 progress(0, bytes as u64);
                 let rope = self.receive_text(transfer, characters, bytes, cancel, &mut progress)?;
                 (rope, encoding, revision, identity, size, modified)
+            }
+            Reply::TooLarge { size } => {
+                return Err(crate::large_file_open::needs_confirmation(size));
             }
             _ => return Err(io::Error::other("Invalid remote open response")),
         };

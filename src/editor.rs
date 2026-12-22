@@ -318,7 +318,14 @@ pub(crate) use save::write as write_background_save;
 /// entire file and then streamed the same file into a rope, doubling both disk
 /// traffic and peak resident memory for large files.
 pub(crate) fn load_text_file(path: &Path) -> io::Result<LoadedTextFile> {
+    load_text_file_within(path, None)
+}
+
+/// Like [`load_text_file`], but a file larger than `limit` bytes is not read:
+/// the error holds its size, so the caller can ask first.
+pub(crate) fn load_text_file_within(path: &Path, limit: Option<u64>) -> io::Result<LoadedTextFile> {
     let (file, metadata) = crate::fs_ops::open_document_source(path, false)?;
+    crate::large_file_open::check_size(metadata.len(), limit)?;
     decode_text_source(file, metadata, path, None)
 }
 
@@ -742,6 +749,8 @@ pub(crate) struct Editor {
     pub(crate) disk_unavailable: bool,
     /// The buffer contains an open-error message, not document contents.
     pub(crate) load_failed: bool,
+    /// Whether this file is large enough that opening it asks first.
+    pub(crate) size_gate: crate::large_file_open::SizeGate,
     // Multi-cursor: additional cursor positions (line, col)
     pub extra_cursors: Vec<(usize, usize)>,
     pub extra_cursor_anchors: Vec<Option<(usize, usize)>>,
@@ -953,6 +962,7 @@ impl Editor {
             last_disk_modified: None,
             disk_unavailable: false,
             load_failed: false,
+            size_gate: Default::default(),
             extra_cursors: Vec::new(),
             extra_cursor_anchors: Vec::new(),
             typewriter_mode: false,
@@ -1202,6 +1212,10 @@ impl Editor {
             self.bg_loading = false;
             self.disk_unavailable = false;
             self.load_failed = false;
+            if self.size_gate != Default::default() {
+                // Another view of this file was confirmed while this one waited.
+                self.size_gate = crate::large_file_open::SizeGate::Confirmed;
+            }
         })
     }
 
@@ -1440,7 +1454,9 @@ impl Editor {
 
     /// UI placeholders must never become the contents of a saved file.
     pub(crate) fn save_content_error(&self) -> Option<&'static str> {
-        if self.bg_loading {
+        if self.unconfirmed_size().is_some() {
+            Some("The file is not loaded. Choose Open Anyway in its tab before saving.")
+        } else if self.bg_loading {
             Some("The file is still loading. Wait for it to finish before saving.")
         } else if self.load_failed {
             Some("The file could not be opened. Reopen it before saving.")

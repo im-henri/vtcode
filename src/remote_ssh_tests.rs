@@ -1741,7 +1741,7 @@ fn windows_ssh_large_unicode_crlf_file_has_no_transfer_size_cap() {
     let opening = Instant::now();
     let mut progress = (0, 0);
     let loaded = workspace
-        .load_progress(&key, |done, total| {
+        .load_progress(&key, None, |done, total| {
             assert!(done >= progress.0 && done <= total);
             progress = (done, total);
         })

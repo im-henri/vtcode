@@ -430,6 +430,7 @@ impl App {
             request.root.clone(),
             request.source,
         );
+        let limit = self.open_size_limit(&path);
         let sender = self.background.sender.clone();
         let cancel = self
             .background
@@ -451,6 +452,7 @@ impl App {
                     }
                     Some(workspace) => workspace.open_location(
                         &path,
+                        limit,
                         &cancel,
                         matches!(
                             source,
@@ -461,7 +463,7 @@ impl App {
                         progress,
                     ),
                     None => crate::app_terminal_links::open_local_location(
-                        &path, &root, &cancel, source,
+                        &path, &root, limit, &cancel, source,
                     ),
                 };
                 // A cancelled large result is freed here, never on the input thread.
@@ -550,8 +552,15 @@ impl App {
             }
             result => result,
         };
+        let result = match result {
+            Ok(Location::File(loaded)) => Ok(Some(loaded)),
+            // The tab checks the size again, then asks before it loads.
+            Err(error) if crate::large_file_open::unconfirmed_size(&error).is_some() => Ok(None),
+            Ok(Location::Directory(path)) => Err(Ok(path)),
+            Err(error) => Err(Err(error)),
+        };
         match result {
-            Ok(Location::Directory(path)) => {
+            Err(Ok(path)) => {
                 if let Source::Vim(action) = request.source {
                     match action {
                         VimLocation::Open(split) => crate::vim::directory::open(self, path, split),
@@ -572,17 +581,20 @@ impl App {
                     self.reveal_remote_directory(&path);
                 }
             }
-            Ok(Location::File(loaded)) => {
+            Ok(loaded) => {
                 if let Source::Vim(VimLocation::Open(split)) = request.source {
                     self.push_nav_history();
-                    self.open_file_from_current_group(&request.path, split, Some(loaded));
+                    self.open_file_from_current_group(&request.path, split, loaded);
                     return true;
                 }
                 if request.source == Source::PathDialog {
                     self.folder_browser_action(crate::folder_browser::Action::Close);
                 }
                 self.push_nav_history();
-                self.open_file_with_preloaded(&request.path, loaded);
+                match loaded {
+                    Some(loaded) => self.open_file_with_preloaded(&request.path, loaded),
+                    None => self.open_file(&request.path),
+                }
                 self.finish_location_open(
                     &request.path,
                     request.line,
@@ -590,7 +602,7 @@ impl App {
                     request.source,
                 );
             }
-            Err(error) => {
+            Err(Err(error)) => {
                 use std::io::ErrorKind::{IsADirectory, NotADirectory, NotFound};
                 if error.kind() == NotFound
                     && let Source::Vim(VimLocation::Open(split)) = request.source

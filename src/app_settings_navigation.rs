@@ -91,7 +91,9 @@ impl App {
             4 => Some(match id {
                 "language_associations" => "File Associations",
                 "files_exclude" => "Exclusions",
-                "large_file_threshold_mb" | "large_file_analysis_timeout_ms" => "Large Files",
+                "large_file_confirmation_mb"
+                | "large_file_threshold_mb"
+                | "large_file_analysis_timeout_ms" => "Large Files",
                 _ => "Saving",
             }),
             SETTINGS_ANIMATIONS_CATEGORY => Self::animation_setting_section(id),
@@ -166,9 +168,9 @@ impl App {
         }
     }
 
-    /// Where the status bar's large-file notice leads: the threshold that put
-    /// the file there.
-    pub(crate) fn open_large_file_settings(&mut self) {
+    /// Where notices about large files lead: `setting` is the limit that
+    /// caused the notice.
+    pub(crate) fn open_large_file_settings(&mut self, setting: &str) {
         self.open_settings_tab();
         self.active_pane = crate::app::ActivePane::Editor;
         self.select_settings_page(4, Some("Large Files"));
@@ -176,7 +178,7 @@ impl App {
         self.settings_selected = self
             .settings_items()
             .iter()
-            .position(|(_, _, id)| id == "large_file_threshold_mb")
+            .position(|(_, _, id)| id == setting)
             .unwrap_or(0);
         self.ensure_settings_selection_visible();
     }

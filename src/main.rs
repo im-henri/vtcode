@@ -218,6 +218,7 @@ mod install;
 #[cfg(test)]
 mod keyboard_protocol_tests;
 mod language_detection;
+mod large_file_open;
 mod last_workspaces;
 mod line_changes;
 mod lsp;

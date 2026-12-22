@@ -198,6 +198,8 @@ pub(crate) fn editor_label(app: &App, editor: &Editor) -> Option<&'static str> {
             .is_some_and(|opening| opening.comparison())
     {
         Some("Loading diff…")
+    } else if editor.unconfirmed_size().is_some() {
+        None
     } else if editor.bg_loading {
         Some("Opening file…")
     } else if app.paste_pending_for(editor.navigation_id) {

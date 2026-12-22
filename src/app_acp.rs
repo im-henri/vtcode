@@ -1496,6 +1496,7 @@ impl App {
                 .any(|tab| {
                     tab.kind == TabKind::File
                         && tab.editor.bg_loading
+                        && tab.editor.unconfirmed_size().is_none()
                         && tab
                             .editor
                             .file_path
@@ -1560,6 +1561,7 @@ impl App {
             .filter(|tab| {
                 tab.kind == TabKind::File
                     && !tab.editor.has_deferred_file()
+                    && tab.editor.unconfirmed_size().is_none()
                     && self.acp_editor_matches(&tab.editor, path)
             })
             .collect()

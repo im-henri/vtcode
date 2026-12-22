@@ -320,6 +320,7 @@ impl App {
             | "trim_trailing"
             | "final_newline"
             | "language_associations"
+            | "large_file_confirmation_mb"
             | "large_file_threshold_mb"
             | "large_file_analysis_timeout_ms"
             | "heading_cursor"
@@ -386,6 +387,7 @@ impl App {
             | "max_global_search_results"
             | "search_debounce_ms"
             | "cursor_surrounding_lines"
+            | "large_file_confirmation_mb"
             | "large_file_threshold_mb"
             | "large_file_analysis_timeout_ms" => "number",
             "theme"
@@ -570,6 +572,7 @@ impl App {
             "files_exclude" => "files.exclude",
             "search_exclude" => "search.exclude",
             "max_global_search_results" => "maxGlobalSearchResults",
+            "large_file_confirmation_mb" => "largeFileConfirmationMb",
             "large_file_threshold_mb" => "largeFileThresholdMb",
             "large_file_analysis_timeout_ms" => "largeFileAnalysisTimeoutMs",
             "trim_trailing" => "trimTrailingOnSave",
@@ -942,6 +945,9 @@ impl App {
             }
             "max_global_search_results" => {
                 "Maximum number of Search view results before truncating the list."
+            }
+            "large_file_confirmation_mb" => {
+                "File size in MiB above which a tab asks before it reads the file, or downloads it over SSH. Use 0 to never ask."
             }
             "large_file_threshold_mb" => {
                 "File size in MiB above which syntax, language services, Git diff, wrapping, and whole-file analysis are paused. Editing, scrolling, saving, search, line numbers, and the bounded minimap remain available."
@@ -1743,6 +1749,11 @@ impl App {
             ),
             // === Save ===
             ("── Save ──".into(), String::new(), "heading_save".into()),
+            (
+                "Ask Before Opening Files Over (MB)".into(),
+                self.large_file_confirmation_mb.to_string(),
+                "large_file_confirmation_mb".into(),
+            ),
             (
                 "Large File Threshold (MB)".into(),
                 self.large_file_threshold_mb.to_string(),

@@ -1622,6 +1622,10 @@ impl App {
         self.source_control_enabled
             && !self.rendering_inactive_editor
             && self.active_diff_tab_id() == self.diff_tabs.owner
+            // The comparison starts only after the user agrees to load the file.
+            && self
+                .editor()
+                .is_none_or(|editor| editor.unconfirmed_size().is_none())
             && (self.pending_git_compare_path.as_ref().is_some_and(|path| {
                 self.editor().and_then(|editor| editor.file_path.as_ref()) == Some(path)
             }) || self

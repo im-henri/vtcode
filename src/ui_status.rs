@@ -443,7 +443,7 @@ pub(crate) fn activate(app: &mut App, action: &str) {
         }
         "large_file" => {
             dismiss(app);
-            app.open_large_file_settings();
+            app.open_large_file_settings("large_file_threshold_mb");
         }
         "analysis_paused" => {
             dismiss(app);

@@ -140,6 +140,11 @@ The combined form `./src, ext:rs` keeps the extension restriction in effect.
 breadcrumbs, Quick Open, and Source Control. Explicit associations override built-in
 file types; for example, associating `*.rs` with C++ uses the C++ language and icon.
 
+**Large files:** a file over 30 MB opens its tab but stays unread, locally and over
+SSH, until you choose **Open Anyway**. You can still rename or delete it in the
+Explorer. Change the limit with **Ask Before Opening Files Over (MB)** in Settings
+(`largeFileConfirmationMb`); `0` never asks.
+
 Large files are sampled for binary data before text loading. In SSH mode these
 checks run on the remote node, which returns the binary-file notice when detected.
 Binary editor extensions, such as Hex Viewer, remain available through **Open With**.

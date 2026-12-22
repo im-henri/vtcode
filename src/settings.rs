@@ -312,6 +312,9 @@ pub struct Settings {
     pub screencast_mode: Option<bool>,
     #[serde(alias = "search.maxResults")]
     pub max_global_search_results: Option<usize>,
+    /// Files larger than this ask before they open. Zero never asks.
+    #[serde(alias = "workbench.editorLargeFileConfirmation")]
+    pub large_file_confirmation_mb: Option<u64>,
     pub large_file_threshold_mb: Option<u64>,
     pub large_file_analysis_timeout_ms: Option<u64>,
     pub rulers: Option<Vec<u16>>,
@@ -725,6 +728,9 @@ impl Settings {
             max_global_search_results: other
                 .max_global_search_results
                 .or(self.max_global_search_results),
+            large_file_confirmation_mb: other
+                .large_file_confirmation_mb
+                .or(self.large_file_confirmation_mb),
             large_file_threshold_mb: other
                 .large_file_threshold_mb
                 .or(self.large_file_threshold_mb),
@@ -914,6 +920,9 @@ impl Settings {
         }
         if let Some(ref mut v) = self.max_global_search_results {
             *v = (*v).max(1);
+        }
+        if let Some(ref mut v) = self.large_file_confirmation_mb {
+            *v = (*v).min(crate::large_file_open::MAX_CONFIRMATION_MB);
         }
         if let Some(ref mut v) = self.large_file_threshold_mb {
             *v = (*v).clamp(1, 16_384);

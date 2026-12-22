@@ -210,7 +210,7 @@ impl App {
                 .filter(|editor| editor.has_deferred_file())
                 .and_then(|editor| editor.file_path.clone());
             if let Some(path) = deferred_path {
-                self.load_deferred_file(&path);
+                self.load_deferred_file_for_edit(&path);
             }
             let editor = self
                 .find_editor_mut_by_path(&document.path)
@@ -266,6 +266,12 @@ impl App {
                 if !seen.insert(editor.save_identity) {
                     return Err(
                         "Workspace edit targets the same open document more than once".into(),
+                    );
+                }
+                if editor.unconfirmed_size().is_some() {
+                    return Err(
+                        "An edit target is a large file that is not loaded. Choose Open Anyway in its tab, then try again."
+                            .into(),
                     );
                 }
                 if editor.bg_loading {

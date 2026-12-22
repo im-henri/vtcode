@@ -451,6 +451,9 @@ pub(crate) struct App {
     pub(crate) global_search_scroll_drag: Option<crate::ui_search_panel::ScrollDrag>,
     pub max_global_search_results: usize,
     pub(crate) search_debounce_ms: u64,
+    /// Files larger than this many MiB ask before they load. Zero never asks.
+    pub(crate) large_file_confirmation_mb: u64,
+    pub(crate) large_file_open: crate::large_file_open::State,
     /// Files larger than this many MiB skip rich analysis but remain editable.
     pub large_file_threshold_mb: u64,
     /// Maximum runtime for automatic rich analysis before it is paused.
@@ -1593,6 +1596,8 @@ impl App {
             global_search_scroll_drag: None,
             max_global_search_results: 20_000,
             search_debounce_ms: crate::settings::DEFAULT_SEARCH_DEBOUNCE_MS,
+            large_file_confirmation_mb: crate::large_file_open::DEFAULT_CONFIRMATION_MB,
+            large_file_open: Default::default(),
             large_file_threshold_mb: crate::editor::DEFAULT_LARGE_FILE_THRESHOLD_MB,
             large_file_analysis_timeout_ms: crate::editor::DEFAULT_LARGE_FILE_ANALYSIS_TIMEOUT_MS,
             search_include_pattern: String::new(),
@@ -3710,42 +3715,8 @@ impl App {
                         commands
                     };
                     if !open_commands.is_empty() {
-                        let mut removed_placeholder = false;
-                        crate::tab_collection::retain(
-                            &mut self.tabs,
-                            &mut self.active_tab,
-                            &mut self.tab_mru_order,
-                            |_, tab| {
-                                let remove = tab.editor.bg_loading
-                                    && tab.editor.pending_session_restore.is_none()
-                                    && tab.editor.file_path.as_deref() == Some(path.as_path());
-                                removed_placeholder |= remove;
-                                !remove
-                            },
-                        );
-                        for group in &mut self.groups {
-                            crate::tab_collection::retain(
-                                &mut group.tabs,
-                                &mut group.active_tab,
-                                &mut group.tab_mru_order,
-                                |_, tab| {
-                                    let remove = tab.editor.bg_loading
-                                        && tab.editor.pending_session_restore.is_none()
-                                        && tab.editor.file_path.as_deref() == Some(path.as_path());
-                                    removed_placeholder |= remove;
-                                    !remove
-                                },
-                            );
-                        }
-                        self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
-                        if removed_placeholder {
-                            self.binary_open_prompt_active = true;
-                            self.binary_open_prompt_path = Some(path.clone());
-                            self.binary_open_prompt_selected = 1.min(open_commands.len());
-                            self.binary_open_prompt_commands = open_commands;
-                            self.binary_open_prompt_open_normally = encoding != "Binary";
-                            has_visual_changes = true;
-                        }
+                        has_visual_changes |=
+                            self.offer_open_with(&path, open_commands, encoding != "Binary");
                         continue;
                     }
 
@@ -3895,6 +3866,20 @@ impl App {
                     }
                     if applied && file_size >= file_residency::MIN_EVICTABLE_FILE_BYTES {
                         self.evict_inactive_large_files();
+                    }
+                }
+                crate::background::BackgroundResult::FileTooLarge {
+                    workspace_generation,
+                    path,
+                    size,
+                    session_restores,
+                    skip_open_prompt,
+                } => {
+                    if workspace_generation == self.workspace_generation
+                        && self.has_pending_file_load(&path, &session_restores)
+                    {
+                        self.hold_large_file(&path, size, &session_restores, skip_open_prompt);
+                        has_visual_changes = true;
                     }
                 }
                 crate::background::BackgroundResult::FileLoadFailed {

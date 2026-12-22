@@ -1593,7 +1593,7 @@ impl App {
             self.start_workspace_replace(job);
         } else {
             for path in deferred.keys() {
-                self.load_deferred_file(path);
+                self.load_deferred_file_for_edit(path);
             }
             self.workspace_replace.waiting_for_files = Some((job, deferred));
         }
@@ -1614,6 +1614,7 @@ impl App {
         let is_waiting = |tab: &crate::app::Tab| {
             tab.kind == crate::app::TabKind::File
                 && tab.editor.bg_loading
+                && tab.editor.unconfirmed_size().is_none()
                 && tab
                     .editor
                     .file_path

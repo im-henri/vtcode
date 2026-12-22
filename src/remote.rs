@@ -67,7 +67,7 @@ pub(crate) mod workspace;
 /// Client and server must speak the same protocol, but can be different
 /// VTCode versions. Raise this for every change to the wire format or to what
 /// a message means; the wire-type test catches only format changes made here.
-pub(crate) const VERSION: u32 = 42;
+pub(crate) const VERSION: u32 = 43;
 /// Per-message/queue memory budget, not a file size limit. Larger documents use
 /// remote_text's bounded pipeline instead of a document-sized JSON allocation.
 pub(crate) const MAX_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
@@ -397,6 +397,13 @@ pub(crate) enum Command {
     /// Resolve an arbitrary link and open its file in the same transaction.
     OpenLocation {
         path: RemotePath,
+    },
+    /// Open (or OpenLocation when `location`), unless the file is larger than
+    /// `limit` bytes. Then nothing is read and the reply is only its size.
+    OpenWithin {
+        path: RemotePath,
+        limit: u64,
+        location: bool,
     },
     /// Change offsets count Unicode scalar values, matching Ropey, not bytes or
     /// UTF-16. The base revision identifies the exact saved checkpoint.
@@ -771,6 +778,10 @@ pub(crate) enum Reply {
     Changed {
         size: u64,
         modified: Option<std::time::SystemTime>,
+    },
+    /// The file exceeds the limit of an OpenWithin request.
+    TooLarge {
+        size: u64,
     },
     Opened {
         text: String,

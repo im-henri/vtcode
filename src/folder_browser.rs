@@ -837,7 +837,7 @@ impl App {
                     let folder = if crate::remote::workspace::is_workspace_key(&root, &folder) {
                         folder
                     } else {
-                        match remote.open_location(&folder, &cancel, true, |_, _| {})? {
+                        match remote.open_location(&folder, None, &cancel, true, |_, _| {})? {
                             crate::remote::workspace::Location::Directory(folder) => folder,
                             crate::remote::workspace::Location::File(_) => {
                                 return Err(Error::other("this is a file, not a folder"));
