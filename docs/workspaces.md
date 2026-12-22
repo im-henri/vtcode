@@ -178,7 +178,10 @@ reported by Bash, Zsh, Fish, and PowerShell shell integration.
 Use **Ctrl+click** on paths in plain text, log, and Markdown source tabs too.
 Relative paths start from the open file's folder. Bare relative paths also try
 the workspace root when the target is missing. Line and column references work
-in editor tabs as they do in the terminal.
+in editor tabs as they do in the terminal. This also covers rotated logs and
+program output (`.log.1`, `.out`, `.err`), diffs, and common config, data, and
+build files such as JSON, YAML, TOML, INI, XML, HTML, CSV, Makefiles, Dockerfiles,
+batch files, and Tcl.
 
 **Ctrl+click** the path in a C or C++ include to open the header in local and SSH
 workspaces. Quoted includes look in the current file's folder first. Angle-bracket

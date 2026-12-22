@@ -18,8 +18,62 @@ const LINE_WINDOW: usize = 4096;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Text,
+    Data,
+    Diff,
     Markdown,
     Code(Syntax),
+}
+
+impl Mode {
+    fn for_editor(editor: &Editor) -> Option<Self> {
+        // Logs without their own grammar otherwise take whichever language
+        // their contents happen to resemble.
+        if editor.explicit_language_token().is_none()
+            && editor.syntax_file_path().is_some_and(is_log_file)
+        {
+            return Some(Self::Text);
+        }
+        if editor.is_markdown() {
+            return Some(Self::Markdown);
+        }
+        if let Some(syntax) = Syntax::for_editor(editor) {
+            return Some(Self::Code(syntax));
+        }
+        // Names come from both the extension table and the grammar catalog,
+        // which replaces them once language detection has run.
+        let language = crate::file_associations::language_id(editor.language_name());
+        Some(match language.as_str() {
+            "plaintext" | "log" | "logfile" | "gitlog" | "gitcommitmessage"
+            | "gitrebasemessage" | "restructuredtext" | "asciidoc" | "orgmarkup"
+            | "shellsession" => Self::Text,
+            "diff" => Self::Diff,
+            "json" | "jsonwithcomments" | "jsonlines" | "json5" | "hjson" | "yaml" | "toml"
+            | "toml(cargo)" | "lockfile" | "ini" | "env" | "dotenv" | "editorconfig"
+            | "gitconfig" | "desktop" | "systemdunits" | "sshconfig" | "apacheconf" | "nginx"
+            | "csv" | "tsv" | "xml" | "svg" | "html" | "html(derivative)" | "makefile"
+            | "dockerfile" | "batch" | "batchfile" | "tcl" => Self::Data,
+            _ => return None,
+        })
+    }
+}
+
+/// Includes rotated logs such as `server.log.1` and captured program output.
+fn is_log_file(path: &Path) -> bool {
+    let decoded = crate::remote::workspace::display_name(path);
+    let Some(name) = decoded
+        .as_deref()
+        .or_else(|| path.file_name().and_then(|name| name.to_str()))
+    else {
+        return false;
+    };
+    let name = name.to_ascii_lowercase();
+    let mut parts = name.rsplit('.');
+    let last = parts.next().unwrap_or_default();
+    matches!(
+        last,
+        "log" | "out" | "err" | "stdout" | "stderr" | "trace" | "rpt"
+    ) || (last.starts_with(|ch: char| ch.is_ascii_digit()) || matches!(last, "old" | "bak"))
+        && parts.any(|part| part == "log")
 }
 
 #[derive(PartialEq, Eq)]
@@ -89,11 +143,12 @@ impl Cache {
                     }
                 }
                 Mode::Code(_) => {} // An interior slice is not the start of a directive.
-                Mode::Text | Mode::Markdown => {
-                    let paths = if mode == Mode::Markdown {
-                        path_links::parse_markdown(&text)
-                    } else {
-                        path_links::parse(&text)
+                Mode::Text | Mode::Data | Mode::Diff | Mode::Markdown => {
+                    let paths = match mode {
+                        Mode::Markdown => path_links::parse_markdown(&text),
+                        Mode::Data => path_links::parse_data(&text),
+                        Mode::Diff => path_links::parse_diff(&text),
+                        _ => path_links::parse_text(&text),
                     };
                     for path in paths {
                         add(path.range, path.location, None);
@@ -120,24 +175,7 @@ impl App {
             return None;
         }
         let editor = &tab.editor;
-        let mode = if editor.is_markdown() {
-            Mode::Markdown
-        } else if let Some(syntax) = Syntax::for_editor(editor) {
-            Mode::Code(syntax)
-        } else if [
-            "Plain Text",
-            "Log",
-            "Git Log",
-            "reStructuredText",
-            "AsciiDoc",
-        ]
-        .iter()
-        .any(|candidate| editor.language_name().eq_ignore_ascii_case(candidate))
-        {
-            Mode::Text
-        } else {
-            return None;
-        };
+        let mode = Mode::for_editor(editor)?;
         self.lsp_link_hover
             .path_links
             .hit(editor, line, column, mode)

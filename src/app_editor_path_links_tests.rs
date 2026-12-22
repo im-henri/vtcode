@@ -306,3 +306,77 @@ fn editor_path_links_limit_detection_to_the_hovered_part_of_long_lines() {
     assert_eq!(link.location.path, "../src/notes.txt");
     assert_eq!(link.columns.start, prefix.len() + 2);
 }
+
+/// The grammar catalog renames languages once detection runs, as it does for
+/// every file opened in the real app.
+fn detect_language(app: &mut App) {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while app.editor().unwrap().language_detection.is_none() {
+        assert!(std::time::Instant::now() < until, "no language detected");
+        let now = std::time::Instant::now();
+        app.poll_language_detection(now);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn editor_path_links_work_after_language_detection_in_common_files() {
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("src/main.txt");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, "opened\n").unwrap();
+    for (file, source) in [
+        ("build.log", "error: src/main.txt:1:2"),
+        ("build.log", "level=error file=src/main.txt"),
+        ("server.log.1", "error: src/main.txt:1:2"),
+        ("run.out", "{\"file\": \"src/main.txt\"}"),
+        ("run.err", "at src/main.txt"),
+        ("data.json", "{\"file\": \"src\\\\main.txt\"}"),
+        ("data.jsonl", "{\"file\":\"src/main.txt\"}"),
+        ("tsconfig.json", "{\"file\": \"src/main.txt\"}"),
+        ("ci.yml", "path: src/main.txt"),
+        ("Cargo.toml", "path = \"src/main.txt\""),
+        ("app.ini", "path=src/main.txt"),
+        ("project.xml", "<file>src/main.txt</file>"),
+        ("page.html", "<a href=\"src/main.txt\">x</a>"),
+        ("files.csv", "1,src/main.txt,2"),
+        ("fix.diff", "+++ b/src/main.txt"),
+        ("Makefile", "all: src/main.txt"),
+        ("Dockerfile", "COPY src/main.txt /app/"),
+        ("run.bat", "type src/main.txt"),
+        ("run.tcl", "source src/main.txt"),
+    ] {
+        #[cfg(not(windows))]
+        let source = &source.replace("\\\\", "/");
+        let mut app = fixture(root.path(), file, &format!("{source}\n"));
+        detect_language(&mut app);
+        let language = app.editor().unwrap().language_name().to_owned();
+        let column = source.find("main.txt").unwrap();
+        assert!(
+            app.editor_path_link_at(0, column).is_some(),
+            "{file} ({language})"
+        );
+        assert!(app.follow_editor_path_link(0, column));
+        wait_for_file(&mut app, &target);
+    }
+}
+
+#[test]
+fn data_file_links_ignore_keys_variables_and_markup() {
+    for source in [
+        "version.workspace = true",
+        "\"editor.fontSize\": 12",
+        "</section>",
+        "COPY . .",
+        "2024/01/02,3.5",
+        "$(OUT)/main.o: %.c",
+        "url: https://example.com/a.json",
+    ] {
+        let links = path_links::parse_data(source);
+        assert!(
+            links.is_empty(),
+            "{source}: {:?}",
+            links.iter().map(|link| &link.location).collect::<Vec<_>>()
+        );
+    }
+}

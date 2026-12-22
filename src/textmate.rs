@@ -218,6 +218,19 @@ fn language_metadata() -> &'static BTreeMap<String, LanguageMetadata> {
             .expect("TextMate language metadata")
     })
 }
+/// Whether a lowercase extension belongs to a cataloged language.
+pub(crate) fn known_extension(extension: &str) -> bool {
+    static EXTENSIONS: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+    EXTENSIONS
+        .get_or_init(|| {
+            language_metadata()
+                .values()
+                .flat_map(|meta| &meta.extensions)
+                .map(|extension| extension.to_ascii_lowercase())
+                .collect()
+        })
+        .contains(extension)
+}
 fn catalog_builder() -> irosashi::HighlighterBuilder {
     let mut builder = irosashi::Highlighter::builder();
     for (id, meta) in language_metadata() {

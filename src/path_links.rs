@@ -183,6 +183,98 @@ pub(crate) fn parse(text: &str) -> Vec<Parsed> {
     links
 }
 
+/// Blank matches outside quotes without moving any byte offset.
+fn mask(text: &str, pattern: &regex::Regex) -> String {
+    pattern
+        .replace_all(text, |capture: &regex::Captures| {
+            let found = &capture[0];
+            if found.starts_with(['"', '\'', '`']) {
+                found.to_owned()
+            } else {
+                " ".repeat(found.len())
+            }
+        })
+        .into_owned()
+}
+
+/// JSON-style strings double their backslashes; a UNC prefix keeps its pair.
+fn unescape_separators(link: &mut Parsed) {
+    let path = &mut link.location.path;
+    if path.contains(r"\\") && (!path.starts_with(r"\\") || path.starts_with(r"\\\\")) {
+        *path = path.replace(r"\\", r"\");
+    }
+}
+
+/// Prose and logs, including `file=src/main.c` fields.
+pub(crate) fn parse_text(text: &str) -> Vec<Parsed> {
+    static FIELD: OnceLock<regex::Regex> = OnceLock::new();
+    let field = FIELD.get_or_init(|| {
+        regex::Regex::new(
+            r#""[^"\r\n]+"|'[^'\r\n]+'|`[^`\r\n]+`|(?:^|[\s(\[{,;])[A-Za-z_-][\w.-]*="#,
+        )
+        .unwrap()
+    });
+    let mut links = parse(&mask(text, field));
+    links.iter_mut().for_each(unescape_separators);
+    links
+}
+
+/// Config, data, and build files. Dotted keys and expressions are common here,
+/// so a bare name needs a known file extension and variables are skipped.
+pub(crate) fn parse_data(text: &str) -> Vec<Parsed> {
+    static SYNTAX: OnceLock<regex::Regex> = OnceLock::new();
+    let syntax = SYNTAX.get_or_init(|| {
+        regex::Regex::new(r#""[^"\r\n]+"|'[^'\r\n]+'|`[^`\r\n]+`|</?[\w:.-]*|/?>|[=,;|]"#).unwrap()
+    });
+    let mut links = parse(&mask(text, syntax));
+    links.retain_mut(|link| {
+        unescape_separators(link);
+        let path = &link.location.path;
+        path.contains(char::is_alphabetic)
+            && !path.contains(['$', '%', '*', '{', '}'])
+            && (path.contains(['/', '\\'])
+                || path.rsplit_once('.').is_none_or(|(_, extension)| {
+                    let extension = extension.to_ascii_lowercase();
+                    crate::textmate::known_extension(&extension)
+                        || matches!(
+                            extension.as_str(),
+                            "txt"
+                                | "text"
+                                | "lock"
+                                | "sln"
+                                | "pdf"
+                                | "bin"
+                                | "hex"
+                                | "png"
+                                | "jpg"
+                                | "jpeg"
+                                | "gif"
+                                | "webp"
+                                | "ico"
+                                | "bmp"
+                        )
+                }))
+    });
+    links
+}
+
+/// Git file headers name both sides with an `a/` or `b/` prefix.
+pub(crate) fn parse_diff(text: &str) -> Vec<Parsed> {
+    let mut links = parse_data(text);
+    if ["diff --git ", "--- ", "+++ "]
+        .iter()
+        .any(|header| text.starts_with(header))
+    {
+        for link in &mut links {
+            let path = &mut link.location.path;
+            if path.starts_with("a/") || path.starts_with("b/") {
+                path.drain(..2);
+            }
+        }
+    }
+    links
+}
+
 pub(crate) fn parse_markdown(text: &str) -> Vec<Parsed> {
     use pulldown_cmark::{Event, Parser, Tag};
 
