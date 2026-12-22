@@ -441,3 +441,29 @@ fn remembered_words_never_hide_a_match() {
         ["app/src/other.c"]
     );
 }
+
+#[test]
+fn a_change_within_one_tick_of_the_clock_is_seen() {
+    let ws = projects();
+    let path = ws.path("app/src/other.c");
+    let search = Search {
+        look: Look::Uses,
+        words: vec!["brand_new".into()],
+    };
+    let matcher = Matcher::new(&search).unwrap();
+    let mut read = |text: &str, time, before: Option<&Words>| {
+        fs::write(&path, text).unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(time).unwrap();
+        let (hit, words) = matcher.file(&path, before, &mut Vec::new());
+        (hit == Hit::Strong, words)
+    };
+    // Same size and time, as when both writes fall into one tick.
+    let now = std::time::SystemTime::now();
+    let (hit, words) = read("static int old_name1;\n", now, None);
+    assert!(!hit && words.is_none());
+    assert!(read("static int brand_new;\n", now, words.as_ref()).0);
+    // A file left alone for a while is remembered.
+    let old = now - Duration::from_secs(60);
+    assert!(read("static int brand_new;\n", old, None).1.is_some());
+}

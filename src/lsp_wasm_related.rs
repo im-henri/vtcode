@@ -35,6 +35,8 @@ const SEARCH_TIME: Duration = Duration::from_secs(8);
 /// A definition outside every related project is looked for this much longer.
 const WIDE_SEARCH_TIME: Duration = Duration::from_secs(4);
 const LISTING_TIME: Duration = Duration::from_secs(3);
+/// The coarsest file times in use are FAT's, at two seconds.
+const SETTLE_TIME: Duration = Duration::from_secs(2);
 
 /// Size and modification time: unchanged files are not read or sent again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +50,15 @@ impl Stamp {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_nanos() as u64);
         Self(meta.len(), time)
+    }
+
+    /// Whether a later write is sure to change the stamp. File systems round
+    /// times, so a file written moments ago can change without showing it.
+    /// Check this before reading what is remembered under the stamp.
+    fn settled(self) -> bool {
+        std::time::UNIX_EPOCH
+            .checked_add(Duration::from_nanos(self.1) + SETTLE_TIME)
+            .is_some_and(|t| t <= std::time::SystemTime::now())
     }
 }
 
@@ -488,6 +499,7 @@ impl Gather<'_> {
                     if full && !current {
                         return Vec::new();
                     }
+                    let settled = now.settled();
                     let Some(read) = self.read(path) else {
                         if held.is_some() {
                             self.answer.gone.push(path.clone());
@@ -495,13 +507,15 @@ impl Gather<'_> {
                         return Vec::new();
                     };
                     let includes = Arc::new(super::queue::include_lines(&read));
-                    self.known.lock().unwrap().facts.insert(
-                        path.clone(),
-                        Facts {
-                            stamp: now,
-                            includes: includes.clone(),
-                        },
-                    );
+                    if settled {
+                        self.known.lock().unwrap().facts.insert(
+                            path.clone(),
+                            Facts {
+                                stamp: now,
+                                includes: includes.clone(),
+                            },
+                        );
+                    }
                     if !current {
                         self.bytes += read.len();
                         text = Some(read);
@@ -1238,17 +1252,20 @@ impl Gather<'_> {
         {
             return facts.includes.clone();
         }
+        let settled = stamp.settled();
         let Some(text) = self.read(path) else {
             return Arc::default();
         };
         let includes = Arc::new(super::queue::include_lines(&text));
-        self.known.lock().unwrap().facts.insert(
-            path.to_owned(),
-            Facts {
-                stamp,
-                includes: includes.clone(),
-            },
-        );
+        if settled {
+            self.known.lock().unwrap().facts.insert(
+                path.to_owned(),
+                Facts {
+                    stamp,
+                    includes: includes.clone(),
+                },
+            );
+        }
         includes
     }
 
@@ -1564,13 +1581,15 @@ impl Matcher {
         let Ok(meta) = file.metadata() else {
             return (Hit::None, None);
         };
+        let stamp = Stamp::of(&meta);
+        let remember = !known && stamp.settled();
         if !meta.is_file()
             || meta.len() > super::MAX_SOURCE as u64
             || file.read_to_end(buffer).is_err()
         {
             return (Hit::None, None);
         }
-        let words = (!known).then(|| Words::of(Stamp::of(&meta), buffer));
+        let words = remember.then(|| Words::of(stamp, buffer));
         (self.bytes(buffer), words)
     }
 
