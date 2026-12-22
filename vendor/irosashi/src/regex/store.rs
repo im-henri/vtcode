@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::regex::raw::Regex;
+use crate::regex::scanner::Pattern;
 
-type Compiled = Result<Arc<Regex>, Arc<str>>;
+type Compiled = Result<Arc<Pattern>, Arc<str>>;
 
 /// Compiled patterns shared by every session of one highlighter, keyed by source.
 ///
@@ -23,7 +23,7 @@ impl RegexStore {
         }
         // Compiled outside the lock so lookups of other patterns are not held up; when
         // two threads race, the first insert wins and both use that object.
-        let compiled = Regex::new(source).map(Arc::new).map_err(Arc::from);
+        let compiled = Pattern::new(source).map(Arc::new).map_err(Arc::from);
         let mut by_source = self.lock();
         let stored = by_source.entry(Arc::from(source)).or_insert(compiled);
         (stored.clone(), true)
@@ -79,7 +79,7 @@ mod tests {
     fn racing_threads_end_with_one_object_per_source() {
         let store = Arc::new(RegexStore::default());
         let sources: Vec<String> = (0..50).map(|i| format!("a{{{i}}}b")).collect();
-        let results: Vec<Vec<Arc<Regex>>> = std::thread::scope(|scope| {
+        let results: Vec<Vec<Arc<Pattern>>> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..8)
                 .map(|_| {
                     scope.spawn(|| {

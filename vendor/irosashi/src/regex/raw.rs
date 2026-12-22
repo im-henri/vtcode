@@ -66,6 +66,28 @@ impl Regex {
         }
     }
 
+    /// Matches at byte offset `at` only. The pattern must not use `\\G`, whose
+    /// position this sets to `at`.
+    pub fn match_at(&self, text: &str, at: usize, options: u32, region: &mut Region) -> Search {
+        let bytes = text.as_bytes();
+        let (code, raw) = ferroni::regexec::onig_match(
+            &self.raw,
+            bytes,
+            bytes.len(),
+            at,
+            region.raw.take(),
+            OnigOptionType::from_bits_retain(options),
+        );
+        region.raw = raw;
+        if code >= 0 {
+            Search::Found
+        } else if code == ONIG_MISMATCH {
+            Search::NotFound
+        } else {
+            Search::Failed
+        }
+    }
+
     /// Whether the pattern matches anywhere in `text`.
     pub fn is_match_anywhere(&self, text: &str) -> bool {
         matches!(

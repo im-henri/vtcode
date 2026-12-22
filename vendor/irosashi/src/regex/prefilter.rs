@@ -104,9 +104,9 @@ impl CharSet {
 pub(crate) struct Prefilter {
     /// Every match contains all of these ASCII bytes.
     required_ascii: u128,
-    /// Every match contains at least one byte from this set (unless `non_ascii`
-    /// is set and the line contains non-ASCII bytes).
-    any_of: Option<CharSet>,
+    /// Every match contains at least one byte from each of these sets (unless
+    /// its `non_ascii` is set and the line contains non-ASCII bytes).
+    any_of: Box<[CharSet]>,
     /// Every match contains one of these texts at or after its own start.
     literal: Option<Box<[Box<str>]>>,
     /// Every match starts at the beginning of a line, or at `\G` when allowed.
@@ -125,12 +125,16 @@ impl Prefilter {
             return Self::default();
         };
         let literal = branches_requirement(&branches);
-        let (required_ascii, mut any_of) = char_constraints(&branches);
-        if let Some(cs) = any_of
-            && (!cs.is_useful() || (cs.ascii & required_ascii) != 0)
-        {
-            any_of = None;
-        }
+        let (required_ascii, any_of) = char_constraints(&branches);
+        let mut sets: Vec<CharSet> = match branches.as_slice() {
+            [only] => only.iter().filter_map(Item::char_set).collect(),
+            _ => any_of.into_iter().collect(),
+        };
+        sets.retain(|cs| cs.is_useful() && (cs.ascii & required_ascii) == 0);
+        sets.sort_by_key(|cs| cs.rank());
+        sets.dedup();
+        sets.truncate(MAX_SETS);
+        let any_of = sets.into_boxed_slice();
         if branches.len() > 1 {
             return Self {
                 required_ascii,
@@ -162,7 +166,7 @@ impl Prefilter {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.required_ascii == 0
-            && self.any_of.is_none()
+            && self.any_of.is_empty()
             && self.literal.is_none()
             && self.line_start.is_none()
     }
@@ -178,10 +182,9 @@ impl Prefilter {
         if (line_mask.ascii & self.required_ascii) != self.required_ascii {
             return false;
         }
-        if let Some(cs) = self.any_of
-            && !(cs.non_ascii && line_mask.has_non_ascii)
-            && (line_mask.ascii & cs.ascii) == 0
-        {
+        if self.any_of.iter().any(|cs| {
+            !(cs.non_ascii && line_mask.has_non_ascii) && (line_mask.ascii & cs.ascii) == 0
+        }) {
             return false;
         }
         if let Some(anchor) = self.line_start
@@ -211,6 +214,35 @@ impl Prefilter {
     }
 }
 
+impl Prefilter {
+    /// No match starts at this position of `text` or after it: what a match needs
+    /// is not there. Zero when no match can start at all.
+    pub(crate) fn end_of_starts(&self, text: &str, line_mask: LineMask) -> usize {
+        let every_anchor = SearchOptions::NONE;
+        if !self.may_match(text, line_mask, 0, every_anchor) {
+            return 0;
+        }
+        let mut end = usize::MAX;
+        if let Some(any) = &self.literal {
+            let last = any.iter().filter_map(|literal| text.rfind(&**literal)).max();
+            end = last.map_or(0, |last| last + 1);
+        }
+        for cs in &self.any_of {
+            if cs.non_ascii && line_mask.has_non_ascii {
+                continue;
+            }
+            let last = text
+                .bytes()
+                .rposition(|byte| byte < 128 && cs.ascii >> byte & 1 == 1);
+            end = end.min(last.map_or(0, |last| last + 1));
+        }
+        end
+    }
+}
+
+/// At most this many sets are checked against a line.
+const MAX_SETS: usize = 3;
+
 /// At most this many alternatives are checked for their text; a long keyword
 /// list costs more to check than the engine takes to reject it.
 const MAX_ALTERNATIVES: usize = 6;
@@ -230,6 +262,18 @@ enum Item {
         required_ascii: u128,
         any_of: Option<CharSet>,
     },
+}
+
+impl Item {
+    /// The set one of whose members every match has, if the item implies one.
+    fn char_set(&self) -> Option<CharSet> {
+        match self {
+            Item::CharSet(cs) => Some(*cs),
+            Item::AnyOf(any) => any_of_charset(any),
+            Item::Group { any_of, .. } => *any_of,
+            Item::Lit(_) | Item::Break => None,
+        }
+    }
 }
 
 fn any_of_charset(any: &[Box<str>]) -> Option<CharSet> {
@@ -371,12 +415,20 @@ fn branches_requirement(branches: &[Vec<Item>]) -> Option<Box<[Box<str>]>> {
 
 struct Parser<'s> {
     chars: std::iter::Peekable<std::str::Chars<'s>>,
+    /// Inside `(?i)`: letters match other characters too.
+    fold: bool,
+    /// Inside `(?x)`: whitespace and comments are not part of the pattern.
+    extended: bool,
 }
+
+const LETTERS: u128 = CharSet::range(b'A', b'Z', false).ascii | CharSet::range(b'a', b'z', false).ascii;
 
 impl<'s> Parser<'s> {
     fn new(source: &'s str) -> Self {
         Self {
             chars: source.chars().peekable(),
+            fold: false,
+            extended: false,
         }
     }
 
@@ -392,9 +444,55 @@ impl<'s> Parser<'s> {
     /// Parses up to an unmatched `)` or the end. Returns the items that a
     /// match passes through, once for each alternative.
     fn sequence(&mut self) -> Option<Vec<Vec<Item>>> {
+        let (fold, extended) = (self.fold, self.extended);
+        self.leading_options();
+        let branches = self.branches();
+        (self.fold, self.extended) = (fold, extended);
+        branches
+    }
+
+    /// `(?i)` and similar at the start of a group, which hold for all of it.
+    /// Further into a group they also change how `|` binds: not analyzed.
+    fn leading_options(&mut self) {
+        let mut probe = self.chars.clone();
+        if probe.next() != Some('(') || probe.next() != Some('?') {
+            return;
+        }
+        let (mut fold, mut extended, mut on) = (self.fold, self.extended, true);
+        for c in probe.by_ref() {
+            match c {
+                '-' => on = false,
+                'i' => fold = on,
+                'x' => extended = on,
+                'm' => {}
+                ')' => {
+                    self.chars = probe;
+                    (self.fold, self.extended) = (fold, extended);
+                    return;
+                }
+                _ => return,
+            }
+        }
+    }
+
+    fn branches(&mut self) -> Option<Vec<Vec<Item>>> {
         let mut branches = Vec::new();
         let mut items = Vec::new();
         while let Some(&c) = self.chars.peek() {
+            if self.extended {
+                if c.is_ascii_whitespace() || c == '\x0b' {
+                    self.chars.next();
+                    continue;
+                }
+                if c == '#' {
+                    for c in self.chars.by_ref() {
+                        if c == '\n' {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+            }
             let atom: Vec<Item> = match c {
                 ')' => break,
                 '|' => {
@@ -428,7 +526,9 @@ impl<'s> Parser<'s> {
                 }
                 c => {
                     self.chars.next();
-                    vec![Item::Lit(c)]
+                    // Folding also relates ASCII letters to other characters.
+                    let folds = self.fold && (c.is_ascii_alphabetic() || !c.is_ascii());
+                    vec![if folds { Item::Break } else { Item::Lit(c) }]
                 }
             };
             match self.quantifier()? {
@@ -495,6 +595,7 @@ impl<'s> Parser<'s> {
             Lookahead,
             Skipped,
         }
+        let outer = (self.fold, self.extended);
         let kind = if self.chars.peek() == Some(&'?') {
             self.chars.next();
             match self.chars.next()? {
@@ -519,33 +620,34 @@ impl<'s> Parser<'s> {
                         Kind::Plain
                     }
                 },
-                // Option groups `(?im-x:...)`. Case folding hides literals;
-                // extended syntax and `(?i)` for the rest are not analyzed.
+                // Option groups `(?im-x:...)`.
                 c @ ('-' | 'i' | 'm' | 'x' | 'W' | 'D' | 'S' | 'P') => {
-                    let mut turning_off = c == '-';
-                    let mut folds = c == 'i';
-                    if c == 'x' {
-                        return None;
+                    let mut on = c != '-';
+                    match c {
+                        'i' => self.fold = true,
+                        'x' => self.extended = true,
+                        _ => {}
                     }
                     loop {
                         match self.chars.next()? {
-                            '-' => turning_off = true,
+                            '-' => on = false,
                             ':' => break,
-                            'x' if !turning_off => return None,
-                            'i' => folds |= !turning_off,
-                            'm' | 'x' | 'W' | 'D' | 'S' | 'P' => {}
+                            'i' => self.fold = on,
+                            'x' => self.extended = on,
+                            'm' | 'W' | 'D' | 'S' | 'P' => {}
                             _ => return None,
                         }
                     }
-                    if folds { Kind::Skipped } else { Kind::Plain }
+                    Kind::Plain
                 }
-                // Case folding, comments, conditionals and others.
+                // Comments, conditionals and others.
                 _ => return None,
             }
         } else {
             Kind::Plain
         };
         let mut branches = self.sequence()?;
+        (self.fold, self.extended) = outer;
         if self.chars.next() != Some(')') {
             return None;
         }
@@ -603,7 +705,8 @@ impl<'s> Parser<'s> {
                     if let Some(prev) = pending {
                         cs.add_char(prev);
                     }
-                    if !cs.is_empty() {
+                    let folds = self.fold && (cs.non_ascii || cs.ascii & LETTERS != 0);
+                    if !cs.is_empty() && !folds {
                         return Some(Item::CharSet(cs));
                     }
                 }
@@ -717,7 +820,25 @@ impl<'s> Parser<'s> {
             | 'n' | 't' | 'r' | 'f' | 'v' | 'a' | 'e' | 'R' | 'X' | 'K' | 'O' | 'N' | 'y' | 'Y' => {
                 Some(vec![Item::Break])
             }
-            // Code points, properties, backreferences, calls: not analyzed.
+            // A named backreference or a call: some text, or none.
+            'k' | 'g' => {
+                if self.chars.next()? != '<' {
+                    return None;
+                }
+                while self.chars.next()? != '>' {}
+                Some(vec![Item::Break])
+            }
+            'p' | 'P' => {
+                if self.chars.next()? != '{' {
+                    return None;
+                }
+                while self.chars.next()? != '}' {}
+                Some(vec![Item::Break])
+            }
+            '1'..='9' if !self.chars.peek().is_some_and(char::is_ascii_digit) => {
+                Some(vec![Item::Break])
+            }
+            // Code points and others: not analyzed.
             _ => None,
         }
     }
@@ -753,7 +874,9 @@ fn interval(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<usiz
     if chars.next() != Some('}') || (minimum.is_empty() && (!comma || maximum.is_empty())) {
         return None;
     }
-    Some(minimum.parse().unwrap_or(0))
+    // `{1,0}` swaps its bounds and turns possessive: the copy is optional.
+    let minimum: usize = minimum.parse().unwrap_or(0);
+    Some(minimum.min(maximum.parse().unwrap_or(minimum)))
 }
 
 #[cfg(test)]
@@ -804,6 +927,8 @@ mod tests {
         assert_eq!(literal(r"ab{0,2}c").as_deref(), Some("a"));
         assert_eq!(literal(r"x(?i:abc)yz").as_deref(), Some("yz"));
         assert_eq!(literal(r"(?i)abc"), None);
+        assert_eq!(literal(r"(?i)(sql)(`)").as_deref(), Some("`"));
+        assert_eq!(literal("(?x) a # x\n b").as_deref(), Some("ab"));
         assert_eq!(literal(r"a|b").as_deref(), Some("a|b"));
         assert_eq!(literal(r"a|b*"), None);
         assert_eq!(literal(r"(foo)+bar").as_deref(), Some("foo"));
@@ -864,6 +989,17 @@ mod tests {
             r"(\+=|-=|\*=|/=|%=|&=|\|=|\^=)",
             r"\b(alpha|beta|gamma|delta|epsilon|zeta|eta|theta)\b",
             r"[]-a]",
+            r"(?i)ss|x`",
+            r"(?i:s+)[+]",
+            r"(?i)[k`]\d",
+            r"(?x) a # b )
+               b | c \  ",
+            r"x(?i)y|z",
+            r"(?-i:a)b",
+            r"x{1,0}y",
+            r"(a)\1?\g<1>c",
+            r"\p{L}\p{^L}x",
+            r"[(,]\s*[a-z]\w*[+=]",
         ];
         let texts = [
             "",
@@ -918,6 +1054,8 @@ mod tests {
             "^\n",
             "----\n",
             "hello world\n",
+            "ß s+ ſ+ K1 X`\n",
+            "(q=, z+ c \n",
         ];
         let mut region = Region::new();
         for pattern in patterns {
@@ -945,6 +1083,11 @@ mod tests {
                         assert!(
                             !found || filter.may_match(text, mask, start, options),
                             "{pattern:?} matches {text:?} from {start} with {options:?}"
+                        );
+                        let at = region.pos(0).map_or(0, |(at, _)| at);
+                        assert!(
+                            !found || at < filter.end_of_starts(text, mask),
+                            "{pattern:?} matches {text:?} at {at}"
                         );
                     }
                 }

@@ -64,9 +64,9 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "ferroni"
-version = "1.9.0"
+version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b88572010d68c47de3bffd98e0d865fa683e0614eeca01a0f15fb88c4bba9fe"
+checksum = "d351d39b1650cd5011c280c111227a698ab8332b41ee4ab9969c9113c5178c6c"
 dependencies = [
  "aho-corasick",
  "bitflags",
@@ -140,6 +140,7 @@ dependencies = [
  "ferroni",
  "include_dir",
  "insta",
+ "rustc-hash",
  "serde",
  "serde_json",
  "thiserror",
@@ -198,6 +199,12 @@ name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+
+[[package]]
+name = "rustc-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustix"

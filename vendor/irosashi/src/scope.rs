@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 
 /// An interned scope name such as `keyword.control.go`.
@@ -47,9 +47,9 @@ impl ScopeInterner {
     pub fn new() -> Self {
         Self {
             names: Vec::new(),
-            name_ids: HashMap::new(),
+            name_ids: HashMap::default(),
             nodes: vec![None],
-            node_ids: HashMap::new(),
+            node_ids: HashMap::default(),
         }
     }
 

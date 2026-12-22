@@ -4,6 +4,7 @@ mod prefilter;
 mod raw;
 mod rewrite;
 mod scanner;
+mod start;
 mod store;
 
 pub use lazy::LazyRegex;
