@@ -173,6 +173,7 @@ pub(crate) fn draw_rename_symbol_dialog(f: &mut Frame, app: &mut App) {
 }
 
 pub(crate) fn draw_lsp_hover(f: &mut Frame, app: &App) {
+    app.lsp_hover_area.set(Rect::default());
     if !app.lsp_hover_active {
         return;
     }
@@ -194,13 +195,27 @@ pub(crate) fn draw_lsp_hover(f: &mut Frame, app: &App) {
             &app.colors,
         )
     } else {
-        crate::extension_sidebar::hover(rows, &app.colors, f.area().width.min(64))
+        {
+            let width = f.area().width.min(64);
+            crate::extension_sidebar::hover(rows, &app.colors, width)
+        }
     };
-    tooltip
+    let area = tooltip
         .max_width(64)
-        .max_height(12)
+        .max_height(14)
         .avoid(crate::ui_lsp_completion::occupied_area(app))
         .render(f, hover_x, hover_y);
+    app.lsp_hover_area.set(area);
+    // The row under the pointer reads as the link it is.
+    if crate::ui_locations::hover_row(app, app.mouse_col, app.mouse_row).is_some() {
+        let row = Rect::new(area.x + 1, app.mouse_row, area.width.saturating_sub(2), 1);
+        let text = row.x + 2..row.right().saturating_sub(1);
+        for x in text {
+            f.buffer_mut()[(x, row.y)]
+                .modifier
+                .insert(Modifier::UNDERLINED);
+        }
+    }
 }
 
 pub(crate) struct SignaturePresentation {
@@ -522,77 +537,6 @@ pub(crate) fn draw_type_hierarchy(f: &mut Frame, app: &App) {
                 entry.detail,
                 entry.line + 1
             );
-        }
-        if UnicodeWidthStr::width(fmt_buf.as_str()) > inner.width as usize {
-            fmt_buf = truncate_to_width(&fmt_buf, inner.width as usize);
-        }
-        fmt_buf.push_str(&crate::helpers::spaces(
-            (inner.width as usize).saturating_sub(UnicodeWidthStr::width(fmt_buf.as_str())),
-        ));
-        let style = app.colors.ui.list_row_style(
-            app.colors.ui.widget_foreground,
-            bg,
-            is_selected,
-            true,
-            false,
-        );
-        lines.push(Line::from(Span::styled(fmt_buf.clone(), style)));
-    }
-    f.render_widget(Paragraph::new(lines), inner);
-}
-
-pub(crate) fn draw_lsp_references(f: &mut Frame, app: &App) {
-    if !app.lsp_references_active || app.lsp_manager.reference_locations.is_empty() {
-        return;
-    }
-
-    let locations = &app.lsp_manager.reference_locations;
-    let max_visible = 12.min(locations.len());
-    let popup_height = max_visible as u16 + 3;
-
-    let title = format!("References ({})", locations.len());
-    let popup = PopupDialog::new(&title).size(70, popup_height);
-    let bg = popup.widget_background(f, &app.colors);
-    let fg = app.colors.ui.widget_text_color(bg);
-    let inner = popup
-        .title_color(fg)
-        .border_color(app.colors.ui.widget_border.border(bg).unwrap_or(bg))
-        .bg(bg)
-        .render(f);
-
-    let scroll = app.lsp_references_selected.saturating_sub(max_visible - 1);
-    let mut lines: Vec<Line> = Vec::with_capacity(max_visible);
-    let mut fmt_buf = String::with_capacity(64);
-    for (i, loc) in locations.iter().enumerate().skip(scroll).take(max_visible) {
-        let is_selected = i == app.lsp_references_selected;
-        fmt_buf.clear();
-        {
-            use std::fmt::Write;
-            let file_name = loc
-                .uri
-                .to_file_path()
-                .ok()
-                .map(|p| crate::remote::workspace::name_label(&p).into_owned());
-            match file_name {
-                Some(name) => {
-                    let _ = write!(
-                        fmt_buf,
-                        "  {}:{}:{}",
-                        name,
-                        loc.range.start.line + 1,
-                        loc.range.start.character + 1
-                    );
-                }
-                None => {
-                    let _ = write!(
-                        fmt_buf,
-                        "  {}:{}:{}",
-                        loc.uri.path(),
-                        loc.range.start.line + 1,
-                        loc.range.start.character + 1
-                    );
-                }
-            }
         }
         if UnicodeWidthStr::width(fmt_buf.as_str()) > inner.width as usize {
             fmt_buf = truncate_to_width(&fmt_buf, inner.width as usize);

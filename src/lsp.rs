@@ -1309,6 +1309,9 @@ pub(crate) struct LspManager {
     pub active_will_rename_id: Option<i64>,
     /// Pending references result
     pub reference_locations: Vec<Location>,
+    /// What an extension says about each of the locations it answered with.
+    pub(crate) location_notes: Vec<crate::ui_locations::Note>,
+    pub(crate) incoming_notes: Option<(i64, Vec<crate::ui_locations::Note>)>,
     /// ID of the active references request
     pub active_references_id: Option<i64>,
     /// Pending inlay hints for the current file
@@ -1506,6 +1509,8 @@ impl LspManager {
             will_rename_edit: None,
             active_will_rename_id: None,
             reference_locations: Vec::new(),
+            location_notes: Vec::new(),
+            incoming_notes: None,
             active_references_id: None,
             inlay_hints: Vec::new(),
             active_inlay_hint_id: None,

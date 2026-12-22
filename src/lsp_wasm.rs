@@ -59,7 +59,15 @@ impl PartialEq for Provider {
 impl Provider {
     /// Only open files and what they relate to are loaded.
     fn on_demand(&self) -> bool {
-        self.workspace_files && self.source_scope.as_ref().is_some_and(|s| s.on_demand)
+        self.workspace_files
+            && self
+                .source_scope
+                .as_ref()
+                .is_some_and(|s| s.on_demand || s.hdl)
+    }
+
+    fn hdl(&self) -> bool {
+        self.source_scope.as_ref().is_some_and(|s| s.hdl)
     }
 
     /// A watched change that may be one of the settings files.
@@ -380,6 +388,17 @@ fn filter_targets(method: &str, result: &mut Value, allowed: &dyn Fn(&str) -> bo
 }
 
 impl LspManager {
+    /// Whether a file belongs to an extension for a hardware language.
+    pub(crate) fn is_hardware(&self, path: &Path) -> bool {
+        self.clients.iter().any(|c| {
+            c.handles_file(path)
+                && self
+                    .wasm_servers
+                    .get(&c.language)
+                    .is_some_and(Provider::hdl)
+        })
+    }
+
     pub(crate) fn select_wasm_scope(
         &mut self,
         language: &str,
@@ -1140,11 +1159,28 @@ impl Worker {
             && let Some(rows) = result.get_mut("vtcodeRows")
             && let Some(items) = rows.as_array_mut()
         {
-            items.truncate(10);
-            self.emit(LspEvent::HoverRows {
-                id,
-                rows: crate::extension_sidebar::decode(rows.take()),
-            });
+            items.truncate(12);
+            let mut rows = crate::extension_sidebar::decode(rows.take());
+            for row in &mut rows {
+                row.location = row.location.take().filter(|l| allowed(l.uri.as_str()));
+            }
+            self.emit(LspEvent::HoverRows { id, rows });
+        }
+        if let Some(places) = result.as_array()
+            && places.iter().any(|p| p.get("vtcodeKind").is_some())
+        {
+            let field = |place: &Value, name: &str, limit: usize| -> String {
+                let text = place[name].as_str().unwrap_or_default();
+                text.chars().take(limit).collect()
+            };
+            let notes = places
+                .iter()
+                .map(|place| crate::ui_locations::Note {
+                    kind: field(place, "vtcodeKind", 32),
+                    text: field(place, "vtcodeLine", 1024),
+                })
+                .collect();
+            self.emit(LspEvent::LocationNotes { id, notes });
         }
         // The guest explains why it will not answer, such as an incomplete rename.
         if let Some(error) = result.get("vtcodeError").and_then(Value::as_str) {

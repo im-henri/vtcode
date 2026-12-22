@@ -239,6 +239,21 @@ pub(crate) fn handle_navigation_mouse(app: &mut App, mouse: event::MouseEvent) -
 }
 
 fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
+    if crate::ui_locations::over_hover(app, mouse.column, mouse.row)
+        && let MouseEventKind::Moved
+        | MouseEventKind::Up(_)
+        | MouseEventKind::Down(MouseButton::Left) = mouse.kind
+    {
+        let link = crate::ui_locations::hover_row(app, mouse.column, mouse.row).cloned();
+        if let (MouseEventKind::Down(_), Some(link)) = (mouse.kind, link) {
+            app.dismiss_lsp_hover();
+            crate::extension_sidebar::jump(app, &link);
+        }
+        app.mouse_hover_changed = true;
+        app.mouse_col = mouse.column;
+        app.mouse_row = mouse.row;
+        return;
+    }
     if !matches!(mouse.kind, MouseEventKind::Moved | MouseEventKind::Up(_)) {
         app.dismiss_lsp_hover();
     }

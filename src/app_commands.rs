@@ -1034,6 +1034,7 @@ impl App {
                             self.notify("No LSP definition provider available");
                         } else {
                             self.lsp_goto_pending = true;
+                            self.locations.pending = "Definitions";
                         }
                     }
                 }
@@ -1049,6 +1050,7 @@ impl App {
                             self.notify("No LSP type definition provider available");
                         } else {
                             self.lsp_goto_pending = true;
+                            self.locations.pending = "Type Definitions";
                         }
                     }
                 }
@@ -1064,6 +1066,7 @@ impl App {
                             self.notify("No LSP implementation provider available");
                         } else {
                             self.lsp_goto_pending = true;
+                            self.locations.pending = "Implementations";
                         }
                     }
                 }
@@ -1080,6 +1083,7 @@ impl App {
                             self.notify("No LSP declaration provider available");
                         } else {
                             self.lsp_goto_pending = true;
+                            self.locations.pending = "Declarations";
                         }
                     }
                 }
@@ -1097,8 +1101,7 @@ impl App {
                             crate::lsp_positions::to_utf16(&ed.rope, ed.cursor_line, ed.cursor_col);
                         if self.lsp_manager.request_references(&fp, line, col) {
                             self.lsp_references_pending = true;
-                            self.lsp_references_active = false;
-                            self.lsp_references_selected = 0;
+                            self.locations.close();
                         } else {
                             self.notify("No LSP references provider available");
                         }

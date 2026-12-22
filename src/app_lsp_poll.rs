@@ -41,6 +41,18 @@ fn inlay_range(
     )
 }
 
+fn same_word(rope: &ropey::Rope, line: usize, a: usize, b: usize) -> bool {
+    let Some(text) = rope.get_line(line) else {
+        return false;
+    };
+    let (from, to) = (a.min(b), a.max(b));
+    to - from < 256
+        && text.get_slice(from..=to).is_some_and(|s| {
+            s.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '\\'))
+        })
+}
+
 /// Passive requests observe one current snapshot. During typing its latest
 /// version/viewport stays in the editor rather than becoming queued LSP work.
 fn request_passive_document_feedback(app: &mut App, historical: bool, needs_redraw: &mut bool) {
@@ -407,7 +419,23 @@ pub(crate) fn poll_lsp_until(app: &mut App, needs_redraw: &mut bool, deadline: s
         }))
     .then_some(app.hovered_editor_pos)
     .flatten();
-    if let Some((line, col)) = hover_pos {
+    let on_card = hover_pos.is_some_and(|(line, col)| {
+        // The way to a card with links leads over the rest of the word.
+        app.lsp_hover_active
+            && app.lsp_manager.hover_content.is_some()
+            && app
+                .lsp_manager
+                .hover_rows
+                .iter()
+                .any(|r| r.location.is_some())
+            && line == app.lsp_hover_line
+            && app
+                .editor()
+                .is_some_and(|ed| same_word(&ed.rope, line, app.lsp_hover_col, col))
+    });
+    if on_card {
+        app.lsp_hover_pending_pos = hover_pos;
+    } else if let Some((line, col)) = hover_pos {
         if app.lsp_hover_pending_pos != Some((line, col)) {
             *needs_redraw |= app.clear_lsp_hover();
             app.lsp_hover_pending_pos = Some((line, col));
@@ -893,30 +921,27 @@ pub(crate) fn poll_lsp_until(app: &mut App, needs_redraw: &mut bool, deadline: s
     }
     app.lsp_manager.definition_dirty = false;
     app.lsp_manager.references_dirty = false;
-    // Handle go-to-definition results
+    // One answer is opened, several are listed.
     if app.lsp_goto_pending && !app.lsp_manager.definition_locations.is_empty() {
         app.lsp_goto_pending = false;
-        let loc = app.lsp_manager.definition_locations[0].clone();
-        if let Ok(path) = loc.uri.to_file_path() {
-            let line = loc.range.start.line as usize;
-            let col = loc.range.start.character as usize;
-            app.push_nav_history();
-            app.open_file(&path);
-            if let Some(ed) = app.editor_mut() {
-                ed.clear_selection();
-                ed.set_lsp_cursor(line, col as u32);
-                ed.center_cursor();
-            }
-            app.finish_navigation();
-            *needs_redraw = true;
+        let mut found = app.lsp_manager.definition_locations.clone();
+        let mut notes = std::mem::take(&mut app.lsp_manager.location_notes);
+        crate::ui_locations::distinct(&mut found, &mut notes);
+        if let [location] = &found[..] {
+            crate::ui_locations::go(app, location);
+        } else {
+            crate::ui_locations::open(app, app.locations.pending, found, notes);
         }
+        *needs_redraw = true;
     }
 
     // Handle LSP references results
     if app.lsp_references_pending && !app.lsp_manager.reference_locations.is_empty() {
         app.lsp_references_pending = false;
-        app.lsp_references_active = true;
-        app.lsp_references_selected = 0;
+        let mut found = std::mem::take(&mut app.lsp_manager.reference_locations);
+        let mut notes = std::mem::take(&mut app.lsp_manager.location_notes);
+        crate::ui_locations::distinct(&mut found, &mut notes);
+        crate::ui_locations::open(app, "References", found, notes);
         *needs_redraw = true;
     }
 

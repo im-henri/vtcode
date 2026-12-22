@@ -120,7 +120,7 @@ impl App {
         self.dismiss_lsp_hover();
         self.lsp_signature_active = false;
         self.lsp_code_action_active = false;
-        self.lsp_references_active = false;
+        self.locations.close();
         self.lsp_format_pending = false;
         self.lsp_format_target_path = None;
         self.lsp_save_after_format_path = None;

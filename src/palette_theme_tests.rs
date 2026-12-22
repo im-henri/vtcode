@@ -545,6 +545,7 @@ fn palette_theme_backdrop_does_not_change_other_picker_kinds() {
         crate::ui_quick_picker::Kind::Symbols,
         crate::ui_quick_picker::Kind::Branches,
         crate::ui_quick_picker::Kind::OpenWith,
+        crate::ui_quick_picker::Kind::Locations,
     ] {
         use ratatui::{Terminal, backend::TestBackend};
         let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();

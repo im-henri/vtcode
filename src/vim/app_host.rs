@@ -55,7 +55,6 @@ pub(crate) fn popup_open(app: &App) -> bool {
         || (app.lsp_code_action_active && !app.lsp_manager.code_actions.is_empty())
         || app.call_hierarchy_active
         || app.type_hierarchy_active
-        || (app.lsp_references_active && !app.lsp_manager.reference_locations.is_empty())
         || crate::ui_modal::active(app).is_some()
         || crate::ui_quick_picker::active(app).is_some()
         || app.change_dir_active
@@ -775,13 +774,17 @@ fn other_pane_key(app: &mut App, key: Key, event: KeyEvent) -> Option<bool> {
     let list_popup = (app.lsp_code_action_active && !app.lsp_manager.code_actions.is_empty())
         || app.call_hierarchy_active
         || app.type_hierarchy_active
-        || (app.lsp_references_active && !app.lsp_manager.reference_locations.is_empty())
         || app.explorer_context_active
         || app.context_menu_active
         || app.hunk_popup_active
         || app.sc_context_active
         || app.tab_context_active;
-    if list_popup || app.palette.active || app.quick_open_active || app.symbol_list_active {
+    if list_popup
+        || app.palette.active
+        || app.quick_open_active
+        || app.symbol_list_active
+        || app.locations.active
+    {
         if key.is_ctrl('n') || key.is_ctrl('j') {
             return translate(app, KeyCode::Down);
         }

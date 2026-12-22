@@ -590,7 +590,6 @@ impl App {
             || self.lsp_code_action_active
             || self.call_hierarchy_active
             || self.type_hierarchy_active
-            || self.lsp_references_active
             || self.clipboard_cycle_active
             || self.chord_pending
             || self.paste_in_progress()

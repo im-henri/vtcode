@@ -17,6 +17,7 @@ pub(crate) enum Kind {
     Files,
     Symbols,
     Branches,
+    Locations,
 }
 
 impl Kind {
@@ -27,6 +28,7 @@ impl Kind {
             Self::Files => Some(TextInputId::QuickOpen),
             Self::Symbols => Some(TextInputId::SymbolList),
             Self::Branches => Some(TextInputId::GitBranch),
+            Self::Locations => Some(TextInputId::Locations),
         }
     }
 }
@@ -64,6 +66,7 @@ pub(crate) fn draw_active(f: &mut Frame, app: &mut App) {
         Some(Kind::Symbols) => crate::ui_pickers::draw_symbol_list(f, app),
         Some(Kind::Branches) => crate::ui_pickers::draw_git_branch_picker(f, app),
         Some(Kind::OpenWith) => crate::ui_dialogs::draw_binary_open_prompt(f, app),
+        Some(Kind::Locations) => draw(f, app, Kind::Locations),
         None => {}
     }
 }
@@ -90,6 +93,8 @@ pub(crate) fn active(app: &App) -> Option<Kind> {
         Some(Kind::Branches)
     } else if app.symbol_list_active {
         Some(Kind::Symbols)
+    } else if app.locations.active {
+        Some(Kind::Locations)
     } else {
         None
     }
@@ -102,6 +107,7 @@ fn selected(app: &App, kind: Kind) -> usize {
         Kind::Files => app.quick_open_selected,
         Kind::Symbols => app.symbol_list_selected,
         Kind::Branches => app.git_branch_picker_selected,
+        Kind::Locations => app.locations.selected,
     }
 }
 
@@ -115,6 +121,7 @@ fn select(app: &mut App, kind: Kind, index: usize) {
         Kind::Files => app.quick_open_selected = index,
         Kind::Symbols => app.symbol_list_selected = index,
         Kind::Branches => app.git_branch_picker_selected = index,
+        Kind::Locations => app.locations.selected = index,
     }
 }
 
@@ -131,6 +138,7 @@ fn dispatch(app: &mut App, kind: Kind, key: KeyCode) {
         }
         Kind::Files => crate::input_pickers::handle_quick_open_key(app, key, KeyModifiers::NONE),
         Kind::Symbols => crate::input_pickers::handle_symbol_list_key(app, key, KeyModifiers::NONE),
+        Kind::Locations => crate::ui_locations::key(app, key, KeyModifiers::NONE),
         Kind::Branches => {
             crate::input_pickers::handle_git_branch_picker_key(app, key, KeyModifiers::NONE)
         }
@@ -204,6 +212,7 @@ fn item_count(app: &App, kind: Kind) -> usize {
         Kind::Files => app.quick_open_results.len(),
         Kind::Symbols => app.symbol_list_filtered.len(),
         Kind::Branches => app.git_branch_picker_total_rows(),
+        Kind::Locations => app.locations.filtered.len(),
     }
 }
 
@@ -321,6 +330,25 @@ fn items(app: &App, kind: Kind, range: std::ops::Range<usize>) -> Vec<Item> {
                         .colors
                         .ui
                         .symbol_color(symbol.kind, app.colors.ui.bg_quick_input),
+                }
+            })
+            .collect(),
+        Kind::Locations => range
+            .filter_map(|row| app.locations.entry(row))
+            .map(|entry| {
+                let (mark, layer) =
+                    crate::extension_sidebar::role(&entry.note.kind, &app.colors.ui);
+                let bg = app.colors.ui.bg_quick_input;
+                Item {
+                    name: if entry.note.text.is_empty() {
+                        entry.path.clone()
+                    } else {
+                        entry.note.text.clone()
+                    },
+                    detail: entry.path.clone(),
+                    badge: entry.place.clone(),
+                    icon: if mark.trim().is_empty() { "·" } else { mark }.into(),
+                    color: layer.over(bg).unwrap_or(accent),
                 }
             })
             .collect(),
@@ -470,6 +498,28 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, kind: Kind) {
             &app.git_branch_picker_query,
             app.git_branch_picker_cursor,
             app.git_branch_picker_selection_anchor,
+        ),
+        Kind::Locations => (
+            app.locations.title,
+            "Filter by source text or file…",
+            {
+                let files: std::collections::HashSet<_> = app
+                    .locations
+                    .entries
+                    .iter()
+                    .map(|e| &e.location.uri)
+                    .collect();
+                format!(
+                    "{} PLACES IN {} FILE{}",
+                    app.locations.entries.len(),
+                    files.len(),
+                    if files.len() == 1 { "" } else { "S" }
+                )
+            },
+            TextInputId::Locations,
+            &app.locations.query,
+            app.locations.cursor,
+            app.locations.anchor,
         ),
     };
     let query = query.clone();
@@ -724,6 +774,8 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, kind: Kind) {
         let name = ellipsis(&item.name, name_width);
         let matches = if query.is_empty() {
             Vec::new()
+        } else if kind == Kind::Locations {
+            crate::ui_locations::matches(&item.name, &query)
         } else {
             crate::app::fuzzy_match_indices(&item.name, &match_query)
                 .map_or(Vec::new(), |(_, indices)| indices)
@@ -949,6 +1001,7 @@ mod tests {
             Kind::Files => app.quick_open_active = true,
             Kind::Symbols => app.symbol_list_active = true,
             Kind::Branches => app.git_branch_picker_active = true,
+            Kind::Locations => app.locations.active = true,
         }
         app
     }

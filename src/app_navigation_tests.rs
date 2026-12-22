@@ -1185,14 +1185,14 @@ fn nearby_reference_jump_from_a_selection_has_its_own_history_stop() {
     move_to(&mut app, 20, 6);
     app.editor_mut().unwrap().selection_anchor = Some((20, 2));
     app.finish_navigation();
-    app.lsp_references_active = true;
-    app.lsp_manager.reference_locations = vec![lsp_types::Location {
+    let found = vec![lsp_types::Location {
         uri: lsp_types::Url::from_file_path(&path).unwrap(),
         range: lsp_types::Range::new(
             lsp_types::Position::new(24, 1),
             lsp_types::Position::new(24, 4),
         ),
     }];
+    crate::ui_locations::open(&mut app, "References", found, vec![Default::default()]);
     crate::input_keyboard::handle_keyboard_event(
         &mut app,
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),

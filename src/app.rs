@@ -1033,10 +1033,10 @@ pub(crate) struct App {
     pub lsp_prepare_rename_pending: bool,
     /// Pending LSP references request
     pub lsp_references_pending: bool,
-    /// Whether the references popup is shown
-    pub lsp_references_active: bool,
-    /// Selected reference in the references popup
-    pub lsp_references_selected: usize,
+    /// The list of references, definitions or drivers to choose from
+    pub(crate) locations: crate::ui_locations::Locations,
+    /// Where the hover card was last drawn
+    pub(crate) lsp_hover_area: std::cell::Cell<ratatui::layout::Rect>,
     /// Cached inlay hints for the active editor, keyed by (line, character)
     pub lsp_inlay_hints: Vec<InlayHintDisplay>,
     /// Last scroll offset when inlay hints were requested (to re-request on scroll)
@@ -2085,8 +2085,8 @@ impl App {
             lsp_rename_pending: false,
             lsp_prepare_rename_pending: false,
             lsp_references_pending: false,
-            lsp_references_active: false,
-            lsp_references_selected: 0,
+            locations: Default::default(),
+            lsp_hover_area: Default::default(),
             lsp_inlay_hints: Vec::new(),
             lsp_inlay_hint_last_scroll: usize::MAX,
             lsp_inlay_hint_last_version: u64::MAX,

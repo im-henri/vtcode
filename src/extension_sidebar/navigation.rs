@@ -157,7 +157,7 @@ impl State {
                     self.trail.expanded.remove(key);
                 }
             }
-        } else if self.trail.expanded.len() >= 12 {
+        } else if self.trail.expanded.len() >= 64 {
             self.status = "Collapse a branch to expand more".into();
             return;
         } else {

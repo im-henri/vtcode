@@ -101,6 +101,11 @@ pub(crate) struct SourceScope {
     /// when the provider asks for a name with `vtcodeNeeds`.
     #[serde(default)]
     pub on_demand: bool,
+    /// Sources are VHDL, Verilog or SystemVerilog. They are indexed on demand
+    /// too, and design units are found by name across the whole workspace.
+    /// Older hosts ignore this and index a folder.
+    #[serde(default)]
+    pub hdl: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]

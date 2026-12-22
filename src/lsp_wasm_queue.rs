@@ -257,7 +257,8 @@ pub(crate) fn include_paths(text: &str) -> Vec<String> {
 pub(crate) fn include_lines(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines() {
-        let Some(rest) = line.trim_start().strip_prefix('#') else {
+        // C directives, and `include of Verilog.
+        let Some(rest) = line.trim_start().strip_prefix(['#', '`']) else {
             continue;
         };
         let rest = rest.trim_start();

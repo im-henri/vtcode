@@ -972,46 +972,10 @@ pub(crate) fn handle_keyboard_event_inner(app: &mut App, key: crossterm::event::
         }
     }
 
-    // LSP references popup
-    if app.lsp_references_active && !app.lsp_manager.reference_locations.is_empty() {
-        match key.code {
-            KeyCode::Up => {
-                if app.lsp_references_selected > 0 {
-                    app.lsp_references_selected -= 1;
-                }
-                return false;
-            }
-            KeyCode::Down => {
-                let max = app.lsp_manager.reference_locations.len().saturating_sub(1);
-                if app.lsp_references_selected < max {
-                    app.lsp_references_selected += 1;
-                }
-                return false;
-            }
-            KeyCode::Enter => {
-                let loc = app.lsp_manager.reference_locations[app.lsp_references_selected].clone();
-                app.lsp_references_active = false;
-                if let Ok(path) = loc.uri.to_file_path() {
-                    app.push_nav_history();
-                    app.open_file(&path);
-                    if let Some(ed) = app.editor_mut() {
-                        ed.clear_selection();
-                        ed.set_lsp_cursor(loc.range.start.line as usize, loc.range.start.character);
-                        ed.center_cursor();
-                    }
-                }
-                return false;
-            }
-            KeyCode::Esc => {
-                app.lsp_references_active = false;
-                app.lsp_manager.reference_locations.clear();
-                return false;
-            }
-            _ => {
-                app.lsp_references_active = false;
-                app.lsp_manager.reference_locations.clear();
-            }
-        }
+    // References and other lists of locations
+    if app.locations.active {
+        crate::ui_locations::key(app, key.code, key.modifiers);
+        return false;
     }
 
     // Shortcuts reference

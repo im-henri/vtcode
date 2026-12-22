@@ -102,6 +102,12 @@ impl App {
                 separator_after: false,
             },
             ContextMenuItem {
+                label: "Go to Implementation".into(),
+                shortcut: "Ctrl+F12".into(),
+                id: "go_to_implementation",
+                separator_after: false,
+            },
+            ContextMenuItem {
                 label: "Find References".into(),
                 shortcut: "Shift+F12".into(),
                 id: "find_references",
@@ -120,6 +126,19 @@ impl App {
                 separator_after: false,
             },
         ]
+    }
+
+    /// The editor's menu in the words of the language under the pointer.
+    pub(crate) fn editor_context_menu(&self) -> Vec<ContextMenuItem> {
+        let mut items = Self::build_context_menu();
+        let hardware = self
+            .editor()
+            .and_then(|ed| ed.file_path.as_deref())
+            .is_some_and(|path| self.lsp_manager.is_hardware(path));
+        if hardware && let Some(item) = items.iter_mut().find(|i| i.id == "go_to_implementation") {
+            item.label = "Go to Driver or Instances".into();
+        }
+        items
     }
 
     pub(crate) fn build_command_list_with_themes(

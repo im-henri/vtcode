@@ -65,6 +65,11 @@ pub(crate) enum LspEvent {
     ServerError(()),
     WasmError(String),
     WasmScope(std::sync::Arc<crate::lsp::wasm::ScopeInfo>),
+    /// Sent ahead of the response with the locations.
+    LocationNotes {
+        id: i64,
+        notes: Vec<crate::ui_locations::Note>,
+    },
     HoverRows {
         id: i64,
         rows: Vec<crate::extension_sidebar::Row>,
@@ -285,6 +290,7 @@ impl LspManager {
                         self.workspace_symbols_dirty = true;
                     }
                 }
+                LspEvent::LocationNotes { id, notes } => self.incoming_notes = Some((id, notes)),
                 LspEvent::HoverRows { id, rows } => {
                     if self.active_hover_id == Some(id) {
                         self.hover_rows = rows;
@@ -303,10 +309,15 @@ impl LspManager {
                     request_id,
                     locations,
                 } => {
+                    let notes = self
+                        .incoming_notes
+                        .take_if(|(id, _)| *id == request_id)
+                        .map(|(_, notes)| notes);
                     if self.active_definition_link_id == Some(request_id) {
                         self.definition_link_available = !locations.is_empty();
                     } else if self.active_references_id == Some(request_id) {
                         // References response (same format as definition)
+                        self.location_notes = notes.unwrap_or_default();
                         self.reference_locations = locations;
                         self.references_dirty = true;
                     } else if self.active_definition_id == Some(request_id)
@@ -314,6 +325,7 @@ impl LspManager {
                         || self.active_implementation_id == Some(request_id)
                         || self.active_declaration_id == Some(request_id)
                     {
+                        self.location_notes = notes.unwrap_or_default();
                         self.definition_locations = locations;
                         self.definition_dirty = true;
                     }

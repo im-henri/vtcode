@@ -15,7 +15,7 @@ pub(crate) fn decode(value: serde_json::Value) -> Vec<Row> {
         .take(4096)
         .filter_map(|item| {
             let mut row: Row = serde_json::from_value(item).ok()?;
-            row.depth = row.depth.min(6);
+            row.depth = row.depth.min(12);
             row.source_line = row
                 .source_line
                 .filter(|s| s.len() <= 1024 && !s.chars().any(|c| c.is_control() && c != '\t'));
@@ -491,6 +491,10 @@ impl App {
                 return state.message("Indexing sources…");
             };
             let changed = !state.workspace_files;
+            let newer = state
+                .scope
+                .as_ref()
+                .is_none_or(|old| !std::sync::Arc::ptr_eq(old, scope));
             state.scope = Some(scope.clone());
             if changed {
                 state.document = None;
@@ -504,6 +508,8 @@ impl App {
                 state.selected = 0;
                 state.folded.clear();
                 state.status = "Loading files…".into();
+            }
+            if changed || newer {
                 let params = json!({"view":view.id,"sourceBrowser":true});
                 let client = &mut manager.clients[idx];
                 state.requests[0] = client
@@ -649,7 +655,7 @@ fn activate(app: &mut App, pointer: Option<(usize, usize)>, follow: bool) {
     }
 }
 
-fn jump(app: &mut App, loc: &lsp_types::Location) -> bool {
+pub(crate) fn jump(app: &mut App, loc: &lsp_types::Location) -> bool {
     let Ok(path) = loc.uri.to_file_path() else {
         return false;
     };
@@ -815,7 +821,7 @@ pub(crate) fn key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
 
 // Use the same theme layers in both views. The tooltip composites them
 // against the actual popup surface, including translucent hover backgrounds.
-fn role(
+pub(crate) fn role(
     kind: &str,
     ui: &crate::theme_workbench::WorkbenchColors,
 ) -> (&'static str, crate::theme_workbench::ColorLayer) {
@@ -2744,6 +2750,242 @@ mod tests {
         );
     }
 
+    /// Clicks through a chip whose modules sit in folders of their own, among
+    /// thousands of sources that have nothing to do with it.
+    #[test]
+    #[ignore = "requires VTCODE_RTL_DIR"]
+    fn rtl_design_across_folders_wasm() {
+        let project = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(project.path()).unwrap();
+        let root = lsp_types::Url::from_file_path(root)
+            .unwrap()
+            .to_file_path()
+            .unwrap();
+        let write = |name: &str, text: &str| {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let fifo = write(
+            "ip/fifo/rtl/fifo.sv",
+            "module fifo #(parameter W = 8) (\n  input  logic clk,\n  input  logic [W-1:0] din,\n  output logic [W-1:0] dout\n);\n  always_ff @(posedge clk) begin : store\n    dout <= din;\n  end\nendmodule\n",
+        );
+        let core = write(
+            "rtl/core/core.sv",
+            "module core import bus_pkg::*; (input logic clk, input req_t req, output logic [31:0] q);\n  logic [31:0] a, sum;\n  logic carry;\n  fifo #(.W(32)) u_in (.clk, .din(req.data), .dout(a));\n  fifo #(.W(32)) u_out (clk, sum, q);\n  always_comb begin\n    {carry, sum} = a + 32'd1;\n    if (!req.valid) sum = '0;\n  end\nendmodule\n",
+        );
+        let pkg = write(
+            "rtl/pkg/bus_pkg.sv",
+            "package bus_pkg;\n  typedef struct packed {\n    logic valid;\n    logic [31:0] data;\n  } req_t;\nendpackage\n",
+        );
+        let top = write(
+            "rtl/top/soc_top.sv",
+            "module soc_top (input logic clk, output logic [31:0] q0, q1);\n  bus_pkg::req_t req;\n  assign req = '1;\n  core u_core0 (.clk, .req(req), .q(q0));\n  core u_core1 (.clk, .req(req), .q(q1));\nendmodule\n",
+        );
+        let tb = write(
+            "tb/tb_top.sv",
+            "module tb_top;\n  logic clk; logic [31:0] q0, q1;\n  soc_top dut (.*);\nendmodule\n",
+        );
+        for i in 0..3000 {
+            write(
+                &format!("other/block{}/unit{i}.sv", i % 40),
+                &format!(
+                    "module unit{i}(input clk, output reg q);\n  always @(posedge clk) q <= ~q;\nendmodule\n{}",
+                    "// padding of a usual file\n".repeat(60)
+                ),
+            );
+        }
+        let dir = PathBuf::from(std::env::var_os("VTCODE_RTL_DIR").unwrap());
+        let (found, notices) = crate::extension_manifest::discover_extensions(&[dir]);
+        let mut app = App::test_new();
+        app.explorer.root = root.clone();
+        app.extension_manager.sync_discovered(found, notices);
+        app.refresh_palette_commands();
+        app.refresh_language_servers(false);
+        let settle = |app: &mut App, done: &dyn Fn(&App) -> bool| {
+            let start = Instant::now();
+            loop {
+                let mut redraw = false;
+                app.poll_background_results();
+                crate::app_lsp_poll::poll_lsp(app, &mut redraw);
+                app.poll_custom_sidebar();
+                if done(app) {
+                    return start.elapsed();
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(30),
+                    "timeout: {} {:?}",
+                    app.custom_sidebar.status,
+                    app.lsp_manager.startup_errors
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let place = |app: &mut App, path: &std::path::Path, needle: &str| {
+            app.open_file(path);
+            let text = std::fs::read_to_string(path).unwrap();
+            let skip = needle.find('|').unwrap_or(0);
+            let at = text.find(&needle.replacen('|', "", 1)).unwrap() + skip;
+            let line = text[..at].matches('\n').count();
+            let col = at - text[..at].rfind('\n').map_or(0, |i| i + 1);
+            settle(app, &|a| !a.editor().unwrap().bg_loading);
+            let ed = app.editor_mut().unwrap();
+            ed.set_cursor(line, col);
+            let (version, rope) = (ed.content_version, ed.rope.clone());
+            app.lsp_manager.sync_document(path, version, rope);
+            settle(app, &|a| {
+                a.lsp_manager.clients.iter().any(|c| c.initialized)
+            });
+        };
+        // Every answer as `file:line`, from the picker or the editor.
+        let go = |app: &mut App, path: &std::path::Path, needle: &str, command: &str| {
+            place(app, path, needle);
+            app.execute_palette_command(command);
+            let time = settle(app, &|a| !a.lsp_goto_pending && !a.lsp_references_pending);
+            settle(app, &|a| !a.editor().unwrap().bg_loading);
+            let found: Vec<String> = if app.locations.active {
+                app.locations
+                    .entries
+                    .iter()
+                    .map(|e| e.place.clone())
+                    .collect()
+            } else {
+                let ed = app.editor().unwrap();
+                let name = ed.file_path.as_ref().unwrap().file_name().unwrap();
+                vec![format!("{}:{}", name.to_string_lossy(), ed.cursor_line + 1)]
+            };
+            println!("{needle:<24} {command:<22} {time:>8.1?} {found:?}");
+            found
+        };
+        let definition = "go_to_definition";
+        // From the open child to instances two folders away.
+        assert_eq!(
+            go(&mut app, &fifo, "module |fifo", definition),
+            ["core.sv:4", "core.sv:5"]
+        );
+        let render = |app: &mut App, name: &str| {
+            for (theme, colors) in [("dark", None), ("light", Some(()))] {
+                if colors.is_some() {
+                    app.colors = crate::app_theme::EditorTheme::Light.colors();
+                }
+                let mut terminal =
+                    ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
+                terminal.draw(|f| crate::ui::draw(f, app)).unwrap();
+                if std::env::var_os("VTCODE_DUMP_VIEWS").is_some() {
+                    println!("{name} {theme}\n{}", terminal.backend());
+                }
+            }
+        };
+        render(&mut app, "picker");
+        app.locations.close();
+        assert_eq!(
+            go(&mut app, &fifo, "|din,", definition),
+            ["core.sv:4", "core.sv:5"]
+        );
+        app.locations.close();
+        assert_eq!(
+            go(&mut app, &core, "module |core", definition),
+            ["soc_top.sv:4", "soc_top.sv:5"]
+        );
+        app.locations.close();
+        assert_eq!(
+            go(&mut app, &core, "|fifo #(.W(32)) u_in", definition),
+            ["fifo.sv:1"]
+        );
+        assert_eq!(go(&mut app, &core, "= |a + 32", definition), ["core.sv:2"]);
+        assert_eq!(
+            go(&mut app, &core, "[31:0] |a, sum", definition),
+            ["core.sv:4"]
+        );
+        assert_eq!(
+            go(&mut app, &core, "a, |sum", definition),
+            ["core.sv:7", "core.sv:8"]
+        );
+        app.locations.close();
+        assert_eq!(
+            go(&mut app, &core, "(clk, |sum, q)", "go_to_implementation"),
+            ["core.sv:7", "core.sv:8"]
+        );
+        app.locations.close();
+        assert_eq!(go(&mut app, &core, "[31:0] |q)", definition), ["core.sv:5"]);
+        assert_eq!(
+            go(&mut app, &core, "(!req.|valid)", definition),
+            ["bus_pkg.sv:3"]
+        );
+        assert_eq!(
+            go(&mut app, &pkg, "[31:0] |data", definition),
+            ["core.sv:4"]
+        );
+        assert_eq!(go(&mut app, &top, "|soc_top", definition), ["tb_top.sv:3"]);
+        assert_eq!(
+            go(&mut app, &tb, "|soc_top dut", definition),
+            ["soc_top.sv:1"]
+        );
+        assert_eq!(
+            go(&mut app, &fifo, "[W-1:0] |din", "find_references"),
+            ["fifo.sv:3", "fifo.sv:7", "core.sv:4", "core.sv:5"]
+        );
+        app.locations.close();
+        // Nothing unrelated was loaded for all this.
+        let scope = &app.lsp_manager.wasm_scopes["rtl"];
+        assert!(scope.count < 20, "{}", scope.count);
+
+        // The hover card links to the assignments.
+        place(&mut app, &core, "a, |sum");
+        app.keyboard_hover = true;
+        assert!(app.lsp_manager.request_hover(&core, 1, 18));
+        settle(&mut app, &|a| a.lsp_manager.hover_content.is_some());
+        let rows = &app.lsp_manager.hover_rows;
+        assert!(
+            rows.iter()
+                .any(|r| r.kind == "write" && r.location.is_some()),
+            "{rows:?}"
+        );
+        app.lsp_hover_active = true;
+        app.lsp_hover_line = 1;
+        app.lsp_hover_col = 18;
+        render(&mut app, "hover");
+        app.dismiss_lsp_hover();
+
+        // The hierarchy opens level by level.
+        place(&mut app, &fifo, "|dout <= din");
+        let tree = app
+            .custom_sidebar
+            .views
+            .iter()
+            .position(|v| v.id == "hierarchy")
+            .unwrap();
+        app.custom_sidebar.select_view(tree);
+        app.explorer_area = Some(Rect::new(0, 0, 44, 28));
+        app.show_explorer = true;
+        app.open_custom_views();
+        let ready = |a: &App| {
+            !a.custom_sidebar.inspect.is_empty()
+                && a.custom_sidebar.requests == [None; 2]
+                && !a.custom_sidebar.trail.pending
+        };
+        settle(&mut app, &ready);
+        for name in ["core", "soc_top"] {
+            let state = &mut app.custom_sidebar;
+            let index = state
+                .inspect
+                .iter()
+                .position(|r| r.label == name && r.branch.is_some())
+                .unwrap_or_else(|| panic!("{name}: {:?}", state.inspect));
+            state.toggle_branch(index);
+            settle(&mut app, &ready);
+        }
+        let labels: Vec<_> = app
+            .custom_sidebar
+            .inspect
+            .iter()
+            .map(|r| (r.depth, r.label.as_str(), r.detail.as_str()))
+            .collect();
+        assert!(labels.contains(&(2, "tb_top", "dut")), "{labels:?}");
+        render(&mut app, "hierarchy");
+    }
+
     #[test]
     #[ignore = "requires VTCODE_RTL_DIR"]
     fn rtl_scope_sources_wasm() {
@@ -2797,7 +3039,6 @@ mod tests {
             app.lsp_manager.inlay_hints.len()
         };
         assert_eq!(hint_count(&mut app), 1);
-        // An open source excluded by the list must not leak back into the guest.
         app.lsp_manager.sync_document_owned(
             &child,
             1,
@@ -2805,8 +3046,10 @@ mod tests {
         );
         choose(&mut app, "FILELIST.f");
         let scope = app.custom_sidebar.scope.as_ref().unwrap();
-        assert_eq!((scope.count, scope.skipped), (1, 1));
-        assert_eq!(hint_count(&mut app), 0);
+        // The open child stays next to the listed source; `missing.sv` does not
+        // exist.
+        assert_eq!((scope.count, scope.skipped), (2, 1));
+        assert_eq!(hint_count(&mut app), 1);
         choose(&mut app, "Workspace");
         assert_eq!(hint_count(&mut app), 1);
         let lsp_types::InlayHintLabel::String(label) = &app.lsp_manager.inlay_hints[0].label else {
@@ -2975,9 +3218,10 @@ mod tests {
         app.refresh_language_servers(true);
         app.flush_lsp_document_syncs();
         wait(&mut app, |a| {
-            a.lsp_manager.wasm_scopes.get("rtl").is_some_and(|scope| {
-                scope.count == 2 && scope.active.path() == child.parent().unwrap()
-            })
+            a.lsp_manager
+                .wasm_scopes
+                .get("rtl")
+                .is_some_and(|scope| scope.count == 2 && scope.active.path() == remote.view_root)
         });
     }
 
@@ -3162,20 +3406,21 @@ mod tests {
         submit(&mut app, &other);
         assert!(!app.change_dir_active);
         ready(&mut app);
-        assert_eq!(names(&app), ["ignore.sv", "other.sv"]);
+        // The open file stays available next to the chosen sources.
+        assert_eq!(names(&app), ["ignore.sv", "other.sv", "top.sv"]);
         assert!(!app.custom_sidebar.scope.as_ref().unwrap().contains(&top));
         pick(&mut app, true);
         submit(&mut app, &top);
         assert!(app.change_dir_active && app.folder_browser.error.is_some());
         submit(&mut app, &lists.join("only.f"));
         ready(&mut app);
-        assert_eq!(names(&app), ["other.sv"]);
-        assert_eq!(app.custom_sidebar.scope.as_ref().unwrap().count, 1);
+        assert_eq!(names(&app), ["other.sv", "top.sv"]);
+        assert_eq!(app.custom_sidebar.scope.as_ref().unwrap().count, 2);
         pick(&mut app, true);
         submit(&mut app, &lists.join("bad.f"));
         ready(&mut app);
         assert!(app.custom_sidebar.scope.as_ref().unwrap().warning.is_some());
-        assert_eq!(names(&app), ["other.sv"]);
+        assert_eq!(names(&app), ["other.sv", "top.sv"]);
         pick(&mut app, false);
         submit(&mut app, &design);
         ready(&mut app);

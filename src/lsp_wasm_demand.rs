@@ -28,6 +28,8 @@ const SLICE: Duration = Duration::from_millis(12);
 const TRIM: usize = MAX_INDEX / 4 * 3;
 /// A request may widen the index this many times.
 const MAX_ROUNDS: u32 = 3;
+/// A path through a hardware hierarchy takes one round per level.
+const HDL_ROUNDS: u32 = 10;
 
 type Reply = Result<Option<Answer>, String>;
 
@@ -145,6 +147,13 @@ pub(super) struct Demand<'w> {
     /// Sources that stopped the guest.
     bad: HashSet<String>,
     picked: Vec<Choice>,
+    /// What a new pick replaced, until its sources are known, and whether it
+    /// may leave out the open file.
+    trial: Option<(Vec<Choice>, bool)>,
+    /// Why the last pick was not taken.
+    refused: Option<&'static str>,
+    /// Entries of the picked list without a source.
+    skipped: usize,
     focus: Option<PathBuf>,
     scope: Option<(Option<PathBuf>, Choice, Vec<Choice>)>,
     limited: bool,
@@ -220,6 +229,9 @@ impl<'w> Demand<'w> {
             settings: HashMap::new(),
             bad: HashSet::new(),
             picked: Vec::new(),
+            trial: None,
+            refused: None,
+            skipped: 0,
             focus: None,
             scope: None,
             limited: false,
@@ -326,6 +338,7 @@ impl<'w> Demand<'w> {
             fresh,
             // Over a link the nearest headers come first, in a small page.
             patience: 0,
+            hdl: provider.hdl(),
             budget: if self.worker.remote.is_some() {
                 1 << 20
             } else {
@@ -405,6 +418,9 @@ impl<'w> Demand<'w> {
             let cancelled = self.chain.running.take().is_some_and(|c| c.is_cancelled());
             match answer {
                 _ if cancelled => {}
+                Ok(Some(answer)) if self.refuse(&answer) => {
+                    self.chain_due = Some(Instant::now());
+                }
                 Ok(Some(answer)) => {
                     if let Some(scope) = answer.scope {
                         let root = &answer.roots[scope as usize];
@@ -413,12 +429,23 @@ impl<'w> Demand<'w> {
                         } else {
                             Choice::Folder(root.path.clone())
                         };
+                        // A choice that leaves out the open file still holds.
+                        let choice = match self.picked.last() {
+                            Some(last)
+                                if self.worker.provider.hdl()
+                                    && !self.picked.iter().any(|p| p.path() == choice.path()) =>
+                            {
+                                last.clone()
+                            }
+                            _ => choice,
+                        };
                         self.scope = Some((self.focus.clone(), choice, answer.choices.clone()));
                     } else if let Some(choice) = self.picked.last() {
                         self.scope = Some((None, choice.clone(), Vec::new()));
                     }
                     self.limited = answer.limited;
-                    self.warning = None;
+                    self.warning = self.refused;
+                    self.skipped = answer.skipped as usize;
                     let more = answer.more;
                     self.plan(answer);
                     let seeds = std::mem::take(&mut self.asked);
@@ -444,7 +471,7 @@ impl<'w> Demand<'w> {
                 for waiting in &mut self.waiting {
                     if waiting.search == search {
                         waiting.search = None;
-                        waiting.rounds = MAX_ROUNDS;
+                        waiting.rounds = u32::MAX;
                         waiting.until = Instant::now();
                     }
                 }
@@ -465,6 +492,28 @@ impl<'w> Demand<'w> {
                 self.searching = Some(search);
             }
         }
+    }
+
+    /// Go back to the sources from before a file list that does not work out.
+    fn refuse(&mut self, answer: &Answer) -> bool {
+        let Some((before, independent)) = self.trial.take() else {
+            return false;
+        };
+        let list = matches!(self.picked.last(), Some(Choice::List(_)));
+        let member = answer.scope.is_some_and(|i| answer.roots[i as usize].list);
+        self.refused = if answer.unusable && before.is_empty() && self.focus.is_none() {
+            // Nothing to go back to: show the list and what is wrong.
+            self.refused = Some("No readable sources in this list. Choose another list or folder.");
+            return false;
+        } else if answer.unusable {
+            Some("Invalid or empty file list. Previous sources kept.")
+        } else if list && !independent && !member {
+            Some("This list does not include the open file. Previous sources kept.")
+        } else {
+            return false;
+        };
+        self.picked = before;
+        true
     }
 
     fn plan(&mut self, answer: Answer) {
@@ -550,6 +599,9 @@ impl<'w> Demand<'w> {
                 }
                 self.trim()?;
                 if std::mem::take(&mut self.applied) > 0 {
+                    // Views listing sources are out of date even if the count
+                    // is the same.
+                    self.reported = None;
                     self.mark_dirty();
                     if std::mem::take(&mut self.tokens_served) {
                         self.worker.emit(LspEvent::ServerRequest {
@@ -589,7 +641,7 @@ impl<'w> Demand<'w> {
                         waiting.until = Instant::now();
                         // Answer with this much; asking again goes on.
                         if limited && waiting.method != "textDocument/rename" {
-                            waiting.rounds = MAX_ROUNDS;
+                            waiting.rounds = u32::MAX;
                         }
                     }
                 }
@@ -694,6 +746,10 @@ impl<'w> Demand<'w> {
     /// Drop what earlier searches and closed documents brought in once a lot
     /// has been loaded.
     fn trim(&mut self) -> Result<()> {
+        // A picked design stays loaded as a whole.
+        if self.worker.provider.hdl() && !self.picked.is_empty() {
+            return Ok(());
+        }
         if self.bytes < TRIM && self.disk.len() < MAX_FILES / 4 * 3 {
             return Ok(());
         }
@@ -724,6 +780,14 @@ impl<'w> Demand<'w> {
             self.forget_searches()?;
         }
         Ok(())
+    }
+
+    fn max_rounds(&self) -> u32 {
+        if self.worker.provider.hdl() {
+            HDL_ROUNDS
+        } else {
+            MAX_ROUNDS
+        }
     }
 
     fn forget_searches(&mut self) -> Result<()> {
@@ -820,11 +884,11 @@ impl<'w> Demand<'w> {
                     &change.text,
                 )?;
                 let lines = open.text.char_to_line(start)..=open.text.char_to_line(end);
-                let directive = change.text.contains('#')
+                let directive = change.text.contains(['#', '`'])
                     || lines.clone().count() > 64
                     || lines
                         .into_iter()
-                        .any(|l| open.text.line(l).chars().any(|c| c == '#'));
+                        .any(|l| open.text.line(l).chars().any(|c| matches!(c, '#' | '`')));
                 open.version = version;
                 open.text = text;
                 if directive {
@@ -886,8 +950,18 @@ impl<'w> Demand<'w> {
             (Choice::List(_), Some(_)) => true,
             (_, None) => true,
         };
-        self.picked.retain(|p| !same_place(p));
-        self.picked.push(choice);
+        self.trial = Some((self.picked.clone(), selection.independent || file.is_none()));
+        self.refused = None;
+        // Hardware sources are one design at a time, the one in the header.
+        let hdl = self.worker.provider.hdl();
+        self.picked.retain(|p| !hdl && !same_place(p));
+        // The whole workspace is searched by name without a choice. Loading
+        // all of it is for browsing without a file.
+        let whole = matches!(&choice, Choice::Folder(dir)
+            if *dir == spelled_as_uri(&self.worker.root));
+        if !(self.worker.provider.hdl() && whole && file.is_some()) {
+            self.picked.push(choice);
+        }
         if file.is_some() && !selection.independent {
             self.focus = file;
         } else {
@@ -929,6 +1003,7 @@ impl<'w> Demand<'w> {
             && self.focus.as_ref() != Some(&open.path)
         {
             self.focus = Some(open.path.clone());
+            self.refused = None;
             self.chain_due = Some(Instant::now());
         }
         let wait = if patient(&method) {
@@ -1048,7 +1123,8 @@ impl<'w> Demand<'w> {
             return Ok(());
         }
         // No more searches: whatever is loaded has to do.
-        if last || waiting.rounds >= MAX_ROUNDS {
+        let rounds = self.max_rounds();
+        if last || waiting.rounds >= rounds {
             waiting.message["params"]["vtcodeFinal"] = Value::Bool(true);
             waiting.raw = waiting.message.to_string();
         }
@@ -1069,7 +1145,7 @@ impl<'w> Demand<'w> {
                 .filter(|s| !s.words.is_empty());
             if let Some(search) = search
                 && !last
-                && waiting.rounds < MAX_ROUNDS
+                && waiting.rounds < rounds
             {
                 waiting.rounds += 1;
                 // A step in a view is a click, not a passing cursor.
@@ -1163,7 +1239,7 @@ impl<'w> Demand<'w> {
             active: active.clone(),
             options: options.clone(),
             count,
-            skipped: self.bad.len(),
+            skipped: self.bad.len() + self.skipped,
             limited,
             relocated: false,
             warning: self.warning.or(self

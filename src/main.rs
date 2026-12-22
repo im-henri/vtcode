@@ -339,6 +339,7 @@ mod ui_helpers;
 mod ui_hunk_peek;
 mod ui_inline_blame;
 mod ui_loading;
+mod ui_locations;
 mod ui_logs;
 mod ui_lsp_completion;
 mod ui_lsp_settings;

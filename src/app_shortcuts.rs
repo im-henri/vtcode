@@ -131,7 +131,6 @@ fn blocked_by_popup(app: &App) -> bool {
         || app.lsp_code_action_active
         || app.call_hierarchy_active
         || app.type_hierarchy_active
-        || app.lsp_references_active
         || app.quick_open_active
         || app.goto_line_active
         || app.symbol_list_active

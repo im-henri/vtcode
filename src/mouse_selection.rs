@@ -635,7 +635,7 @@ pub(crate) fn handle_right_button_down(app: &mut App, col: u16, row: u16) {
             app.diff_selection_mouse_up(col, row);
         }
         app.context_menu_active = true;
-        app.context_menu_items = App::build_context_menu();
+        app.context_menu_items = app.editor_context_menu();
         app.refresh_shortcut_hints();
         app.context_menu_pos = (col, row);
         app.context_menu_inner = None;
@@ -665,7 +665,7 @@ pub(crate) fn handle_right_button_down(app: &mut App, col: u16, row: u16) {
                 }
                 app.context_menu_scroll = 0;
                 app.context_menu_active = true;
-                app.context_menu_items = App::build_context_menu();
+                app.context_menu_items = app.editor_context_menu();
                 if app.source_control_enabled && app.file_tab_path(app.active_tab).is_some() {
                     app.context_menu_items.push(crate::app::ContextMenuItem {
                         label: "Show File History".into(),

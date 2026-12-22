@@ -4947,17 +4947,6 @@ fn language_popup_app() -> App {
             col: 0,
         })
         .collect();
-    app.lsp_references_active = true;
-    app.lsp_manager.reference_locations = ["first.rs", "second.rs"]
-        .into_iter()
-        .map(|name| lsp_types::Location {
-            uri: lsp_types::Url::parse(&format!("file:///C:/workspace/{name}")).unwrap(),
-            range: lsp_types::Range::new(
-                lsp_types::Position::new(3, 0),
-                lsp_types::Position::new(3, 5),
-            ),
-        })
-        .collect();
     app.lsp_code_action_active = true;
     app.lsp_manager.code_actions = ["Fix first issue", "Refactor second issue"]
         .into_iter()
@@ -5004,11 +4993,6 @@ fn language_popups_use_independent_widget_action_hover_and_peek_roles() {
             crate::ui_dialogs::draw_type_hierarchy,
             "TypeFirst",
             "TypeSecond",
-        ),
-        (
-            crate::ui_dialogs::draw_lsp_references,
-            "first.rs:4:1",
-            "second.rs:4:1",
         ),
     ] {
         terminal.draw(|frame| draw(frame, &app)).unwrap();
@@ -5113,10 +5097,6 @@ fn language_popup_labels_remain_readable_across_loaded_palettes() {
             (
                 crate::ui_dialogs::draw_type_hierarchy,
                 ["TypeFirst", "TypeSecond"],
-            ),
-            (
-                crate::ui_dialogs::draw_lsp_references,
-                ["first.rs:4:1", "second.rs:4:1"],
             ),
             (
                 crate::ui_dialogs::draw_lsp_code_actions,
@@ -5565,7 +5545,7 @@ fn search_text_remains_readable_across_installed_theme_surfaces() {
 fn floating_widgets_keep_translucent_and_transparent_fills_on_the_view_they_cover() {
     use crate::theme_workbench::ColorLayer;
     use ratatui::{style::Style, widgets::Paragraph};
-    for case in [0, 1, 2, 3, 5, 6, 7, 8, 9, 10] {
+    for case in [0, 1, 3, 5, 6, 7, 8, 9, 10] {
         let mut app = match case {
             9 => extension_overlay_app(),
             10 => screencast_app(0),
@@ -5600,7 +5580,6 @@ fn floating_widgets_keep_translucent_and_transparent_fills_on_the_view_they_cove
                     match case {
                         0 => crate::ui_dialogs::draw_call_hierarchy(frame, &app),
                         1 => crate::ui_dialogs::draw_type_hierarchy(frame, &app),
-                        2 => crate::ui_dialogs::draw_lsp_references(frame, &app),
                         3 => crate::ui_dialogs::draw_shortcuts(frame, &app),
                         5 => crate::ui_agent_settings::draw(frame, &mut app),
                         6 => crate::ui_modal::draw(frame, &mut app, crate::ui_modal::Kind::Rename),

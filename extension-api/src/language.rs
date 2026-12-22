@@ -41,6 +41,8 @@ pub enum Look {
     Includes,
     /// Paths of the headers in reach. They are listed, not loaded.
     Headers,
+    /// Hardware sources that seem to instantiate the named modules.
+    Instances,
 }
 
 /// Return this from `request` when the answer needs sources that are not

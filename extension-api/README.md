@@ -178,6 +178,18 @@ impl LanguageServer for Notes {
   `vtcode/searched {reset: true}` follows changes on disk: forget what was
   searched. Do not ask for locals or for names whose definition is loaded.
   Requests that follow the cursor search only once the cursor rests.
+- For VHDL, Verilog and SystemVerilog add `"hdl": true` to `sourceScope`
+  instead. It indexes on demand like `onDemand`, but hardware sources rarely
+  name each other's files, so `Look::Definitions` finds the modules,
+  packages, entities and interfaces of the given names anywhere in the
+  workspace, in either letter case, and `Look::Instances` finds the sources
+  that seem to instantiate them. One look can carry 512 names and a request
+  may repeat ten times, enough to walk down or up a deep design. A folder or
+  file list picked by the user is loaded as a whole, up to the size limits.
+- Locations returned for definition, declaration, implementation and
+  references requests may carry `vtcodeKind` (a row kind, such as `write` or
+  `instance`) and `vtcodeLine` (the source line). VTCode lists several
+  answers in a picker with these; without them it reads the lines itself.
 - Return `{"vtcodeError": "message"}` from a request to refuse it with an
   explanation, for example a rename that could not reach every use.
 - Set `"sourceBrowser": true` on the sidebar view that lists indexed files
@@ -332,8 +344,8 @@ Kinds include `focus`, `cycle`, `control`, `history`, `more`, `module`, `instanc
 `read`, `write`, `upstream`, `downstream`, `register`, `number`, `clock`,
 `info`, `success`, `warning` and `error`. For a styled hover,
 return standard LSP Hover `contents` plus an optional `vtcodeRows` array
-on the result object. The first ten rows provide a read-only presentation
-using `kind`, `label` and `detail`. Other clients can display `contents`.
+on the result object. The first twelve rows are shown using `kind`, `label`
+and `detail`. Clicking a row with a `location` opens it. Other clients can display `contents`.
 For source highlighting, use standard LSP semantic tokens so the active theme
 selects the text style.
 

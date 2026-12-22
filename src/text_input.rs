@@ -35,6 +35,7 @@ pub(crate) enum TextInputId {
     GitOperationTarget,
     CommandPalette,
     SymbolList,
+    Locations,
     SaveAs,
     FolderAddress,
     FolderSearch,
@@ -897,6 +898,11 @@ impl App {
                 &mut self.symbol_list_cursor,
                 &mut self.symbol_list_selection_anchor,
             ),
+            TextInputId::Locations => (
+                &mut self.locations.query,
+                &mut self.locations.cursor,
+                &mut self.locations.anchor,
+            ),
             TextInputId::SaveAs => (
                 &mut self.save_as_query,
                 &mut self.save_as_cursor,
@@ -1271,6 +1277,7 @@ impl App {
                     }),
                 TextInputId::CommandPalette => self.palette.active,
                 TextInputId::SymbolList => self.symbol_list_active,
+                TextInputId::Locations => self.locations.active,
                 TextInputId::SaveAs => self.save_as_active,
                 TextInputId::RenameSymbol => self.rename.symbol_active,
                 TextInputId::TerminalRename => self.terminal_rename.target.is_some(),
@@ -1440,6 +1447,7 @@ impl App {
                 }
             }
             TextInputId::SymbolList => self.update_symbol_filter(),
+            TextInputId::Locations => self.locations.filter(),
             TextInputId::SearchFind => {
                 self.search_history.edited();
                 self.update_search();
@@ -1618,6 +1626,7 @@ impl App {
             | TextInputId::GitOperationTarget
             | TextInputId::CommandPalette
             | TextInputId::SymbolList
+            | TextInputId::Locations
             | TextInputId::SaveAs
             | TextInputId::RenameSymbol
             | TextInputId::TerminalRename => true,
@@ -1983,6 +1992,7 @@ mod tests {
         TextInputId::GitOperationTarget,
         TextInputId::CommandPalette,
         TextInputId::SymbolList,
+        TextInputId::Locations,
         TextInputId::SaveAs,
         TextInputId::FolderAddress,
         TextInputId::FolderSearch,
@@ -2103,6 +2113,7 @@ mod tests {
             }
             TextInputId::CommandPalette => app.palette.active = true,
             TextInputId::SymbolList => app.symbol_list_active = true,
+            TextInputId::Locations => app.locations.active = true,
             TextInputId::SaveAs => app.save_as_active = true,
             TextInputId::RenameSymbol => app.rename.symbol_active = true,
             TextInputId::TerminalRename => {
@@ -2291,6 +2302,11 @@ mod tests {
                 }
                 TextInputId::CommandPalette => crate::ui_pickers::draw_command_palette(frame, app),
                 TextInputId::SymbolList => crate::ui_pickers::draw_symbol_list(frame, app),
+                TextInputId::Locations => crate::ui_quick_picker::draw(
+                    frame,
+                    app,
+                    crate::ui_quick_picker::Kind::Locations,
+                ),
                 TextInputId::SaveAs => crate::ui_dialogs::draw_save_as_dialog(frame, app),
                 TextInputId::RenameSymbol => {
                     crate::ui_dialogs::draw_rename_symbol_dialog(frame, app)

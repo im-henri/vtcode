@@ -906,9 +906,6 @@ fn draw_overlays(f: &mut Frame, app: &mut App) {
     // Type hierarchy dialog
     ui_dialogs::draw_type_hierarchy(f, app);
 
-    // LSP references popup
-    ui_dialogs::draw_lsp_references(f, app);
-
     // Keyboard shortcuts reference
     if app.shortcuts_active {
         ui_dialogs::draw_shortcuts(f, app);

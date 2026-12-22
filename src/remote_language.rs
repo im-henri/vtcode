@@ -68,6 +68,7 @@ pub(crate) struct RelatedQuery {
     fresh: bool,
     budget: usize,
     patience: u32,
+    hdl: bool,
 }
 
 impl RelatedQuery {
@@ -92,6 +93,8 @@ pub(crate) struct RelatedReply {
     matched: Vec<RemotePath>,
     more: bool,
     limited: bool,
+    skipped: u32,
+    unusable: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -285,6 +288,7 @@ fn execute_related(
         // Even worst-case JSON escaping must fit a single frame.
         budget: query.budget.min(MAX_SOURCE / 2),
         patience: query.patience.min(60_000),
+        hdl: query.hdl,
     };
     let answer = related::gather(root, &ask, cancel)
         .ok_or_else(|| io::Error::from(io::ErrorKind::Interrupted))?;
@@ -332,6 +336,8 @@ fn execute_related(
             .collect::<io::Result<_>>()?,
         more: answer.more,
         limited: answer.limited,
+        skipped: answer.skipped,
+        unusable: answer.unusable,
     };
     keep(&HOST_KEPT, Kept::after(have, starts, &reply), KEPT_HOST);
     Ok(Some(reply))
@@ -501,6 +507,7 @@ impl workspace::Workspace {
                 fresh: ask.fresh,
                 budget: ask.budget,
                 patience: ask.patience,
+                hdl: ask.hdl,
             })
         };
         let base = self
@@ -591,6 +598,8 @@ impl workspace::Workspace {
             matched: keys(reply.matched),
             more: reply.more,
             limited: reply.limited,
+            skipped: reply.skipped,
+            unusable: reply.unusable,
         })
     }
 

@@ -389,11 +389,11 @@ fn definitions_are_told_from_uses() {
         "a.word(1);",
         "f(word, 1);",
     ];
-    let matcher = Matcher::new(&Search {
+    let search = Search {
         look: Look::Definitions,
         words: vec!["word".into()],
-    })
-    .unwrap();
+    };
+    let matcher = Matcher::new(&search, false).unwrap();
     for (texts, hit) in [
         (&strong[..], Hit::Strong),
         (&weak[..], Hit::Weak),
@@ -450,12 +450,12 @@ fn a_change_within_one_tick_of_the_clock_is_seen() {
         look: Look::Uses,
         words: vec!["brand_new".into()],
     };
-    let matcher = Matcher::new(&search).unwrap();
-    let mut read = |text: &str, time, before: Option<&Words>| {
+    let matcher = Matcher::new(&search, false).unwrap();
+    let read = |text: &str, time, before: Option<&Words>| {
         fs::write(&path, text).unwrap();
         let file = fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(time).unwrap();
-        let (hit, words) = matcher.file(&path, before, &mut Vec::new());
+        let (hit, words) = matcher.file(&path, before, &mut Vec::new(), &mut Vec::new());
         (hit == Hit::Strong, words)
     };
     // Same size and time, as when both writes fall into one tick.
@@ -466,4 +466,78 @@ fn a_change_within_one_tick_of_the_clock_is_seen() {
     // A file left alone for a while is remembered.
     let old = now - Duration::from_secs(60);
     assert!(read("static int brand_new;\n", old, None).1.is_some());
+}
+
+/// A chip whose modules sit in sibling folders with nothing to connect them.
+#[test]
+fn hardware_units_are_found_by_name_in_the_whole_workspace() {
+    let ws = Workspace::new(&[
+        (
+            "rtl/top/chip.sv",
+            "module chip;\n core u_core (.a(1'b0));\nendmodule\n",
+        ),
+        (
+            "rtl/core/core.sv",
+            "`include \"defs.svh\"\nmodule core(input a);\n alu #(.W(8)) u_alu(.a);\nendmodule\n",
+        ),
+        ("rtl/include/defs.svh", "`define W 8\n"),
+        (
+            "rtl/alu/alu.sv",
+            "module alu #(parameter W=1) (input a); endmodule\n",
+        ),
+        ("build/copy/alu.sv", "module alu; endmodule\n"),
+        ("build/gen/regs.sv", "module regs; endmodule\n"),
+        ("docs/notes.sv", "// core u_core (a) is the module core\n"),
+        ("vhdl/Uart.vhd", "entity Uart is end;\n"),
+        (
+            "vhdl/top.vhd",
+            "architecture a of t is begin\n u: entity work.UART port map (x);\nend;\n",
+        ),
+    ]);
+    let mut ask = ws.open("rtl/core/core.sv");
+    ask.hdl = true;
+    ask.patterns = ["*.sv", "*.svh", "*.vhd"].map(str::to_owned).to_vec();
+    let answer = ws.gather(&ask);
+    assert_eq!(ws.scope(&answer), "");
+    assert_eq!(ws.sent(&answer), ["rtl/include/defs.svh"]);
+    assert_eq!(
+        ws.matched(&ask, Look::Instances, "core"),
+        ["rtl/top/chip.sv"]
+    );
+    // Copies in build folders only count when nothing else has the unit.
+    assert_eq!(
+        ws.matched(&ask, Look::Definitions, "alu"),
+        ["rtl/alu/alu.sv"]
+    );
+    assert_eq!(
+        ws.matched(&ask, Look::Definitions, "regs"),
+        ["build/gen/regs.sv"]
+    );
+    // Letter case does not matter, also once the words of a file are known.
+    for _ in 0..2 {
+        assert_eq!(
+            ws.matched(&ask, Look::Definitions, "uart"),
+            ["vhdl/Uart.vhd"]
+        );
+        assert_eq!(ws.matched(&ask, Look::Instances, "Uart"), ["vhdl/top.vhd"]);
+    }
+    // One question for all modules of a file goes on until each is found.
+    let mut many = ask.clone();
+    many.search = Some(Search {
+        look: Look::Definitions,
+        words: ["alu", "chip", "nowhere"].map(str::to_owned).to_vec(),
+    });
+    let found = ws.gather(&many);
+    let found = ws.sent(&found);
+    for name in ["rtl/alu/alu.sv", "rtl/top/chip.sv"] {
+        assert!(found.contains(&name.to_owned()), "{found:?}");
+    }
+    assert!(found.iter().all(|p| !p.starts_with("build/")), "{found:?}");
+    // A picked folder is loaded as a whole.
+    ask.picked = vec![Choice::Folder(ws.path("rtl"))];
+    let whole = ws.sent(&ws.gather(&ask));
+    for name in ["top/chip.sv", "alu/alu.sv", "include/defs.svh"] {
+        assert!(whole.contains(&format!("rtl/{name}")), "{whole:?}");
+    }
+    assert!(whole.iter().all(|p| p.starts_with("rtl/")), "{whole:?}");
 }

@@ -2238,7 +2238,7 @@ impl App {
         self.lsp_completion_active = false;
         self.lsp_signature_active = false;
         self.lsp_code_action_active = false;
-        self.lsp_references_active = false;
+        self.locations.close();
         self.extension_pointer_capture = None;
         self.pending_custom_recoveries.clear();
         self.chat.layout.editors.clear();

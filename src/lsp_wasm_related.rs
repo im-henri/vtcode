@@ -13,6 +13,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "lsp_wasm_hdl.rs"]
+mod hdl;
 #[path = "lsp_wasm_settings.rs"]
 mod settings;
 #[cfg(test)]
@@ -25,6 +27,8 @@ const MAX_CHAIN: usize = 3000;
 const MAX_USES: usize = 400;
 const MAX_EVERYWHERE: usize = 1500;
 const MAX_DEFINITIONS: usize = 24;
+/// A top level can instantiate this many different modules.
+const MAX_UNITS: usize = 400;
 const MAX_TEXT: usize = 80;
 const MAX_HEADERS: usize = 5000;
 /// Names listed for a project before the rest is left out.
@@ -35,6 +39,8 @@ const SEARCH_TIME: Duration = Duration::from_secs(8);
 /// A definition outside every related project is looked for this much longer.
 const WIDE_SEARCH_TIME: Duration = Duration::from_secs(4);
 const LISTING_TIME: Duration = Duration::from_secs(3);
+/// Hardware sources have no project file to narrow the search by.
+const HDL_LISTING_TIME: Duration = Duration::from_secs(8);
 /// The coarsest file times in use are FAT's, at two seconds.
 const SETTLE_TIME: Duration = Duration::from_secs(2);
 
@@ -78,6 +84,8 @@ pub(crate) enum Look {
     Everywhere,
     /// The names of all headers in reach. None of them is loaded.
     Headers,
+    /// Hardware sources that seem to instantiate the named modules.
+    Instances,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +132,8 @@ pub(crate) struct Ask {
     /// How long a search may look beyond related projects, in milliseconds.
     /// The next one goes on faster: words of files read are remembered.
     pub patience: u32,
+    /// Hardware sources: the workspace is one design, bound by module names.
+    pub hdl: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -165,6 +175,10 @@ pub(crate) struct Answer {
     pub more: bool,
     /// A limit was reached: results may be incomplete.
     pub limited: bool,
+    /// Entries of the picked list without a source.
+    pub skipped: u32,
+    /// The picked list names no source at all.
+    pub unusable: bool,
 }
 
 // ── What is known about folders and files between questions ────────────────
@@ -249,7 +263,8 @@ struct Known {
     words: FxHashMap<PathBuf, Arc<Words>>,
     listings: FxHashMap<PathBuf, Arc<Listing>>,
     listed: Option<Instant>,
-    names: FxHashMap<PathBuf, Names>,
+    /// By folder, and whether it lists what walks normally skip.
+    names: FxHashMap<(PathBuf, bool), Names>,
     settings: FxHashMap<PathBuf, (Stamp, Arc<settings::Settings>)>,
 }
 
@@ -389,7 +404,8 @@ impl Gather<'_> {
                 path: seed.path.clone(),
                 open: Some(seed.includes.clone()),
             });
-            if let Some(other) = self.counterpart(&seed.path)
+            if !self.ask.hdl
+                && let Some(other) = self.counterpart(&seed.path)
                 && !self.ask.seeds.iter().any(|s| s.path == other)
                 && seen.insert(other.clone())
             {
@@ -407,6 +423,9 @@ impl Gather<'_> {
         }
         related.sort();
         let mut starts = self.ask.starts.clone();
+        if self.ask.hdl && self.ask.search.is_none() {
+            starts.extend(self.picked_sources());
+        }
         if let Some(search) = &self.ask.search {
             let found = self.search(search, related);
             self.answer.matched = found.clone();
@@ -690,7 +709,13 @@ impl Gather<'_> {
                 _ => None,
             })
             .max_by_key(|p| p.components().count());
-        let project = picked.cloned().unwrap_or_else(|| self.detect(&dir));
+        let project = picked.cloned().unwrap_or_else(|| {
+            if self.ask.hdl {
+                self.root.to_owned()
+            } else {
+                self.detect(&dir)
+            }
+        });
         self.project_of.insert(dir, (project.clone(), false));
         (project, false)
     }
@@ -914,7 +939,7 @@ impl Gather<'_> {
         }
         // Anywhere in the project, nearest first.
         let folder = if list { project.parent()? } else { &project };
-        if folder != self.root {
+        if folder != self.root || self.ask.hdl {
             let names = self.names(folder)?;
             if let Some(found) = names.ending_with(relative, dir) {
                 return Some(found);
@@ -1035,9 +1060,49 @@ impl Gather<'_> {
 
     // ── Search ─────────────────────────────────────────────────────────
 
+    /// Every source of the folders and lists the user picked. Hardware
+    /// designs are picked to be browsed as a whole.
+    fn picked_sources(&mut self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for choice in &self.ask.picked {
+            match choice {
+                Choice::Folder(dir) => {
+                    if let Some(found) =
+                        projects::scan_folder(self.root, dir, &self.ask.patterns, self.cancel)
+                    {
+                        self.answer.limited |= found.limited;
+                        out.extend(found.paths);
+                    }
+                }
+                Choice::List(list) => {
+                    if let Some(found) =
+                        projects::Project::read(self.root, None, list, &self.ask.patterns, true)
+                    {
+                        self.answer.limited |= found.limited;
+                        let listed = found.paths.len();
+                        let sources = out.len();
+                        out.extend(found.paths.into_iter().filter(|p| p.is_file()));
+                        let lost = listed - (out.len() - sources);
+                        self.answer.skipped += (found.skipped + lost) as u32;
+                    } else {
+                        self.answer.unusable = true;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Source names below a project folder.
     fn names(&self, folder: &Path) -> Option<Names> {
-        if let Some(names) = self.known.lock().unwrap().names.get(folder)
+        self.names_of(folder, false)
+    }
+
+    /// `generated` lists the sources in folders like `build` and `.bender`
+    /// instead, which walks normally leave out.
+    fn names_of(&self, folder: &Path, generated: bool) -> Option<Names> {
+        let key = (folder.to_owned(), generated);
+        if let Some(names) = self.known.lock().unwrap().names.get(&key)
             && names.made.elapsed() < NAMES_AGE
         {
             return Some(names.clone());
@@ -1050,14 +1115,21 @@ impl Gather<'_> {
             .max_depth(32)
             .into_iter()
             .filter_entry(|e| {
-                e.depth() == 0 || !crate::extension_wasm::should_skip_workspace_entry(e)
+                e.depth() == 0
+                    || !crate::extension_wasm::should_skip_workspace_entry(e)
+                    || generated && generated_sources(e)
             });
+        let time = if self.ask.hdl {
+            HDL_LISTING_TIME
+        } else {
+            LISTING_TIME
+        };
         for (i, entry) in walk.flatten().enumerate() {
             if i % 512 == 511 {
                 if self.cancel.is_cancelled() {
                     return None;
                 }
-                limited |= started.elapsed() > LISTING_TIME;
+                limited |= started.elapsed() > time;
             }
             if limited || paths.len() >= MAX_NAMES {
                 limited = true;
@@ -1065,6 +1137,7 @@ impl Gather<'_> {
             }
             if entry.file_type().is_file()
                 && crate::lsp::matches_file_patterns(&self.ask.patterns, entry.path())
+                && !(generated && projects::walk_includes(folder, entry.path()))
             {
                 paths.push(entry.into_path());
             }
@@ -1088,14 +1161,14 @@ impl Gather<'_> {
         if known.names.len() >= 32 {
             known.names.clear();
         }
-        known.names.insert(folder.to_owned(), names.clone());
+        known.names.insert(key, names.clone());
         Some(names)
     }
 
     /// Files a name search turns up in the focused file's project and those
     /// its includes lead to, nearest first.
     fn search(&mut self, search: &Search, related: Vec<PathBuf>) -> Vec<PathBuf> {
-        let Some(matcher) = Matcher::new(search) else {
+        let Some(matcher) = Matcher::new(search, self.ask.hdl) else {
             return Vec::new();
         };
         let near = self
@@ -1139,9 +1212,12 @@ impl Gather<'_> {
             files.truncate(MAX_HEADERS);
             return files;
         }
+        if self.ask.hdl {
+            return self.search_hdl(&matcher, files, &near);
+        }
         let limit = match search.look {
             Look::Definitions => MAX_DEFINITIONS,
-            Look::Uses | Look::Includes | Look::Headers => MAX_USES,
+            Look::Uses | Look::Includes | Look::Headers | Look::Instances => MAX_USES,
             Look::Everywhere => MAX_EVERYWHERE,
             Look::Text => MAX_TEXT,
         };
@@ -1218,6 +1294,36 @@ impl Gather<'_> {
         found
     }
 
+    /// Any file of the workspace can define or instantiate a module.
+    fn search_hdl(&mut self, matcher: &Matcher, files: Vec<PathBuf>, near: &Path) -> Vec<PathBuf> {
+        let limit = match matcher.look {
+            Look::Text => MAX_TEXT,
+            Look::Definitions => MAX_UNITS,
+            _ => MAX_USES,
+        };
+        let mut missing: FxHashSet<usize> = (0..matcher.words.len()).collect();
+        let mut found = self.scan_for(matcher, files, near, SEARCH_TIME, limit, &mut missing);
+        // Generated and fetched sources only count when nothing else defines
+        // the unit: build folders are full of copies.
+        if matcher.look == Look::Definitions && !missing.is_empty() && self.ask.picked.is_empty() {
+            // Not the units that were found: their copies would be listed too.
+            let rest = Search {
+                look: matcher.look,
+                words: missing.iter().map(|&i| matcher.words[i].clone()).collect(),
+            };
+            if let Some(names) = self.names_of(self.root, true)
+                && let Some(matcher) = Matcher::new(&rest, true)
+            {
+                let files = names.paths.to_vec();
+                let mut missing = (0..matcher.words.len()).collect();
+                let more =
+                    self.scan_for(&matcher, files, near, WIDE_SEARCH_TIME, limit, &mut missing);
+                found.extend(more);
+            }
+        }
+        found
+    }
+
     /// Whether the include chain of a source leads into one of the projects.
     fn connects(&mut self, start: &Path, projects: &FxHashSet<PathBuf>) -> bool {
         let mut stack = vec![start.to_owned()];
@@ -1272,10 +1378,24 @@ impl Gather<'_> {
     fn scan(
         &mut self,
         matcher: &Matcher,
+        files: Vec<PathBuf>,
+        near: &Path,
+        time: Duration,
+        limit: usize,
+    ) -> Vec<PathBuf> {
+        self.scan_for(matcher, files, near, time, limit, &mut FxHashSet::default())
+    }
+
+    /// `missing` holds the hardware units still to find, by word index. A
+    /// search for definitions ends when it is empty.
+    fn scan_for(
+        &mut self,
+        matcher: &Matcher,
         mut files: Vec<PathBuf>,
         near: &Path,
         time: Duration,
         limit: usize,
+        missing: &mut FxHashSet<usize>,
     ) -> Vec<PathBuf> {
         files.sort_by_cached_key(|p| {
             (
@@ -1302,7 +1422,8 @@ impl Gather<'_> {
                 chunk.iter().map(|p| known.words.get(p).cloned()).collect()
             };
             let next = std::sync::atomic::AtomicUsize::new(0);
-            let mut hits: Vec<(usize, Hit, Option<Words>)> = std::thread::scope(|scope| {
+            type Match = (usize, Hit, Option<Words>, Vec<usize>);
+            let mut hits: Vec<Match> = std::thread::scope(|scope| {
                 let work = || {
                     let mut hits = Vec::new();
                     let mut buffer = Vec::new();
@@ -1314,9 +1435,11 @@ impl Gather<'_> {
                         if self.cancel.is_cancelled() {
                             return hits;
                         }
-                        let (hit, words) = matcher.file(path, before[i].as_deref(), &mut buffer);
+                        let mut units = Vec::new();
+                        let (hit, words) =
+                            matcher.file(path, before[i].as_deref(), &mut buffer, &mut units);
                         if hit != Hit::None || words.is_some() {
-                            hits.push((i, hit, words));
+                            hits.push((i, hit, words, units));
                         }
                     }
                 };
@@ -1329,7 +1452,10 @@ impl Gather<'_> {
             });
             hits.sort_unstable_by_key(|h| h.0);
             let mut known = self.known.lock().unwrap();
-            for (i, hit, words) in hits {
+            for (i, hit, words, units) in hits {
+                for unit in units {
+                    missing.remove(&unit);
+                }
                 if let Some(words) = words {
                     known.words.insert(chunk[i].clone(), Arc::new(words));
                 }
@@ -1344,7 +1470,7 @@ impl Gather<'_> {
                 break;
             }
             // The nearest definitions are the ones asked for.
-            if matcher.look == Look::Definitions && !strong.is_empty() {
+            if matcher.look == Look::Definitions && !strong.is_empty() && missing.is_empty() {
                 break;
             }
         }
@@ -1386,6 +1512,15 @@ impl Names {
             })
             .cloned()
     }
+}
+
+/// Folders of generated or fetched hardware sources.
+fn generated_sources(entry: &walkdir::DirEntry) -> bool {
+    entry.file_type().is_dir()
+        && matches!(
+            entry.file_name().to_str(),
+            Some("build" | "dist" | "target" | ".bender")
+        )
 }
 
 fn read_small(path: &Path) -> Option<String> {
@@ -1508,6 +1643,9 @@ enum Hit {
 
 struct Matcher {
     look: Look,
+    hdl: bool,
+    /// Lower case words of a hardware search and their indexes.
+    units: Option<FxHashMap<Vec<u8>, usize>>,
     words: Vec<String>,
     finders: Vec<memchr::memmem::Finder<'static>>,
     /// Of the words, when only sources with one of them can match.
@@ -1516,13 +1654,19 @@ struct Matcher {
 }
 
 impl Matcher {
-    fn new(search: &Search) -> Option<Self> {
+    fn new(search: &Search, hdl: bool) -> Option<Self> {
         let words: Vec<String> = search
             .words
             .iter()
             .filter(|w| !w.is_empty() && w.len() <= 256 && !w.contains(['\n', '\0']))
-            .take(16)
-            .cloned()
+            .take(if hdl { 512 } else { 16 })
+            .map(|w| {
+                if hdl {
+                    w.to_ascii_lowercase()
+                } else {
+                    w.clone()
+                }
+            })
             .collect();
         if words.is_empty() {
             return None;
@@ -1544,6 +1688,14 @@ impl Matcher {
         };
         Some(Self {
             look: search.look,
+            hdl,
+            units: (hdl && !matches!(search.look, Look::Text | Look::Includes)).then(|| {
+                words
+                    .iter()
+                    .enumerate()
+                    .map(|(i, w)| (w.as_bytes().to_vec(), i))
+                    .collect()
+            }),
             hashes: (search.look != Look::Text && words.iter().all(plain))
                 .then(|| words.iter().map(|w| word_hash(w.as_bytes())).collect()),
             finders: words
@@ -1561,6 +1713,7 @@ impl Matcher {
         path: &Path,
         before: Option<&Words>,
         buffer: &mut Vec<u8>,
+        units: &mut Vec<usize>,
     ) -> (Hit, Option<Words>) {
         use std::io::Read;
         let mut known = false;
@@ -1589,7 +1742,15 @@ impl Matcher {
         {
             return (Hit::None, None);
         }
-        let words = remember.then(|| Words::of(stamp, buffer));
+        if let Some(wanted) = &self.units {
+            // VHDL names have no letter case, and Verilog can use them.
+            buffer.make_ascii_lowercase();
+            let words = remember.then(|| Words::of(stamp, buffer));
+            let hit = hdl::scan(buffer, hdl::is_vhdl(path), self.look, wanted, units);
+            return (hit, words);
+        }
+        // Words of hardware sources are remembered in lower case only.
+        let words = (remember && !self.hdl).then(|| Words::of(stamp, buffer));
         (self.bytes(buffer), words)
     }
 
@@ -1615,7 +1776,11 @@ impl Matcher {
                     continue;
                 }
                 let hit = match self.look {
-                    Look::Uses | Look::Everywhere | Look::Text | Look::Headers => Hit::Strong,
+                    Look::Uses
+                    | Look::Everywhere
+                    | Look::Text
+                    | Look::Headers
+                    | Look::Instances => Hit::Strong,
                     Look::Includes => includes_at(text, at),
                     Look::Definitions => defines_at(text, at, end),
                 };
@@ -1640,7 +1805,7 @@ fn line_start(text: &[u8], at: usize) -> usize {
 
 fn includes_at(text: &[u8], at: usize) -> Hit {
     let line = text[line_start(text, at)..at].trim_ascii_start();
-    if line.first() == Some(&b'#') && line.iter().any(|b| matches!(b, b'"' | b'<')) {
+    if matches!(line.first(), Some(b'#' | b'`')) && line.iter().any(|b| matches!(b, b'"' | b'<')) {
         Hit::Strong
     } else {
         Hit::None
