@@ -38,12 +38,18 @@ impl BlockAction {
     }
 }
 
-/// The buttons of one block, as painted: (action, x, y).
+/// A button's size in cells. Two of them side by side fit in the divider and
+/// the narrowest gutter, so they hide line numbers but no code. Changed blocks
+/// are at least one row apart, so two rows never reach into the next block.
+const BUTTON_WIDTH: u16 = 3;
+const BUTTON_HEIGHT: u16 = 2;
+
+/// The buttons of one block, as painted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BlockButtons {
     /// The block's first visible aligned row.
     row: usize,
-    cells: Vec<(BlockAction, u16, u16)>,
+    cells: Vec<(BlockAction, Rect)>,
 }
 
 /// Where the comparison's rows are on screen.
@@ -216,14 +222,16 @@ impl App {
         if actions.is_empty() {
             return None;
         }
-        let count = actions.len() as u16;
-        let top = top.min(geometry.area.bottom().saturating_sub(count));
         Some(BlockButtons {
             row,
             cells: actions
                 .into_iter()
                 .enumerate()
-                .map(|(i, action)| (action, geometry.button_x, top + i as u16))
+                .map(|(i, action)| {
+                    let x = geometry.button_x + i as u16 * BUTTON_WIDTH;
+                    let button = Rect::new(x, top, BUTTON_WIDTH, BUTTON_HEIGHT);
+                    (action, button.intersection(geometry.area))
+                })
                 .collect(),
         })
     }
@@ -255,22 +263,17 @@ impl App {
         if !geometry.area.contains((col, row).into()) {
             return None;
         }
-        // A button can sit below a one-row block, over the next row.
-        if col == geometry.button_x {
-            for y in [Some(row), row.checked_sub(1), row.checked_add(1)]
-                .into_iter()
-                .flatten()
+        // The buttons of a one-row block reach over the row below it.
+        for y in [Some(row), row.checked_sub(1)].into_iter().flatten() {
+            let Some(buttons) = self.block_buttons(&geometry, y) else {
+                continue;
+            };
+            if let Some(&(action, _)) = buttons
+                .cells
+                .iter()
+                .find(|(_, button)| button.contains((col, row).into()))
             {
-                let Some(buttons) = self.block_buttons(&geometry, y) else {
-                    continue;
-                };
-                if let Some(&(action, ..)) = buttons
-                    .cells
-                    .iter()
-                    .find(|&&(_, x, y)| (x, y) == (col, row))
-                {
-                    return Some((buttons, Some(action)));
-                }
+                return Some((buttons, Some(action)));
             }
         }
         Some((self.block_buttons(&geometry, row)?, None))
@@ -507,13 +510,13 @@ impl App {
 #[cfg(test)]
 impl App {
     /// Where the hovered block shows `action`'s button.
-    pub(crate) fn diff_block_button(&self, action: BlockAction) -> Option<(u16, u16)> {
+    pub(crate) fn diff_block_button(&self, action: BlockAction) -> Option<Rect> {
         let (buttons, _) = self.diff_block_buttons_at(self.mouse_col, self.mouse_row)?;
         buttons
             .cells
             .iter()
             .find(|cell| cell.0 == action)
-            .map(|&(_, x, y)| (x, y))
+            .map(|&(_, button)| button)
     }
 }
 
@@ -522,23 +525,25 @@ pub(crate) fn draw_block_buttons(frame: &mut Frame, app: &App) {
     let Some((buttons, hovered)) = app.diff_block_buttons_at(app.mouse_col, app.mouse_row) else {
         return;
     };
-    let area = frame.area();
-    for (action, x, y) in buttons.cells {
-        if !area.contains((x, y).into()) {
-            continue;
+    let screen = frame.area();
+    let buffer = frame.buffer_mut();
+    for (i, (action, button)) in buttons.cells.into_iter().enumerate() {
+        let style =
+            app.colors
+                .ui
+                .button_style(app.colors.bg_editor, false, hovered == Some(action), true);
+        for position in button.intersection(screen).positions() {
+            let cell = &mut buffer[position];
+            cell.reset();
+            cell.set_style(style);
+            if position.y == button.y && position.x == button.x + BUTTON_WIDTH / 2 {
+                cell.set_symbol(action.symbol());
+            } else if i > 0 && position.x == button.x {
+                // A thin line keeps neighbouring buttons apart.
+                let line = app.colors.ui.description_color(cell.bg);
+                cell.set_symbol("▏").set_fg(line);
+            }
         }
-        let cell = &mut frame.buffer_mut()[(x, y)];
-        let surface = cell.bg;
-        let surface = if surface == ratatui::style::Color::Reset {
-            app.colors.bg_editor
-        } else {
-            surface
-        };
-        let style = app
-            .colors
-            .ui
-            .button_style(surface, false, hovered == Some(action), true);
-        cell.set_symbol(action.symbol()).set_style(style);
     }
 }
 

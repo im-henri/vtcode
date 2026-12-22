@@ -485,11 +485,34 @@ fn block_buttons_revert_and_stage_blocks_in_both_layouts() {
         hover(&mut f.app, at);
         let revert = f.app.diff_block_button(BlockAction::Revert).unwrap();
         let stage = f.app.diff_block_button(BlockAction::Stage).unwrap();
-        // The pointer can travel to either button without losing them.
-        hover(&mut f.app, stage);
-        assert_eq!(f.app.diff_block_button(BlockAction::Revert), Some(revert));
+        for button in [revert, stage] {
+            assert_eq!((button.width, button.height), (3, 2));
+            // They cover line numbers, never code.
+            assert!(button.right() <= f.app.code_area.unwrap().x);
+        }
+        assert!(revert.intersection(stage).is_empty());
+        // Every cell of both buttons keeps them and is part of the button,
+        // also over the unchanged row below this one-row block.
+        for (action, button) in [(BlockAction::Revert, revert), (BlockAction::Stage, stage)] {
+            for position in button.positions() {
+                hover(&mut f.app, (position.x, position.y));
+                let (_, hovered) = f.app.diff_block_buttons_at(position.x, position.y).unwrap();
+                assert_eq!(hovered, Some(action));
+                assert_eq!(f.app.diff_block_button(BlockAction::Revert), Some(revert));
+            }
+        }
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 20)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut f.app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let painted: String = (revert.x..stage.right())
+            .map(|x| buffer[(x, revert.y)].symbol())
+            .collect();
+        assert_eq!(painted, " → ▏+ ");
 
-        click(&mut f.app, revert.0, revert.1);
+        click(&mut f.app, revert.right() - 1, revert.bottom() - 1);
         f.app.sync_duplicate_file_tabs();
         let file = file_tabs(&f.app, &f.paths[0])[0];
         f.app.tabs[file].editor.refresh_document();
@@ -512,7 +535,7 @@ fn block_buttons_revert_and_stage_blocks_in_both_layouts() {
         let at = draw_and_find(&mut f.app, "four");
         hover(&mut f.app, at);
         let stage = f.app.diff_block_button(BlockAction::Stage).unwrap();
-        click(&mut f.app, stage.0, stage.1);
+        click(&mut f.app, stage.x, stage.y);
         f.saved_index();
         assert_eq!(
             f.staged_text(0),
@@ -533,7 +556,7 @@ fn unstage_block_writes_head_text_into_the_index() {
     let at = draw_and_find(&mut f.app, "staged");
     hover(&mut f.app, at);
     let unstage = f.app.diff_block_button(BlockAction::Unstage).unwrap();
-    click(&mut f.app, unstage.0, unstage.1);
+    click(&mut f.app, unstage.x, unstage.y);
     f.saved_index();
     assert_eq!(f.staged_text(0), "original\n");
     assert_eq!(f.read(0), "worktree\n");
