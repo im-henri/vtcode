@@ -36,6 +36,8 @@ pub(crate) struct Workspace {
     recovery: Arc<Mutex<Option<RecoveryCheckpoints>>>,
     /// HEAD/index texts with the source epoch at which they were validated.
     pub(super) git_sources: Arc<Mutex<cache::Cache<(u64, Arc<git::Sources>)>>>,
+    /// What the host knows this client to have after recent replies.
+    pub(super) language_kept: Arc<Mutex<std::collections::VecDeque<Arc<language::Kept>>>>,
     /// One request per (file, staged) at a time: an open's prefetch and the
     /// gutter refresh that follows share a single transfer.
     pub(super) git_sources_inflight:
@@ -384,6 +386,7 @@ impl Workspace {
             disconnect_requested: Arc::default(),
             search_scope_cache: Arc::default(),
             git_sources: Arc::default(),
+            language_kept: Arc::default(),
             git_sources_inflight: Arc::default(),
             blame_sources: Arc::default(),
             git_snapshots: Arc::default(),

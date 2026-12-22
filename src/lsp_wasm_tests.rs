@@ -463,7 +463,9 @@ fn cpp_wasm_fuel_on_real_project() {
 /// `VTCODE_CPP_DIR=<extension> VTCODE_CPP_PROJECT=<folder> VTCODE_CPP_FILE=<file in it>`,
 /// and `VTCODE_CPP_BUSY_MS` for how long requests keep coming (3000),
 /// `VTCODE_CPP_WORD` for a name in it to find references of, and
-/// `VTCODE_CPP_REMOTE=1` to go through a remote service.
+/// `VTCODE_CPP_REMOTE=1` to go through a remote service. With
+/// `VTCODE_HEADLESS_SSH_ARGS=<JSON argument list>` that service is started by
+/// this command, over real SSH, in a copy of the project.
 #[test]
 #[ignore = "requires VTCODE_CPP_DIR, VTCODE_CPP_PROJECT and VTCODE_CPP_FILE"]
 fn cpp_wasm_open_file_first() {
@@ -478,11 +480,20 @@ fn cpp_wasm_open_file_first() {
     let on_disk = file.clone();
     // Through the protocol of a remote workspace, on this computer.
     if std::env::var_os("VTCODE_CPP_REMOTE").is_some() {
-        let workspace = crate::remote::workspace::Workspace::new(crate::remote::tests::connection(
-            &root,
-            Default::default(),
-            Default::default(),
-        ));
+        let workspace = if let Some(args) = std::env::var_os("VTCODE_HEADLESS_SSH_ARGS") {
+            let args: Vec<String> = serde_json::from_slice(&std::fs::read(args).unwrap()).unwrap();
+            crate::remote::tests::raw_launch(args.into_iter().map(Into::into))
+                .start(ratatui::layout::Size::new(120, 40), Default::default())
+                .unwrap()
+                .workspace_for_test()
+                .unwrap()
+        } else {
+            crate::remote::workspace::Workspace::new(crate::remote::tests::connection(
+                &root,
+                Default::default(),
+                Default::default(),
+            ))
+        };
         let name = file.strip_prefix(&root).unwrap().to_string_lossy();
         file = workspace.target_key(&name.replace('\\', "/")).unwrap();
         app.explorer.root = workspace.view_root.clone();

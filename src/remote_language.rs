@@ -10,6 +10,10 @@ use crate::{
     },
 };
 
+use rustc_hash::FxHashMap;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
 const BATCH: usize = 512;
 
 #[cfg(test)]
@@ -46,9 +50,15 @@ pub(crate) enum Query {
 pub(crate) struct RelatedQuery {
     focus: Option<RemotePath>,
     seeds: Vec<(RemotePath, Vec<String>)>,
+    /// The sources of an earlier reply that the rest builds on.
+    base: Option<u64>,
     starts: Vec<RemotePath>,
+    /// Start with what the search of `base` matched instead.
+    base_starts: bool,
     search: Option<Search>,
+    /// What differs from `base`, or everything without one.
     have: Vec<(RemotePath, Stamp, u32)>,
+    lost: Vec<RemotePath>,
     have_settings: Vec<(RemotePath, Stamp)>,
     /// `true` marks a file list.
     picked: Vec<(RemotePath, bool)>,
@@ -70,6 +80,8 @@ impl RelatedQuery {
 /// `related::Answer` with remote paths.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct RelatedReply {
+    /// Names what the client has once it loaded this.
+    id: u64,
     scope: Option<u32>,
     choices: Vec<(RemotePath, bool)>,
     roots: Vec<(RemotePath, bool, Vec<RemotePath>)>,
@@ -113,6 +125,84 @@ pub(crate) enum Reply {
     Catalog(Option<Catalog>),
     Sources(Vec<Source>),
     Related(Box<RelatedReply>),
+    /// The base of the question is not known here (any more).
+    Forgotten,
+}
+
+/// What a client has after a reply. Both sides work it out from the question
+/// and its reply, so a client with thousands of sources need not list them
+/// for every question: Windows sends only about 150 KB/s to a remote console.
+pub(super) struct Kept {
+    id: u64,
+    have: FxHashMap<RemotePath, (Stamp, u32)>,
+    matched: Vec<RemotePath>,
+}
+
+/// Replies remembered by a workspace, and by a host for all its clients.
+const KEPT: usize = 4;
+const KEPT_HOST: usize = 32;
+
+impl Kept {
+    fn after(
+        mut have: FxHashMap<RemotePath, (Stamp, u32)>,
+        starts: Vec<RemotePath>,
+        reply: &RelatedReply,
+    ) -> Self {
+        for path in &reply.gone {
+            have.remove(path);
+        }
+        for file in &reply.files {
+            if file.text.is_some() || have.contains_key(&file.path) {
+                have.insert(file.path.clone(), (file.stamp, file.links_hash));
+            }
+        }
+        Self {
+            id: reply.id,
+            have,
+            matched: if reply.matched.is_empty() {
+                starts
+            } else {
+                reply.matched.clone()
+            },
+        }
+    }
+
+    /// Entries of `have` that are new or changed, and paths it lacks.
+    fn difference(
+        &self,
+        have: &FxHashMap<RemotePath, (Stamp, u32)>,
+    ) -> (Vec<(RemotePath, Stamp, u32)>, Vec<RemotePath>) {
+        let changed = have
+            .iter()
+            .filter(|(path, held)| self.have.get(*path) != Some(*held))
+            .map(|(path, (stamp, links))| (path.clone(), *stamp, *links))
+            .collect();
+        let lost = self
+            .have
+            .keys()
+            .filter(|path| !have.contains_key(*path))
+            .cloned()
+            .collect();
+        (changed, lost)
+    }
+}
+
+fn keep(list: &Mutex<VecDeque<Arc<Kept>>>, kept: Kept, room: usize) {
+    let mut list = list.lock().unwrap();
+    list.push_front(Arc::new(kept));
+    list.truncate(room);
+}
+
+static HOST_KEPT: Mutex<VecDeque<Arc<Kept>>> = Mutex::new(VecDeque::new());
+
+/// Differs between runs of a host too: a client may ask a restarted one.
+fn next_id() -> u64 {
+    static NEXT: std::sync::LazyLock<std::sync::atomic::AtomicU64> =
+        std::sync::LazyLock::new(|| {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            std::sync::atomic::AtomicU64::new(now.map_or(1, |t| t.as_nanos() as u64))
+        });
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Answer a question about related sources on the host that has them.
@@ -120,7 +210,29 @@ fn execute_related(
     root: &Path,
     query: RelatedQuery,
     cancel: &CancellationToken,
-) -> io::Result<RelatedReply> {
+) -> io::Result<Option<RelatedReply>> {
+    let (mut have, starts) = if let Some(id) = query.base {
+        let mut kept = HOST_KEPT.lock().unwrap();
+        let Some(at) = kept.iter().position(|k| k.id == id) else {
+            return Ok(None);
+        };
+        // The next question usually has the same base or a newer one.
+        let base = kept.remove(at).unwrap();
+        kept.push_front(base.clone());
+        drop(kept);
+        let starts = if query.base_starts {
+            base.matched.clone()
+        } else {
+            query.starts
+        };
+        (base.have.clone(), starts)
+    } else {
+        (FxHashMap::default(), query.starts)
+    };
+    for path in &query.lost {
+        have.remove(path);
+    }
+    have.extend(query.have.into_iter().map(|(p, s, l)| (p, (s, l))));
     let native = |path: &RemotePath| relative(path, root);
     let all = |paths: &[RemotePath]| paths.iter().map(native).collect::<io::Result<Vec<_>>>();
     let ask = Ask {
@@ -135,12 +247,11 @@ fn execute_related(
                 })
             })
             .collect::<io::Result<_>>()?,
-        starts: all(&query.starts)?,
+        starts: all(&starts)?,
         search: query.search,
-        have: query
-            .have
+        have: have
             .iter()
-            .map(|(path, stamp, links)| {
+            .map(|(path, (stamp, links))| {
                 Ok((
                     native(path)?,
                     Held {
@@ -184,7 +295,8 @@ fn execute_related(
             .map(|p| wire(p))
             .collect::<io::Result<Vec<_>>>()
     };
-    Ok(RelatedReply {
+    let reply = RelatedReply {
+        id: next_id(),
         scope: answer.scope,
         choices: answer
             .choices
@@ -220,7 +332,9 @@ fn execute_related(
             .collect::<io::Result<_>>()?,
         more: answer.more,
         limited: answer.limited,
-    })
+    };
+    keep(&HOST_KEPT, Kept::after(have, starts, &reply), KEPT_HOST);
+    Ok(Some(reply))
 }
 
 fn relative(path: &RemotePath, root: &Path) -> io::Result<PathBuf> {
@@ -243,7 +357,8 @@ pub(super) fn execute(root: &Path, query: Query, cancel: &CancellationToken) -> 
     check()?;
     let project = match query {
         Query::Related(query) => {
-            return execute_related(root, *query, cancel).map(|r| Reply::Related(Box::new(r)));
+            return Ok(execute_related(root, *query, cancel)?
+                .map_or(Reply::Forgotten, |r| Reply::Related(Box::new(r))));
         }
         Query::Choices { file, patterns } => {
             let mut options = Vec::new();
@@ -342,38 +457,80 @@ impl workspace::Workspace {
     ) -> io::Result<Answer> {
         let path = |p: &PathBuf| self.remote_path(p);
         let choice = |c: &Choice| Ok((self.remote_path(c.path())?, matches!(c, Choice::List(_))));
-        let query = RelatedQuery {
-            focus: ask.focus.as_ref().map(path).transpose()?,
-            seeds: ask
-                .seeds
-                .iter()
-                .map(|s| Ok((path(&s.path)?, s.includes.clone())))
-                .collect::<io::Result<_>>()?,
-            starts: ask.starts.iter().map(path).collect::<io::Result<_>>()?,
-            search: ask.search.clone(),
-            have: ask
-                .have
-                .iter()
-                .map(|(p, h)| Ok((path(p)?, h.stamp, h.links)))
-                .collect::<io::Result<_>>()?,
-            have_settings: ask
-                .have_settings
-                .iter()
-                .map(|(p, stamp)| Ok((path(p)?, *stamp)))
-                .collect::<io::Result<_>>()?,
-            picked: ask.picked.iter().map(choice).collect::<io::Result<_>>()?,
-            patterns: ask.patterns.clone(),
-            list_patterns: ask.list_patterns.clone(),
-            settings: ask.settings.clone(),
-            fresh: ask.fresh,
-            budget: ask.budget,
-            patience: ask.patience,
+        let have: FxHashMap<RemotePath, (Stamp, u32)> = ask
+            .have
+            .iter()
+            .map(|(p, h)| Ok((path(p)?, (h.stamp, h.links))))
+            .collect::<io::Result<_>>()?;
+        let starts: Vec<RemotePath> = ask.starts.iter().map(path).collect::<io::Result<_>>()?;
+        let query = |base: Option<&Kept>| -> io::Result<RelatedQuery> {
+            let base_starts = !starts.is_empty() && base.is_some_and(|b| b.matched == starts);
+            let (changed, lost) = match base {
+                Some(base) => base.difference(&have),
+                None => (
+                    have.iter().map(|(p, (s, l))| (p.clone(), *s, *l)).collect(),
+                    Vec::new(),
+                ),
+            };
+            Ok(RelatedQuery {
+                focus: ask.focus.as_ref().map(path).transpose()?,
+                seeds: ask
+                    .seeds
+                    .iter()
+                    .map(|s| Ok((path(&s.path)?, s.includes.clone())))
+                    .collect::<io::Result<_>>()?,
+                base: base.map(|b| b.id),
+                starts: if base_starts {
+                    Vec::new()
+                } else {
+                    starts.clone()
+                },
+                base_starts,
+                search: ask.search.clone(),
+                have: changed,
+                lost,
+                have_settings: ask
+                    .have_settings
+                    .iter()
+                    .map(|(p, stamp)| Ok((path(p)?, *stamp)))
+                    .collect::<io::Result<_>>()?,
+                picked: ask.picked.iter().map(choice).collect::<io::Result<_>>()?,
+                patterns: ask.patterns.clone(),
+                list_patterns: ask.list_patterns.clone(),
+                settings: ask.settings.clone(),
+                fresh: ask.fresh,
+                budget: ask.budget,
+                patience: ask.patience,
+            })
         };
-        let Reply::Related(reply) = self.language_query(Query::Related(Box::new(query)), cancel)?
-        else {
+        let base = self
+            .language_kept
+            .lock()
+            .unwrap()
+            .iter()
+            .min_by_key(|kept| {
+                let (changed, lost) = kept.difference(&have);
+                let starts = if kept.matched == starts {
+                    0
+                } else {
+                    starts.len()
+                };
+                changed.len() + lost.len() + starts
+            })
+            .cloned();
+        let send = |base: Option<&Kept>| {
+            self.language_query(Query::Related(Box::new(query(base)?)), cancel)
+        };
+        let mut reply = send(base.as_deref())?;
+        if matches!(reply, Reply::Forgotten) && base.is_some() {
+            self.language_kept.lock().unwrap().clear();
+            reply = send(None)?;
+        }
+        let Reply::Related(reply) = reply else {
             return Err(io::Error::other("Missing related language sources"));
         };
         let reply = *reply;
+        keep(&self.language_kept, Kept::after(have, starts, &reply), KEPT);
         let keys = |paths: Vec<RemotePath>| paths.iter().map(|p| self.view_key(p)).collect();
         let roots: Vec<Root> = reply
             .roots

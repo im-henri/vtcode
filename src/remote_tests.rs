@@ -436,7 +436,7 @@ fn headless_service_fixture() {
 }
 
 // Transport/lab fixtures supply native argv, independent of the public CLI.
-pub(super) fn raw_launch(args: impl IntoIterator<Item = std::ffi::OsString>) -> launch::Launch {
+pub(crate) fn raw_launch(args: impl IntoIterator<Item = std::ffi::OsString>) -> launch::Launch {
     let mut args = args.into_iter();
     launch::Launch::new(
         args.next().expect("fixture transport executable"),

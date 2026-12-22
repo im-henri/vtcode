@@ -185,3 +185,97 @@ fn related_sources_arrive_in_one_round_trip_with_exact_view_keys() {
     cancel.cancel();
     assert!(remote.language_related(&ask, &cancel).is_err());
 }
+
+/// A client with many sources must not list them all again for each question.
+#[test]
+fn questions_build_on_what_the_last_reply_brought() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+    write("Makefile", "");
+    write("main.c", "#include \"a.h\"\n#include \"b.h\"\n");
+    write("a.h", "int a;\n");
+    write("b.h", "int b;\n");
+    write("use.c", "int x = a;\n");
+    let remote = workspace::Workspace::new(super::super::tests::connection(
+        root,
+        Default::default(),
+        Default::default(),
+    ));
+    let cancel = CancellationToken::new();
+    let key = |name| remote.target_key(name).unwrap();
+    let mut ask = Ask {
+        focus: Some(key("main.c")),
+        seeds: vec![Seed {
+            path: key("main.c"),
+            includes: vec!["\"a.h".into(), "\"b.h".into()],
+        }],
+        patterns: vec!["*.c".into(), "*.h".into()],
+        budget: 1 << 20,
+        patience: 10_000,
+        ..Ask::default()
+    };
+    let texts = |ask: &Ask| {
+        let answer = remote.language_related(ask, &cancel).unwrap();
+        let mut sent: Vec<_> = answer
+            .files
+            .into_iter()
+            .filter(|f| f.text.is_some())
+            .collect();
+        sent.sort_by(|a, b| a.path.cmp(&b.path));
+        (sent, answer.matched)
+    };
+    let left = |ask: &Ask| {
+        let have = ask
+            .have
+            .iter()
+            .map(|(p, h)| (remote.remote_path(p).unwrap(), (h.stamp, h.links)))
+            .collect();
+        let kept = remote.language_kept.lock().unwrap();
+        let (changed, lost) = kept.front().unwrap().difference(&have);
+        changed.len() + lost.len()
+    };
+    let load = |ask: &mut Ask, sent: Vec<Found>| {
+        for file in sent {
+            ask.have.retain(|(p, _)| *p != file.path);
+            let held = Held {
+                stamp: file.stamp,
+                links: file.links_hash,
+            };
+            ask.have.push((file.path, held));
+        }
+    };
+    let (sent, _) = texts(&ask);
+    assert_eq!(sent.len(), 2);
+    load(&mut ask, sent);
+    assert_eq!(left(&ask), 0, "nothing needs to be listed");
+    assert!(texts(&ask).0.is_empty());
+
+    // What a search matched is not listed either.
+    ask.search = Some(Search {
+        look: related::Look::Uses,
+        words: vec!["a".into()],
+    });
+    let (sent, matched) = texts(&ask);
+    assert!(matched.contains(&key("use.c")));
+    load(&mut ask, sent);
+    assert_eq!(left(&ask), 0);
+    ask.search = None;
+    ask.starts = matched;
+    assert!(texts(&ask).0.is_empty());
+    ask.starts.clear();
+
+    // The client dropped a source, and one changed on disk.
+    ask.have.retain(|(p, _)| *p != key("b.h"));
+    write("a.h", "int a, more;\n");
+    ask.fresh = true;
+    let (sent, _) = texts(&ask);
+    let paths: Vec<_> = sent.iter().map(|f| f.path.clone()).collect();
+    assert_eq!(paths, [key("a.h"), key("b.h")]);
+    load(&mut ask, sent);
+
+    // A restarted host asks for the whole list.
+    HOST_KEPT.lock().unwrap().clear();
+    assert!(texts(&ask).0.is_empty());
+    assert_eq!(left(&ask), 0);
+}
