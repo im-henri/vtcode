@@ -403,7 +403,10 @@ impl App {
     }
 
     pub(crate) fn poll_custom_sidebar(&mut self) -> bool {
-        if self.sidebar_view != SidebarView::Custom || !self.sidebar_is_visible() || self.zen_mode {
+        if self.sidebar_view != SidebarView::Custom
+            || !self.sidebar_is_visible()
+            || self.sidebar_in_zen()
+        {
             return false;
         }
         let matches = self.active_source_matches(self.custom_sidebar.current);

@@ -563,6 +563,10 @@ impl App {
     }
 
     pub(crate) fn toggle_explorer(&mut self) {
+        if self.sidebar_undocked() {
+            self.toggle_undocked_sidebar_focus();
+            return;
+        }
         if self.sidebar_is_visible() {
             self.show_explorer = false;
         } else {

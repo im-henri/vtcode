@@ -33,6 +33,9 @@ mod desktop;
 #[path = "tab_window_frontend.rs"]
 mod frontend;
 #[cfg(test)]
+#[path = "sidebar_window_tests.rs"]
+mod sidebar_tests;
+#[cfg(test)]
 #[path = "tab_window_tests.rs"]
 mod tests;
 #[path = "tab_window_transport.rs"]
@@ -63,6 +66,8 @@ pub(crate) enum Request {
         path: PathBuf,
         window: Option<WindowId>,
     },
+    /// Move the sidebar to its own window, or back into the main one.
+    ToggleSidebar,
 }
 
 pub(crate) fn run_frontend(endpoint: OsString) -> io::Result<()> {
@@ -82,6 +87,8 @@ struct Surface {
     host: Arc<AtomicU64>,
     dirty: bool,
     title: String,
+    /// Another window that this one's terminal process should bring forward.
+    focus_request: Option<desktop::Host>,
 }
 
 fn screen_area((width, height): (u16, u16)) -> io::Result<Rect> {
@@ -113,6 +120,26 @@ impl Surface {
         }
     }
 
+    /// Only the process in the focused terminal may move the focus elsewhere.
+    fn request_focus(&mut self, host: desktop::Host) {
+        self.focus_request = Some(host);
+        if self.ready() {
+            let _ = self.send(Vec::new()); // Error OK: the writer reports it
+        }
+    }
+
+    fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
+        let packet = match self.focus_request.take() {
+            Some(host) => frontend::with_focus_request(host, &frame),
+            None => frame,
+        };
+        self.output.ready.store(false, Ordering::Release);
+        self.output
+            .frames
+            .try_send(packet)
+            .map_err(io::Error::other)
+    }
+
     fn paint(&mut self, title: String, draw: impl FnOnce(&mut Frame)) -> io::Result<()> {
         if !self.ready() {
             self.dirty = true;
@@ -134,11 +161,7 @@ impl Surface {
         }
         self.terminal.draw(draw)?;
         if let Some(bytes) = self.terminal.backend_mut().take_output() {
-            self.output.ready.store(false, Ordering::Release);
-            self.output
-                .frames
-                .try_send(bytes)
-                .map_err(io::Error::other)?;
+            self.send(bytes)?;
         }
         self.dirty = false;
         Ok(())
@@ -161,6 +184,7 @@ struct Window {
 enum WindowSource {
     Tab { view: u64, window: WindowId },
     File { path: PathBuf, generation: u64 },
+    Sidebar,
 }
 
 impl WindowSource {
@@ -168,6 +192,7 @@ impl WindowSource {
         match self {
             Self::Tab { view, window } => app.tab_window(*view) == Some(*window),
             Self::File { generation, .. } => app.workspace_generation == *generation,
+            Self::Sidebar => true,
         }
     }
 
@@ -175,6 +200,7 @@ impl WindowSource {
         match self {
             Self::Tab { .. } => "detach tab",
             Self::File { .. } => "open file in a new window",
+            Self::Sidebar => "undock the sidebar",
         }
     }
 }
@@ -182,13 +208,41 @@ impl WindowSource {
 struct DesktopDrag {
     source: WindowId,
     workspace: u64,
-    view: u64,
+    item: DragItem,
     press: desktop::Press,
+}
+
+#[derive(PartialEq, Eq)]
+enum DragItem {
+    Tab(u64),
+    /// A row of the undocked sidebar's file tree.
+    File(PathBuf),
+}
+
+impl DragItem {
+    fn current(app: &App, from_sidebar: bool) -> Option<Self> {
+        if let Some(tab) = crate::mouse_drag::dragged_editor_tab(app) {
+            return Some(Self::Tab(tab.editor.navigation_id));
+        }
+        app.dragging_explorer_path
+            .clone()
+            .filter(|_| from_sidebar)
+            .map(Self::File)
+    }
 }
 
 pub(crate) struct Windows {
     id: WindowId,
     keyboard_window: Option<WindowId>,
+    /// The sidebar's own window. It shows the main window's desk, and follows
+    /// that window from one workspace to the next.
+    sidebar: Option<WindowId>,
+    sidebar_size: Option<(u16, u16)>,
+    /// A window that gave its focus to the active one. The desktop can refuse
+    /// that, so what is typed there still belongs to the active window.
+    handed_over: Option<WindowId>,
+    /// A press owns its window until the release, even if it moved the focus.
+    pressed: bool,
     main_workspace: u64,
     observed_main: Option<u64>,
     main_dirty: bool,
@@ -267,6 +321,10 @@ impl Windows {
         Self {
             id: MAIN_WINDOW,
             keyboard_window: app.terminal_has_focus.then_some(MAIN_WINDOW),
+            sidebar: None,
+            sidebar_size: None,
+            handed_over: None,
+            pressed: false,
             main_workspace: app.workspaces.active,
             observed_main: None,
             main_dirty: false,
@@ -302,6 +360,60 @@ impl Windows {
 
     pub(crate) fn active(&self) -> WindowId {
         self.id
+    }
+
+    pub(crate) fn is_sidebar(&self) -> bool {
+        self.sidebar == Some(self.id)
+    }
+
+    /// The main window and an undocked sidebar are two views of one desk.
+    pub(crate) fn shows_main_desk(&self) -> bool {
+        self.is_main() || self.is_sidebar()
+    }
+
+    pub(crate) fn on_main_desk(&self, window: WindowId) -> bool {
+        window == MAIN_WINDOW || self.sidebar == Some(window)
+    }
+
+    /// Input in one of the desk's two windows can change what the other shows.
+    pub(crate) fn invalidate_sidebar_peer(&mut self) {
+        if let Some(sidebar) = self.sidebar.filter(|_| self.shows_main_desk()) {
+            self.invalidate_window(if self.is_sidebar() {
+                MAIN_WINDOW
+            } else {
+                sidebar
+            });
+        }
+    }
+
+    fn sync_sidebar(&mut self, app: &mut App) {
+        let size = self
+            .sidebar
+            .and_then(|id| self.surface_mut(id))
+            .map(|surface| (surface.desired_area.width, surface.desired_area.height));
+        if size.is_some() {
+            self.sidebar_size = size;
+        }
+        if let Some(window) = self.sidebar.and_then(|id| self.windows.get_mut(&id))
+            && window.workspace != self.main_workspace
+        {
+            window.workspace = self.main_workspace;
+            if let Some(surface) = &mut window.surface {
+                surface.dirty = true;
+            }
+        }
+        let main = self.main_workspace;
+        let (id, focused) = (self.sidebar, self.is_sidebar());
+        let sync = |workspace: u64, app: &mut App| {
+            app.set_sidebar_window(id.filter(|_| workspace == main), focused);
+            if let Some(size) = size {
+                app.sidebar_window.size = size;
+            }
+        };
+        sync(app.workspaces.active, app);
+        for parked in &mut app.workspaces.parked {
+            sync(parked.id, &mut parked.app);
+        }
     }
 
     fn surface_mut(&mut self, id: WindowId) -> Option<&mut Surface> {
@@ -635,8 +747,21 @@ impl Windows {
                 ..
             })
         );
+        if claims_focus || matches!(event, Event::FocusLost) {
+            self.pressed = false;
+        }
         if matches!(event, Event::FocusLost) && self.keyboard_window == Some(source) {
             self.keyboard_window = None;
+        }
+        if source != self.id && self.handed_over == Some(source) {
+            match event {
+                Event::Key(_) | Event::Paste(_) | Event::PasteStatus(_) => return true,
+                Event::FocusLost => {
+                    self.handed_over = None;
+                    return true;
+                }
+                _ => {}
+            }
         }
         if source == MAIN_WINDOW
             && (matches!(event, Event::FocusGained) || (self.main_host.is_none() && claims_focus))
@@ -653,6 +778,7 @@ impl Windows {
         if source == self.id {
             if claims_focus {
                 self.keyboard_window = Some(source);
+                self.handed_over = None;
                 if !app.terminal_has_focus {
                     app.terminal_has_focus = true;
                     app.forward_terminal_focus(true);
@@ -663,6 +789,15 @@ impl Windows {
         }
         if !(claims_focus || wheel) || transfer_blocked(app) {
             return false;
+        }
+        if self.on_main_desk(self.id) && self.on_main_desk(source) {
+            // Clicking the other window dismisses menus. Scrolling it does not.
+            if claims_focus {
+                app.dismiss_window_popups();
+            }
+            if app.popup_needs_main_window() {
+                return false;
+            }
         }
         // A host can deliver a wheel event to the window under the pointer
         // while another window still owns the keyboard. Switch the layout
@@ -675,7 +810,12 @@ impl Windows {
     }
 
     fn activate(&mut self, app: &mut App, source: WindowId, focused: bool) -> bool {
-        let owner = if source == MAIN_WINDOW {
+        let desk_window = if self.on_main_desk(source) {
+            MAIN_WINDOW
+        } else {
+            source
+        };
+        let owner = if desk_window == MAIN_WINDOW {
             self.main_workspace
         } else if let Some(window) = self
             .windows
@@ -687,21 +827,29 @@ impl Windows {
             return false;
         };
         // Keep the main window's workspace watched before parking it.
-        if source != MAIN_WINDOW {
+        if desk_window != MAIN_WINDOW {
             self.observe_main(app, Some(self.main_workspace));
         }
         if app.workspaces.active != owner {
             app.switch_workspace(owner);
         }
-        if (source != MAIN_WINDOW && app.workspaces.active != owner) || !app.activate_window(source)
+        if (desk_window != MAIN_WINDOW && app.workspaces.active != owner)
+            || !app.activate_window(desk_window)
         {
             self.sync_main_observation(app);
             return false;
         }
-        self.select_window(source);
-        if self.is_main() {
+        self.enter_window(app, source);
+        self.handed_over = None;
+        if self.is_sidebar() {
+            app.focus_undocked_sidebar();
+        } else if self.is_main() && app.sidebar_undocked() {
+            app.leave_undocked_sidebar();
+        }
+        if self.shows_main_desk() {
             self.main_workspace = app.workspaces.active;
         }
+        self.sync_sidebar(app);
         self.sync_main_observation(app);
         if focused {
             self.keyboard_window = Some(source);
@@ -712,8 +860,19 @@ impl Windows {
         true
     }
 
+    fn enter_window(&mut self, app: &mut App, id: WindowId) {
+        if self.id != id && (self.is_sidebar() || self.sidebar == Some(id)) {
+            app.leave_window_surface();
+        }
+        self.pressed = false;
+        self.select_window(id);
+    }
+
     fn sync_main_observation(&mut self, app: &mut App) {
-        self.observe_main(app, (!self.is_main()).then_some(self.main_workspace));
+        self.observe_main(
+            app,
+            (!self.shows_main_desk()).then_some(self.main_workspace),
+        );
     }
 
     fn observe_main(&mut self, app: &mut App, next: Option<u64>) {
@@ -729,7 +888,7 @@ impl Windows {
         }
     }
 
-    fn focus(&self, id: WindowId) {
+    fn focus(&mut self, id: WindowId, previous: WindowId) {
         let target = if id == MAIN_WINDOW {
             self.main_host
         } else {
@@ -740,6 +899,9 @@ impl Windows {
         };
         if let Some(host) = target.filter(|&host| desktop::valid_host(host)) {
             desktop::focus(host);
+            if let Some(surface) = self.surface_mut(previous) {
+                surface.request_focus(host);
+            }
         }
     }
 
@@ -751,8 +913,14 @@ impl Windows {
         if self.keyboard_window == Some(id) {
             self.keyboard_window = None;
         }
+        if self.handed_over == Some(id) {
+            self.handed_over = None;
+        }
         let workspace_id = window.workspace;
         let attached = window.surface.is_some();
+        if self.sidebar == Some(id) {
+            return self.dock_sidebar(app, id, window);
+        }
         self.deferred_input.remove(&id);
         // Close the pipe or the pending launch before any tab/layout cleanup.
         drop(window);
@@ -774,6 +942,54 @@ impl Windows {
             self.activate(app, MAIN_WINDOW, false);
         }
         true
+    }
+
+    fn dock_sidebar(&mut self, app: &mut App, id: WindowId, window: Window) -> bool {
+        self.sidebar = None;
+        self.deferred_input.remove(&id);
+        drop(window);
+        if id == self.id {
+            if app.paste_receiving() {
+                app.terminal_paste_status(crossterm::event::PasteStatus::Failed {
+                    bytes: 0,
+                    reason: crossterm::event::PasteFailure::Interrupted,
+                });
+            }
+            app.leave_window_surface();
+            app.leave_undocked_sidebar();
+            self.pressed = false;
+            self.select_window(MAIN_WINDOW);
+            app.terminal_has_focus = false;
+            app.forward_terminal_focus(false);
+            app.idle_quiescent = true;
+        }
+        self.sync_sidebar(app);
+        self.invalidate_workspace(self.main_workspace);
+        true
+    }
+
+    /// Beside the main window, as tall as it, when the desktop has the room.
+    fn sidebar_placement(&self, app: &App) -> frontend::Placement {
+        let main = app.viewport_area;
+        let (columns, rows) = self.sidebar_size.unwrap_or_else(|| {
+            let rows = if self.is_main() { main.height } else { 0 };
+            (
+                app.explorer_width.saturating_add(8).clamp(48, 80),
+                rows.clamp(20, 100),
+            )
+        });
+        let position = self
+            .main_host
+            .filter(|_| self.is_main() && main.width > 0)
+            .and_then(|host| desktop::position_beside(host, main.width, columns));
+        frontend::Placement {
+            position,
+            size: self
+                .main_host
+                .is_some_and(desktop::accepts_launch_size)
+                .then_some((columns, rows)),
+            sidebar: true,
+        }
     }
 
     fn fail_launch(&mut self, app: &mut App, id: WindowId, error: io::Error) -> bool {
@@ -818,10 +1034,17 @@ impl Windows {
                 viewport: Viewport::Fixed(area),
             },
         )?;
-        let Some(owner) = workspace_mut(app, window.workspace) else {
+        let sidebar = window.source == WindowSource::Sidebar;
+        // The main window may have moved to another workspace meanwhile.
+        let destination = if sidebar {
+            self.main_workspace
+        } else {
+            window.workspace
+        };
+        let Some(owner) = workspace_mut(app, destination) else {
             return Err(io::Error::other("the tab's workspace was closed"));
         };
-        if transfer_blocked(owner) {
+        if !sidebar && transfer_blocked(owner) {
             return Err(io::Error::other(
                 "finish the open dialog or paste and try again",
             ));
@@ -834,6 +1057,7 @@ impl Windows {
         let opened = match &window.source {
             WindowSource::Tab { view, .. } => owner.open_detached_window(id, *view),
             WindowSource::File { path, .. } => owner.open_detached_file_window(id, path),
+            WindowSource::Sidebar => true,
         };
         if !opened {
             return Err(io::Error::other("the destination could not be opened"));
@@ -849,9 +1073,15 @@ impl Windows {
             host: ready.host,
             dirty: true,
             title: String::new(),
+            focus_request: None,
         });
         window.launch = None;
         let workspace_id = window.workspace;
+        if sidebar {
+            self.sidebar = Some(id);
+            self.sync_sidebar(app);
+            self.main_dirty |= !self.is_main();
+        }
         self.update_launch_notice(app, workspace_id, false);
         self.invalidate_workspace(workspace_id);
         Ok(true)
@@ -923,7 +1153,14 @@ impl Windows {
             wake.notify();
             Ok(())
         };
-        match frontend::start(self.wake.clone(), notify, point) {
+        let placement = match source {
+            WindowSource::Sidebar => self.sidebar_placement(app),
+            _ => frontend::Placement {
+                position: point.map(desktop::launch_position),
+                ..Default::default()
+            },
+        };
+        match frontend::start(self.wake.clone(), notify, placement) {
             Ok(launch) => {
                 self.windows.insert(
                     id,
@@ -946,13 +1183,30 @@ impl Windows {
         if transfer_blocked(app) {
             return false;
         }
+        let previous = self.id;
         match request {
+            Request::ToggleSidebar => {
+                if let Some(id) = self.sidebar {
+                    self.focus(MAIN_WINDOW, id);
+                    return self.close(app, id);
+                }
+                let opening = self
+                    .windows
+                    .values()
+                    .find(|window| window.source == WindowSource::Sidebar)
+                    .map(|window| window.workspace);
+                if let Some(workspace) = opening {
+                    self.update_launch_notice(app, workspace, true);
+                    return true;
+                }
+                self.launch_window(app, WindowSource::Sidebar, None)
+            }
             Request::FocusSourceControl { view, window } => {
                 if app.tab_window(view) != Some(window) || !self.activate(app, window, false) {
                     return false;
                 }
                 app.open_source_control_tab(false);
-                self.focus(window);
+                self.focus(window, previous);
                 self.invalidate_workspace(app.workspaces.active);
                 true
             }
@@ -969,7 +1223,7 @@ impl Windows {
                         self.main_workspace = workspace;
                         self.activate(app, MAIN_WINDOW, self.is_main() && app.terminal_has_focus);
                     }
-                    self.focus(window);
+                    self.focus(window, previous);
                     self.invalidate_workspace(workspace);
                     true
                 } else {
@@ -995,12 +1249,13 @@ impl Windows {
     }
 
     pub(crate) fn poll(&mut self, app: &mut App) -> bool {
-        if self.is_main() {
+        if self.shows_main_desk() {
             if self.main_workspace != app.workspaces.active {
-                self.deferred_input.remove(&MAIN_WINDOW);
+                self.deferred_input.remove(&self.id);
             }
             self.main_workspace = app.workspaces.active;
         }
+        self.sync_sidebar(app);
         self.invalidate_pending_workspace_redraw(app);
         let mut changed = app
             .tab_window_request
@@ -1030,7 +1285,7 @@ impl Windows {
         }
 
         if !self.windows.is_empty() {
-            if !self.is_main() && app.exit_confirm_active {
+            if !self.shows_main_desk() && app.exit_confirm_active {
                 app.exit_confirm_active = false;
                 changed |= self.close(app, self.id);
             }
@@ -1048,7 +1303,9 @@ impl Windows {
             }
             let mut retired = std::mem::take(&mut self.retired);
             retired.extend(self.windows.iter().filter_map(|(&id, window)| {
-                let still_open = if window.surface.is_some() {
+                let still_open = if window.source == WindowSource::Sidebar {
+                    true
+                } else if window.surface.is_some() {
                     self.populated.contains(&id)
                 } else {
                     workspace(app, window.workspace)
@@ -1065,21 +1322,34 @@ impl Windows {
         let actual = if self.windows.is_empty() {
             MAIN_WINDOW
         } else {
-            app.detached_window_id().unwrap_or(MAIN_WINDOW)
+            app.detached_window_id()
+                .or_else(|| self.sidebar.filter(|_| app.sidebar_window_wants_focus()))
+                .unwrap_or(MAIN_WINDOW)
         };
-        if actual != self.id {
+        let gesture = self.pressed && self.on_main_desk(self.id) && self.on_main_desk(actual);
+        if actual != self.id && !gesture {
             // Opening or navigating to a view can select its desk directly.
             // Route the resulting frame to the terminal that owns that desk.
-            if actual == MAIN_WINDOW
+            if self.on_main_desk(actual)
                 || self.windows.get(&actual).is_some_and(|window| {
                     window.workspace == app.workspaces.active && window.surface.is_some()
                 })
             {
-                self.select_window(actual);
-                if self.is_main() {
+                let previous = self.id;
+                self.enter_window(app, actual);
+                if self.shows_main_desk() {
                     self.main_workspace = app.workspaces.active;
                 }
-                self.focus(actual);
+                self.sync_sidebar(app);
+                // Commands can finish while another program has the focus.
+                let one_desk = self.on_main_desk(previous) && self.on_main_desk(actual);
+                if app.terminal_has_focus || !one_desk {
+                    self.handed_over = Some(previous).filter(|_| {
+                        self.sidebar
+                            .is_some_and(|id| id == previous || id == actual)
+                    });
+                    self.focus(actual, previous);
+                }
                 changed = true;
             }
         }
@@ -1095,6 +1365,11 @@ impl Windows {
         main: &TerminalEventPump,
         mouse: MouseEvent,
     ) {
+        match mouse.kind {
+            MouseEventKind::Down(_) => self.pressed = true,
+            MouseEventKind::Up(_) | MouseEventKind::Moved => self.pressed = false,
+            _ => {}
+        }
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
             self.drag = None;
         } else if mouse.kind != MouseEventKind::Drag(MouseButton::Left) || self.drag.is_some() {
@@ -1103,7 +1378,7 @@ impl Windows {
             }
             return;
         }
-        if let Some(tab) = crate::mouse_drag::dragged_editor_tab(app) {
+        if let Some(item) = DragItem::current(app, self.is_sidebar()) {
             let known_host = if self.is_main() {
                 self.main_host
             } else {
@@ -1127,7 +1402,7 @@ impl Windows {
                 self.drag = Some(DesktopDrag {
                     source: self.id,
                     workspace: app.workspaces.active,
-                    view: tab.editor.navigation_id,
+                    item,
                     press,
                 });
             }
@@ -1160,8 +1435,7 @@ impl Windows {
         };
         if drag.source != self.id
             || drag.workspace != app.workspaces.active
-            || crate::mouse_drag::dragged_editor_tab(app).map(|tab| tab.editor.navigation_id)
-                != Some(drag.view)
+            || DragItem::current(app, self.is_sidebar()).as_ref() != Some(&drag.item)
         {
             self.drag = None;
             return false;
@@ -1187,6 +1461,7 @@ impl Windows {
         app.clear_drag_states();
         app.drag_start_pos = None;
         app.drag_has_moved = false;
+        self.pressed = false;
         let target = drop.host.and_then(|host| {
             if self.main_host == Some(host) {
                 return Some(MAIN_WINDOW);
@@ -1200,6 +1475,8 @@ impl Windows {
             })
         });
         match target {
+            // Nothing in the sidebar takes a tab, and a file only leaves it.
+            Some(window) if self.sidebar == Some(window) => true,
             Some(window)
                 if window != MAIN_WINDOW
                     && self
@@ -1210,27 +1487,39 @@ impl Windows {
                 app.notify_warn("This terminal belongs to a different workspace");
                 true
             }
-            Some(window) => self.request(
-                app,
-                Request::Move {
-                    view: drag.view,
-                    window,
-                },
-            ),
-            None => self.request(
-                app,
-                Request::Open {
-                    view: drag.view,
-                    point: Some(drop.point),
-                },
-            ),
+            Some(window) => match drag.item {
+                DragItem::Tab(view) => self.request(app, Request::Move { view, window }),
+                DragItem::File(path) => {
+                    let is_file = app
+                        .explorer
+                        .entries
+                        .iter()
+                        .any(|entry| entry.path == path && !entry.is_dir);
+                    if is_file {
+                        let window = Some(window);
+                        self.request(app, Request::OpenFile { path, window });
+                    }
+                    true
+                }
+            },
+            None => match drag.item {
+                DragItem::Tab(view) => self.request(
+                    app,
+                    Request::Open {
+                        view,
+                        point: Some(drop.point),
+                    },
+                ),
+                DragItem::File(_) => true,
+            },
         }
     }
 
     pub(crate) fn cancel_drag(&mut self, app: &mut App, key: crossterm::event::KeyEvent) {
         if key.code == crossterm::event::KeyCode::Esc
             && key.kind != KeyEventKind::Release
-            && app.dragging_tab.is_some()
+            && (app.dragging_tab.is_some()
+                || (self.is_sidebar() && app.dragging_explorer_path.is_some()))
         {
             self.drag = None;
             app.clear_drag_states();

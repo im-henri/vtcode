@@ -122,6 +122,13 @@ impl State {
     }
 }
 
+/// A window that doesn't show the notices must not hit them either.
+pub(crate) fn hide_hits(app: &mut App) {
+    app.window_launch_notice.invalidate_layout();
+    app.side_notice.invalidate_layout();
+    app.workspaces.notice.invalidate_layout();
+}
+
 pub(crate) fn visible(app: &App) -> bool {
     app.window_launch_notice.visible()
         || app.side_notice.visible()
@@ -151,9 +158,7 @@ fn obscured(app: &App) -> bool {
 }
 
 pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
-    app.window_launch_notice.invalidate_layout();
-    app.side_notice.invalidate_layout();
-    app.workspaces.notice.invalidate_layout();
+    hide_hits(app);
     if !visible(app) || obscured(app) {
         return;
     }

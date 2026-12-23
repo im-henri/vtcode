@@ -459,6 +459,11 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     app.folder_browser_area = None;
     app.folder_browser_buttons.clear();
 
+    if app.sidebar_window.focused {
+        sidebar_window::draw(f, app);
+        sidebar_window::draw_overlays(f, app);
+        return;
+    }
     draw_workbench(f, app, false);
     crate::ui_file_deletion::draw(f, app);
 
@@ -506,12 +511,15 @@ fn draw_workbench(f: &mut Frame, app: &mut App, pending_diff: bool) {
     }
 
     use crate::settings::ActivityBarPosition;
-    let show_activity_bar = !detached && !app.zen_mode && !review && app.show_activity_bar;
+    let show_activity_bar =
+        !detached && !app.zen_mode && !review && !app.sidebar_undocked() && app.show_activity_bar;
     let (activity_area, content_area) =
         if show_activity_bar && app.activity_bar_position == ActivityBarPosition::Left {
-            // Four-character labels, an active marker, and a separator.
-            let layout =
-                Layout::horizontal([Constraint::Length(6), Constraint::Min(1)]).split(middle_area);
+            let layout = Layout::horizontal([
+                Constraint::Length(ACTIVITY_COLUMN_WIDTH),
+                Constraint::Min(1),
+            ])
+            .split(middle_area);
             (layout[0], layout[1])
         } else {
             (Rect::default(), middle_area)
@@ -523,18 +531,11 @@ fn draw_workbench(f: &mut Frame, app: &mut App, pending_diff: bool) {
         content_area
     };
 
+    app.sidebar_window.button = None;
     app.activity_bar_area = (!activity_area.is_empty()).then_some(activity_area);
-    if let Some(activity_area) = app.activity_bar_area {
-        draw_static_chrome(f, app, activity_area, ChromeRegion::Activity);
-        let sep_x = activity_area.right() - 1;
-        let buf = f.buffer_mut();
-        for y in activity_area.y..activity_area.bottom() {
-            if let Some(cell) = buf.cell_mut((sep_x, y)) {
-                let border = app.colors.ui.activity_border.border(cell.bg);
-                cell.set_char(if border.is_some() { '│' } else { ' ' });
-                cell.set_fg(border.unwrap_or(cell.bg));
-            }
-        }
+    if !activity_area.is_empty() {
+        app.activity_bar_area = Some(sidebar_window::split_column_button(app, activity_area));
+        draw_activity_column(f, app, activity_area);
     }
 
     // Main layout: body + optional panel
@@ -656,39 +657,19 @@ fn draw_workbench(f: &mut Frame, app: &mut App, pending_diff: bool) {
             sidebar_content.y += 1;
             sidebar_content.height -= 1;
         } else if top_activity {
-            app.activity_bar_area = ui_chrome::sidebar_activity_header(app, sidebar_area);
+            app.activity_bar_area = ui_chrome::sidebar_activity_header(app, sidebar_area)
+                .map(|header| sidebar_window::split_header_button(app, header));
             if app.activity_bar_area.is_some() {
                 sidebar_content.y += 1;
                 sidebar_content.height -= 1;
             }
         }
         app.explorer_area = Some(sidebar_content);
-        match app.sidebar_view {
-            crate::app::SidebarView::Explorer => {
-                draw_static_chrome(f, app, sidebar_content, ChromeRegion::Explorer)
-            }
-            crate::app::SidebarView::Search => {
-                ui_dialogs::draw_search_panel(f, app, sidebar_content)
-            }
-            crate::app::SidebarView::SourceControl => {
-                crate::ui_source_control::draw_source_control_sidebar(f, app, sidebar_content);
-            }
-            crate::app::SidebarView::Settings => {
-                ui_settings::draw_settings_sidebar(f, app, sidebar_content);
-            }
-            crate::app::SidebarView::Extensions => {
-                ui_helpers::draw_extensions_sidebar(f, app, sidebar_content);
-            }
-            crate::app::SidebarView::Custom => {
-                crate::extension_sidebar::draw(f, app, sidebar_content)
-            }
-            crate::app::SidebarView::Remote => {
-                crate::ui_remote_targets::draw_sidebar(f, app, sidebar_content)
-            }
-        }
+        draw_sidebar_view(f, app, sidebar_content);
         if top_activity && let Some(activity_area) = app.activity_bar_area {
             draw_static_chrome(f, app, activity_area, ChromeRegion::Activity);
             f.buffer_mut()[(border_col, activity_area.y)].set_bg(app.colors.bg_activitybar);
+            sidebar_window::draw_button(f, app);
         }
         crate::ui_loading::draw_sidebar(f, app, sidebar_content);
         app.editor_gradient_area = Some(editor_area);
@@ -813,6 +794,47 @@ fn draw_workbench(f: &mut Frame, app: &mut App, pending_diff: bool) {
     }
 }
 
+// Four-character labels, an active marker, and a separator.
+const ACTIVITY_COLUMN_WIDTH: u16 = 6;
+
+/// `activity_area` is the whole column. Its icons fill `activity_bar_area`.
+fn draw_activity_column(f: &mut Frame, app: &mut App, activity_area: Rect) {
+    let icons = app.activity_bar_area.unwrap_or(activity_area);
+    draw_static_chrome(f, app, icons, ChromeRegion::Activity);
+    sidebar_window::draw_button(f, app);
+    let sep_x = activity_area.right() - 1;
+    let buf = f.buffer_mut();
+    for y in activity_area.y..activity_area.bottom() {
+        if let Some(cell) = buf.cell_mut((sep_x, y)) {
+            let border = app.colors.ui.activity_border.border(cell.bg);
+            cell.set_char(if border.is_some() { '│' } else { ' ' });
+            cell.set_fg(border.unwrap_or(cell.bg));
+        }
+    }
+}
+
+pub(crate) fn draw_sidebar_view(f: &mut Frame, app: &mut App, sidebar_content: Rect) {
+    match app.sidebar_view {
+        crate::app::SidebarView::Explorer => {
+            draw_static_chrome(f, app, sidebar_content, ChromeRegion::Explorer)
+        }
+        crate::app::SidebarView::Search => ui_dialogs::draw_search_panel(f, app, sidebar_content),
+        crate::app::SidebarView::SourceControl => {
+            crate::ui_source_control::draw_source_control_sidebar(f, app, sidebar_content);
+        }
+        crate::app::SidebarView::Settings => {
+            ui_settings::draw_settings_sidebar(f, app, sidebar_content);
+        }
+        crate::app::SidebarView::Extensions => {
+            ui_helpers::draw_extensions_sidebar(f, app, sidebar_content);
+        }
+        crate::app::SidebarView::Custom => crate::extension_sidebar::draw(f, app, sidebar_content),
+        crate::app::SidebarView::Remote => {
+            crate::ui_remote_targets::draw_sidebar(f, app, sidebar_content)
+        }
+    }
+}
+
 fn draw_overlays(f: &mut Frame, app: &mut App) {
     crate::ui_comment_peek::draw(f, app);
     app.dismiss_moved_activity_overflow();
@@ -827,6 +849,7 @@ fn draw_overlays(f: &mut Frame, app: &mut App) {
     crate::ui_extensions::draw_tooltip(f, app);
     crate::ui_explorer_find::draw_tooltip(f, app);
     ui_chrome::draw_navigation_tooltip(f, app);
+    sidebar_window::draw_button_hint(f, app);
     crate::ui_commit_details::draw_tooltip(f, app);
     crate::ui_source_control::draw_action_tooltip(f, app);
     crate::ui_source_control::draw_file_tooltip(f, app);
@@ -940,6 +963,27 @@ fn draw_overlays(f: &mut Frame, app: &mut App) {
 
     crate::ui_chrome_tabs::draw_tooltip(f, app);
 
+    draw_explorer_tooltip(f, app);
+    draw_drag_feedback(f, app);
+    crate::ui_performance::draw(f, app);
+    crate::ui_side_notice::draw(f, app);
+    app.logs.finish_frame(app.background.wake_handle());
+    crate::ui_logs::draw_dropdown(f, app);
+    crate::ui_status::draw_overlays(f, app);
+    crate::vim::ui::draw_overlays(f, app);
+    crate::vim::ui::place_caret(f, app);
+    crate::ui_quick_picker::draw_active(f, app);
+    crate::ui_desks::draw(f, app);
+    crate::ui_workspaces::draw(f, app);
+    crate::ui_modal::draw_active(f, app);
+    crate::app_shortcuts::draw_editor(f, app);
+    app.draw_text_input_context_menu(f);
+    crate::ui_loading::finish_frame(app, std::time::Instant::now());
+    // Last, so nothing an extension draws can cover a trusted dialog.
+    crate::ui_service_prompt::draw(f, app);
+}
+
+fn draw_explorer_tooltip(f: &mut Frame, app: &mut App) {
     // Explorer hover tooltip (file size + modified date). Filesystem metadata
     // and line counting are worker-backed; rendering only consults snapshots.
     if app.sidebar_is_visible()
@@ -1043,7 +1087,9 @@ fn draw_overlays(f: &mut Frame, app: &mut App) {
             }
         }
     }
+}
 
+fn draw_drag_feedback(f: &mut Frame, app: &mut App) {
     // Drag drop zone overlay (tabs + explorer file drags)
     if app.drag_has_moved
         && (app.dragging_tab.is_some()
@@ -1184,23 +1230,10 @@ fn draw_overlays(f: &mut Frame, app: &mut App) {
             }
         }
     }
-    crate::ui_performance::draw(f, app);
-    crate::ui_side_notice::draw(f, app);
-    app.logs.finish_frame(app.background.wake_handle());
-    crate::ui_logs::draw_dropdown(f, app);
-    crate::ui_status::draw_overlays(f, app);
-    crate::vim::ui::draw_overlays(f, app);
-    crate::vim::ui::place_caret(f, app);
-    crate::ui_quick_picker::draw_active(f, app);
-    crate::ui_desks::draw(f, app);
-    crate::ui_workspaces::draw(f, app);
-    crate::ui_modal::draw_active(f, app);
-    crate::app_shortcuts::draw_editor(f, app);
-    app.draw_text_input_context_menu(f);
-    crate::ui_loading::finish_frame(app, std::time::Instant::now());
-    // Last, so nothing an extension draws can cover a trusted dialog.
-    crate::ui_service_prompt::draw(f, app);
 }
+
+#[path = "ui_sidebar_window.rs"]
+pub(crate) mod sidebar_window;
 
 #[path = "ui_background_window.rs"]
 mod background_window;

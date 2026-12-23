@@ -1062,6 +1062,11 @@ impl App {
                 id: Cow::Borrowed("toggle_sidebar_auto_hide"),
             },
             PaletteCommand {
+                name: "View: Undock Sidebar into New Window, or Dock It".into(),
+                shortcut: String::new(),
+                id: Cow::Borrowed(crate::app_sidebar_window::COMMAND),
+            },
+            PaletteCommand {
                 name: "Agent: Toggle Chat".into(),
                 shortcut: "Ctrl+Shift+I".into(),
                 id: Cow::Borrowed("acp_chat"),
@@ -2082,6 +2087,15 @@ impl App {
                 ("Sidebar", "", "toggle_sidebar"),
                 ("Auto-hide Sidebar", "", "toggle_sidebar_auto_hide"),
                 (
+                    if self.sidebar_undocked() {
+                        "Dock Sidebar"
+                    } else {
+                        "Undock Sidebar into New Window"
+                    },
+                    "",
+                    crate::app_sidebar_window::COMMAND,
+                ),
+                (
                     match self.activity_bar_position {
                         crate::settings::ActivityBarPosition::Top => "Move Activity Bar to Left",
                         crate::settings::ActivityBarPosition::Left => "Move Activity Bar to Top",
@@ -2157,6 +2171,8 @@ impl App {
                     "workspace_set_save" | "workspace_add" | "workspace_switch"
                 ) || self.open_folder_count() > 0)
                 && (*command != "new_folder" || self.has_open_folder())
+                && !(self.sidebar_undocked()
+                    && matches!(*command, "toggle_sidebar" | "toggle_sidebar_auto_hide"))
         });
         visible
             .map(|(label, default_shortcut, command)| {

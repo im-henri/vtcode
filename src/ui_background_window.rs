@@ -8,7 +8,10 @@ use ratatui::Frame;
 
 pub(crate) fn draw(frame: &mut Frame, app: &mut App, window: WindowId) {
     app.clock.hide();
-    let Some(desk) = app.window_desk(window) else {
+    // The undocked sidebar shows the main window's desk.
+    let sidebar = app.sidebar_window.id == Some(window);
+    let desk_window = if sidebar { MAIN_WINDOW } else { window };
+    let Some(desk) = app.window_desk(desk_window) else {
         return;
     };
     let foreground_desk = app.desks.active;
@@ -58,6 +61,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, window: WindowId) {
         app.workbench_body_area,
         app.menu_bar_area,
         app.activity_bar_area,
+        app.sidebar_window.button,
         app.explorer_area,
         app.explorer.visible_height,
         app.sidebar_auto_hide.edge,
@@ -86,8 +90,19 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, window: WindowId) {
     };
     let diff_pending = comparison.as_ref().is_some_and(|view| view.pending);
     crate::ui_performance_details::preserve_foreground_layout(app, |app| {
-        super::draw_workbench(frame, app, diff_pending);
+        if sidebar {
+            super::sidebar_window::draw(frame, app);
+        } else {
+            super::draw_workbench(frame, app, diff_pending);
+            if window == MAIN_WINDOW && app.sidebar_window.focused {
+                // Moving to the sidebar leaves the main window's cards open.
+                crate::ui_file_deletion::draw(frame, app);
+                crate::ui_search_dialog::draw_file_search_bars(frame, app);
+                crate::ui_side_notice::draw(frame, app);
+            }
+        }
     });
+    let sidebar_rows = app.explorer.visible_height;
     app.rendering_background_window = false;
 
     if let Some(layout) = &mut projection {
@@ -138,12 +153,16 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, window: WindowId) {
         app.workbench_body_area,
         app.menu_bar_area,
         app.activity_bar_area,
+        app.sidebar_window.button,
         app.explorer_area,
         app.explorer.visible_height,
         app.sidebar_auto_hide.edge,
         app.panel_area,
         app.terminal_sidebar_area,
     ) = workbench;
+    if sidebar {
+        app.explorer.visible_height = sidebar_rows;
+    }
     app.commit_details.visible = commit_details_visible;
     app.panel_chrome = panel;
     app.terminal_sidebar.handle = dock_handle;

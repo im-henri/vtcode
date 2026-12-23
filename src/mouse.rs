@@ -38,11 +38,23 @@ fn open_editor_close_hit(area: ratatui::layout::Rect, col: u16) -> bool {
 }
 
 pub(crate) fn handle_mouse(app: &mut App, mouse: event::MouseEvent) {
+    if !app.sidebar_window.focused {
+        return handle_window_mouse(app, mouse);
+    }
+    let editors = app.take_editor_hits();
+    handle_window_mouse(app, mouse);
+    app.restore_editor_hits(editors);
+}
+
+fn handle_window_mouse(app: &mut App, mouse: event::MouseEvent) {
+    use crate::ui::sidebar_window::button_at;
+    let over_sidebar_button = button_at(app, app.mouse_col, app.mouse_row);
     let previous = (app.mouse_col, app.mouse_row).into();
     handle_mouse_workbench(app, mouse);
     if mouse.kind == MouseEventKind::Moved {
         let current = (app.mouse_col, app.mouse_row).into();
-        app.mouse_hover_changed |= crate::large_file_open::hover_changed(app, previous, current);
+        app.mouse_hover_changed |= crate::large_file_open::hover_changed(app, previous, current)
+            || over_sidebar_button != button_at(app, app.mouse_col, app.mouse_row);
     }
     if app.dock_style_tabs && mouse.kind == MouseEventKind::Moved {
         let current = (app.mouse_col, app.mouse_row).into();
@@ -629,6 +641,7 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
     }
     if mouse.kind == MouseEventKind::Down(MouseButton::Left)
         && !app.zen_mode
+        && !app.sidebar_undocked()
         && app.sidebar_is_visible()
         && app
             .explorer_area
@@ -1165,6 +1178,11 @@ fn handle_mouse_inner(app: &mut App, mouse: event::MouseEvent) {
                         app.execute_palette_command("toggle_sidebar_auto_hide");
                     }
                 }
+                return;
+            }
+
+            if crate::ui::sidebar_window::button_at(app, col, row) {
+                app.request_sidebar_window();
                 return;
             }
 

@@ -1248,6 +1248,9 @@ fn rect_center(r: ratatui::layout::Rect) -> (i32, i32) {
     )
 }
 
+/// Stands in for the sidebar's cells while its own window isn't focused.
+const UNDOCKED_SIDEBAR: ratatui::layout::Rect = ratatui::layout::Rect::new(0, 0, 1, 1);
+
 fn visible_targets(app: &App) -> Vec<(Target, ratatui::layout::Rect)> {
     let mut out = Vec::new();
     // The Source Control tab draws without an editor area; its viewport is
@@ -1282,7 +1285,9 @@ fn visible_targets(app: &App) -> Vec<(Target, ratatui::layout::Rect)> {
         }
     }
     if app.sidebar_is_visible()
-        && let Some(r) = app.explorer_area
+        && let Some(r) = app
+            .explorer_area
+            .or_else(|| app.sidebar_undocked().then_some(UNDOCKED_SIDEBAR))
     {
         out.push((Target::Explorer, r));
     }
@@ -1340,7 +1345,9 @@ fn focus_target(app: &mut App, t: Target) {
     let before = current_target(app);
     // Only Vim window commands move focus here (the engine may be taken out
     // of the App at this point, so its `enabled` flag cannot be read).
+    let other_window = app.sidebar_undocked() && Target::Explorer == t;
     if before != t
+        && !other_window
         && let Some((_, area)) = visible_targets(app)
             .into_iter()
             .find(|(target, _)| *target == t)
@@ -1414,7 +1421,21 @@ fn from_id(id: usize) -> Target {
 }
 
 fn directional(app: &App, dx: i32, dy: i32) -> Option<Target> {
-    let targets = visible_targets(app);
+    let mut targets = visible_targets(app);
+    if app.sidebar_undocked() {
+        // Its window has cells of its own. Ctrl-W still finds the sidebar on
+        // the side where it would be docked.
+        let bottom = targets.iter().map(|(_, r)| r.bottom()).max()?;
+        let right = targets.iter().map(|(_, r)| r.right()).max()?;
+        for (target, area) in &mut targets {
+            if *target == Target::Explorer {
+                let x = if app.sidebar_right { right + 2 } else { 0 };
+                *area = ratatui::layout::Rect::new(x, 0, 2, bottom);
+            } else {
+                area.x += 2;
+            }
+        }
+    }
     let cur = current_target(app);
     let cur_rect = targets.iter().find(|(t, _)| *t == cur).map(|(_, r)| *r)?;
     let (cx, cy) = rect_center(cur_rect);

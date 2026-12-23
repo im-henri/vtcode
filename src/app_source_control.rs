@@ -321,7 +321,7 @@ impl App {
             self.select_review_view(crate::app_review_mode::ReviewView::Changes);
         } else if self.source_control_tab().is_some() || self.detached_window_id().is_some() {
             self.open_source_control_tab(false);
-        } else if self.source_control_sidebar_visible() {
+        } else if self.source_control_sidebar_visible() && !self.sidebar_undocked() {
             self.show_explorer = false;
             if self.active_pane == crate::app::ActivePane::Explorer {
                 self.active_pane = crate::app::ActivePane::Editor;

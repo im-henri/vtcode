@@ -1257,7 +1257,11 @@ fn editor_scroll_batch_area(
     mouse: crossterm::event::MouseEvent,
 ) -> Option<ratatui::layout::Rect> {
     navigation_batch_target(app)?;
-    if app.search_active || app.lsp_hover_active || app.should_render_diff_for_active_editor() {
+    if app.sidebar_window.focused
+        || app.search_active
+        || app.lsp_hover_active
+        || app.should_render_diff_for_active_editor()
+    {
         return None;
     }
     app.code_area
@@ -5119,9 +5123,12 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
         if previous_window != windows.active() {
             selection_drag = None;
             last_caret_state = capture_caret_state(app);
-            last_title_key = None;
-            last_revealed_tab = None;
-            last_revealed_path = None;
+            // An undocked sidebar shares the main window's tabs and title.
+            if !(windows.shows_main_desk() && windows.on_main_desk(previous_window)) {
+                last_title_key = None;
+                last_revealed_tab = None;
+                last_revealed_path = None;
+            }
             last_active_view = None;
             periodic_disk_paths_cache = PeriodicDiskPaths::default();
         }
@@ -5299,6 +5306,9 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
         // window stays visible, and hosts deliver wheel and click input to an
         // unfocused window. Only cosmetic timers above are focus-gated.
         needs_redraw |= windows.refresh_clocks();
+        if needs_redraw {
+            windows.invalidate_sidebar_peer();
+        }
         let background_due =
             windows.background_draw_wait(std::time::Instant::now()) == Some(Duration::ZERO);
         needs_redraw |= background_due;
@@ -5368,7 +5378,7 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
             }
 
             // Update terminal title with current file name (only when changed)
-            if windows.is_main() {
+            if windows.shows_main_desk() {
                 let title_key = app
                     .tabs
                     .get(app.active_tab)
@@ -5399,7 +5409,7 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
             }
 
             // Auto-reveal active file in explorer when tab changes
-            if windows.is_main()
+            if windows.shows_main_desk()
                 && app.show_explorer
                 && app.sidebar_view == crate::app::SidebarView::Explorer
             {
@@ -5895,7 +5905,7 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
             if skips_screen_transition(&next_event) && app.screen_transition.skip_startup() {
                 needs_redraw = true;
             }
-            if source != old_window {
+            if windows.active() != old_window {
                 // A mouse press must hit the new terminal's layout, never the
                 // preceding window's rectangles.
                 windows.defer_input_until_focused_frame(next_event);
@@ -5904,9 +5914,11 @@ pub(crate) fn run_app<B: Backend<Error = io::Error> + io::Write>(
                 selection_drag = None;
                 last_active_view = None;
                 last_caret_state = capture_caret_state(app);
-                last_title_key = None;
-                last_revealed_tab = None;
-                last_revealed_path = None;
+                if !(windows.shows_main_desk() && windows.on_main_desk(old_window)) {
+                    last_title_key = None;
+                    last_revealed_tab = None;
+                    last_revealed_path = None;
+                }
                 periodic_disk_paths_cache = PeriodicDiskPaths::default();
                 continue;
             }

@@ -722,6 +722,7 @@ impl App {
             "extensions" => {
                 if self.sidebar_view == crate::app::SidebarView::Extensions
                     && self.sidebar_is_visible()
+                    && !self.sidebar_undocked()
                 {
                     self.show_explorer = false;
                 } else {

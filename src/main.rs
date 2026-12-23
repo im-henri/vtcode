@@ -60,6 +60,7 @@ mod app_settings_navigation;
 mod app_settings_ui;
 mod app_shortcuts;
 mod app_sidebar;
+mod app_sidebar_window;
 mod app_source_control;
 mod app_source_control_hover;
 mod app_syntax_install;

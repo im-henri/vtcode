@@ -185,6 +185,9 @@ impl App {
         if window == MAIN_WINDOW {
             return String::from("Main Window");
         }
+        if self.sidebar_window.id == Some(window) {
+            return String::from("Sidebar");
+        }
         let name = self
             .window_desk(window)
             .and_then(|desk| {

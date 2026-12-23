@@ -133,7 +133,7 @@ fn results_scrollbar(app: &App, results: Rect) -> Option<VerticalScrollbar> {
 
 fn visible_scrollbar(app: &App) -> Option<VerticalScrollbar> {
     if app.sidebar_view != SidebarView::Search
-        || app.zen_mode
+        || app.sidebar_in_zen()
         || !app.sidebar_is_visible()
         || !app.has_open_folder()
     {

@@ -230,6 +230,25 @@ Activity Bar to Left** or use **Activity Bar Position** under **Settings → Wor
 In Top mode, the panel icon before **New Desk** or the desk picker hides and reopens
 the sidebar. **View → Sidebar** (`Ctrl+B`) works in either layout.
 
+### Undock the sidebar
+
+**View → Undock Sidebar into New Window** moves the whole sidebar into a window of
+its own, for example on another monitor.
+The `⧉` button at the end of the Activity Bar does the same.
+The window has the Activity Bar and every view: Explorer, Search, Source Control,
+Remote, Extensions and extension views.
+
+The editor then uses the full width of the main window, which no longer shows the
+buttons for hiding the sidebar and for auto-hide. Files, diffs and search results
+opened from the sidebar appear in the main window, and you can drag a file from the
+Explorer onto it. Pickers and large dialogs also open there. `Ctrl+B` moves the
+keyboard focus between the sidebar and the editor.
+
+To dock the sidebar again, click `↙` at the top right of its window, close that
+window, or choose **View → Dock Sidebar**. The sidebar is docked when VTCode starts.
+
+Undocking needs a desktop terminal, like detached tabs do.
+
 ## Detached tabs
 
 On Windows Terminal and X11 desktops, drag an editor tab outside its terminal

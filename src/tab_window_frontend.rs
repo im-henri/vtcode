@@ -15,7 +15,7 @@ use crossterm::event::Event;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    desktop::{self, Host, ScreenPoint},
+    desktop::{self, Host},
     transport::{self, Stream},
 };
 use crate::{app_event_loop::TerminalEventPump, background::UiWake};
@@ -30,6 +30,25 @@ pub(super) enum Input {
         event: Event,
         host: Option<Host>,
     },
+}
+
+/// Starts a packet that first moves the focus to another window. It can't
+/// begin a frame, because terminal output is UTF-8.
+const FOCUS_PACKET: u8 = 0xff;
+
+pub(super) fn with_focus_request(host: Host, frame: &[u8]) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(9 + frame.len());
+    packet.push(FOCUS_PACKET);
+    packet.extend(host.to_le_bytes());
+    packet.extend(frame);
+    packet
+}
+
+pub(super) fn split_focus_request(packet: &[u8]) -> (Option<Host>, &[u8]) {
+    match packet.split_first_chunk::<9>() {
+        Some(([FOCUS_PACKET, host @ ..], frame)) => (Some(Host::from_le_bytes(*host)), frame),
+        _ => (None, packet),
+    }
 }
 
 fn send(stream: &mut Stream, input: &Input) -> io::Result<()> {
@@ -114,7 +133,11 @@ pub(super) fn run(endpoint: OsString) -> io::Result<()> {
         match incoming.try_recv() {
             Ok(mut bytes) => {
                 receiving.thread().unpark();
-                stdout.write_all(&bytes)?;
+                let (focus, frame) = split_focus_request(&bytes);
+                if let Some(host) = focus.filter(|&host| desktop::valid_host(host)) {
+                    desktop::focus(host);
+                }
+                stdout.write_all(frame)?;
                 stdout.flush()?;
                 bytes.clear();
                 let _ = recycle.try_send(bytes);
@@ -211,15 +234,23 @@ impl Drop for Launch {
     }
 }
 
+/// Where and how large a new window opens, if the terminal can be told.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Placement {
+    pub(super) position: Option<(i32, i32)>,
+    pub(super) size: Option<(u16, u16)>,
+    pub(super) sidebar: bool,
+}
+
 fn serve(
     notify: impl Fn(Notice) -> io::Result<()> + Clone + Send + 'static,
     wake: UiWake,
-    point: Option<ScreenPoint>,
+    placement: Placement,
     opening: Arc<transport::Opening>,
 ) -> io::Result<()> {
     let listener = transport::Listener::bind()?;
     opening.remaining()?;
-    launch(&listener.endpoint(), point)?;
+    launch(&listener.endpoint(), placement)?;
     accept(listener, notify, wake, opening)
 }
 
@@ -295,32 +326,39 @@ pub(super) fn accept(
 pub(super) fn start(
     wake: UiWake,
     notify: impl Fn(Notice) -> io::Result<()> + Clone + Send + 'static,
-    point: Option<ScreenPoint>,
+    placement: Placement,
 ) -> io::Result<Launch> {
     let opening = Arc::new(transport::Opening::new()?);
     let lifetime = Launch(opening.clone());
     std::thread::Builder::new()
         .name("detached-terminal".into())
         .spawn(move || {
-            let result = serve(notify.clone(), wake, point, opening);
+            let result = serve(notify.clone(), wake, placement, opening);
             let _ = notify(Notice::Closed(result));
         })?;
     Ok(lifetime)
 }
 
 #[cfg(windows)]
-fn launch(endpoint: &OsStr, point: Option<ScreenPoint>) -> io::Result<()> {
+fn launch(endpoint: &OsStr, placement: Placement) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
 
     let exe = crate::install::helper_executable();
     let mut terminal = Command::new("wt.exe");
     terminal.args(["-w", "new"]);
-    if let Some(point) = point {
-        let (x, y) = desktop::launch_position(point);
+    if let Some((x, y)) = placement.position {
         terminal.args(["--pos", &format!("{x},{y}")]);
     }
-    terminal.args(["new-tab", "--title", "VTCode — Detached"]);
+    if let Some((columns, rows)) = placement.size {
+        terminal.args(["--size", &format!("{columns},{rows}")]);
+    }
+    let title = if placement.sidebar {
+        "VTCode — Sidebar"
+    } else {
+        "VTCode — Detached"
+    };
+    terminal.args(["new-tab", "--title", title]);
     if !exe.as_os_str().as_encoded_bytes().contains(&b';')
         && crate::external_open::launch(terminal.arg(&exe).arg("--detached-window").arg(endpoint))
             .is_ok()
@@ -342,7 +380,7 @@ fn launch(endpoint: &OsStr, point: Option<ScreenPoint>) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn launch(endpoint: &OsStr, _point: Option<ScreenPoint>) -> io::Result<()> {
+fn launch(endpoint: &OsStr, _placement: Placement) -> io::Result<()> {
     if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,

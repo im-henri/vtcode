@@ -103,10 +103,16 @@ impl App {
             "file_details" => crate::ui_status::open_details(self),
             "customize_status_bar" => crate::ui_status::open_customization(self, None),
             "performance" => {
+                if self.sidebar_undocked() {
+                    // The card opens in the main window.
+                    self.leave_undocked_sidebar();
+                }
                 crate::ui_performance_details::show_or_focus(self);
             }
             "toggle_maximized" => {
-                let is_maximized = !self.show_explorer && !self.show_panel;
+                // An undocked sidebar takes no room from the editor.
+                let sidebar = self.show_explorer && !self.sidebar_undocked();
+                let is_maximized = !sidebar && !self.show_panel;
                 if is_maximized {
                     self.show_explorer = true;
                     self.show_panel = true;
@@ -171,6 +177,7 @@ impl App {
             }
             "toggle_explorer" | "toggle_sidebar" => self.toggle_explorer(),
             "toggle_review_mode" => self.toggle_review_mode(),
+            crate::app_sidebar_window::COMMAND => self.request_sidebar_window(),
             "toggle_sidebar_auto_hide" => {
                 self.set_sidebar_auto_hide(!self.sidebar_auto_hide.enabled);
             }

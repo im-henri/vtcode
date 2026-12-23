@@ -151,7 +151,9 @@ pub(crate) fn controls(app: &App, area: Rect, group: usize) -> Controls {
         return controls;
     }
     let button_width = if area.width >= 44 { 3 } else { 1 };
-    let toggle_width = if !app.zen_mode
+    // A sidebar in its own window has nothing to hide or show here.
+    let sidebar_buttons = !app.zen_mode && !app.sidebar_undocked();
+    let toggle_width = if sidebar_buttons
         && app.activity_bar_position == crate::settings::ActivityBarPosition::Top
     {
         button_width
@@ -159,10 +161,10 @@ pub(crate) fn controls(app: &App, area: Rect, group: usize) -> Controls {
         0
     };
     controls.sidebar_toggle = Rect::new(area.x, area.y, toggle_width, 1);
-    let auto_hide_width = if app.zen_mode {
-        0
-    } else {
+    let auto_hide_width = if sidebar_buttons {
         button_width.min(area.width - toggle_width)
+    } else {
+        0
     };
     controls.sidebar_auto_hide =
         Rect::new(controls.sidebar_toggle.right(), area.y, auto_hide_width, 1);

@@ -123,7 +123,8 @@ impl App {
     pub(crate) fn sidebar_is_visible(&self) -> bool {
         self.detached_window_id().is_none()
             && self.show_explorer
-            && (self.in_review_mode()
+            && (self.sidebar_undocked()
+                || self.in_review_mode()
                 || !self.sidebar_auto_hide.enabled
                 || (!self.zen_mode
                     && (self.sidebar_auto_hide.revealed
@@ -145,6 +146,7 @@ impl App {
             && self.show_explorer
             && !self.zen_mode
             && !self.in_review_mode()
+            && !self.sidebar_undocked()
             && !self.resizing_explorer
             && self.detached_window_id().is_none()
     }
@@ -155,6 +157,12 @@ impl App {
         full_width: u16,
         now: Instant,
     ) -> u16 {
+        if self.sidebar_undocked() {
+            // Docking again starts from a settled layout, without a slide.
+            self.sidebar_auto_hide.slide = Slide::default();
+            self.sidebar_auto_hide.open_area = None;
+            return 0;
+        }
         let visible = !self.zen_mode && self.sidebar_is_visible();
         if self.in_review_mode() {
             return if visible { full_width } else { 0 };
@@ -199,6 +207,11 @@ impl App {
         Some(motion.last_frame.map_or(Duration::ZERO, |last| {
             interval.saturating_sub(now.saturating_duration_since(last))
         }))
+    }
+
+    /// Zen mode hides a docked sidebar. An undocked one stays in use.
+    pub(crate) fn sidebar_in_zen(&self) -> bool {
+        self.zen_mode && !self.sidebar_undocked()
     }
 
     pub(crate) fn reveal_sidebar(&mut self) {
@@ -256,6 +269,9 @@ impl App {
             && same_extension
             && (view != SidebarView::Search || search_focused)
         {
+            if self.sidebar_undocked() {
+                return;
+            }
             self.show_explorer = false;
             if matches!(view, SidebarView::Search | SidebarView::Custom) {
                 self.global_search_active = false;
@@ -359,6 +375,7 @@ impl App {
             || self.detached_window_id().is_some()
             || self.zen_mode
             || self.in_review_mode()
+            || self.sidebar_undocked()
             || !self.show_explorer
             || !matches!(
                 mouse.kind,
@@ -386,6 +403,7 @@ impl App {
             self.sidebar_auto_hide
                 .edge
                 .is_some_and(|area| area.contains(position))
+                || crate::ui::sidebar_window::button_at(self, mouse.column, mouse.row)
                 || self
                     .activity_bar_area
                     .is_some_and(|area| area.contains(position))

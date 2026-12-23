@@ -112,7 +112,7 @@ mod windows {
         System::Console::GetConsoleWindow,
         UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
         UI::WindowsAndMessaging::{
-            GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowRect,
+            GA_ROOT, GA_ROOTOWNER, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowRect,
             IsWindowVisible, WM_LBUTTONDOWN, WM_LBUTTONUP, WindowFromPoint,
         },
     };
@@ -121,7 +121,18 @@ mod windows {
         // SAFETY: read-only queries for the visible console or Terminal host.
         unsafe {
             let console = GetConsoleWindow();
-            if !console.is_null() && IsWindowVisible(console) != 0 {
+            // Terminal owns an empty stand-in window for each console, which
+            // counts as visible. Its owner is the window that people see.
+            let owner = GetAncestor(console, GA_ROOTOWNER);
+            if owner != console && crate::windows_mouse::terminal_window(owner as isize) != 0 {
+                return Some(owner as Host);
+            }
+            let mut area = RECT::default();
+            if !console.is_null()
+                && IsWindowVisible(console) != 0
+                && GetWindowRect(console, &mut area) != 0
+                && area.right > area.left
+            {
                 return Some(console as Host);
             }
             let window = crate::windows_mouse::terminal_window(GetForegroundWindow() as isize);
@@ -203,6 +214,77 @@ mod windows {
         })
     }
 
+    /// The top-left corner for a window of `columns` cells next to `host`,
+    /// whose grid is `host_columns` wide. A window that fills its monitor has
+    /// no room beside it, and the terminal then picks the place itself.
+    pub(crate) fn position_beside(
+        host: Host,
+        host_columns: u16,
+        columns: u16,
+    ) -> Option<(i32, i32)> {
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        };
+        crate::windows_mouse::with_physical_coordinates(|| {
+            let mut area = RECT::default();
+            let mut monitor = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: both calls only fill the local structures.
+            unsafe {
+                if GetWindowRect(host as _, &mut area) == 0
+                    || GetMonitorInfoW(
+                        MonitorFromWindow(host as _, MONITOR_DEFAULTTONEAREST),
+                        &mut monitor,
+                    ) == 0
+                {
+                    return None;
+                }
+            }
+            let work = monitor.rcWork;
+            super::beside(
+                (area.left, area.top, area.right),
+                (work.left, work.top, work.right),
+                (host_columns, columns),
+            )
+        })
+    }
+
+    /// `wt.exe --size` came with Terminal 1.20. Older releases show an error
+    /// dialog for it instead of opening a window.
+    pub(crate) fn accepts_launch_size(host: Host) -> bool {
+        use windows_sys::Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{
+                OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW,
+            },
+            UI::WindowsAndMessaging::GetWindowThreadProcessId,
+        };
+        let mut path = [0u16; 1024];
+        let mut length = path.len() as u32;
+        // SAFETY: the handle is closed here, and the length bounds the buffer.
+        let read = unsafe {
+            let mut process = 0;
+            GetWindowThreadProcessId(host as _, &mut process);
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
+            if handle.is_null() {
+                return false;
+            }
+            let read = QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                path.as_mut_ptr(),
+                &mut length,
+            );
+            CloseHandle(handle);
+            read != 0
+        };
+        read && super::terminal_version(&String::from_utf16_lossy(&path[..length as usize]))
+            .is_some_and(|version| version >= (1, 20))
+    }
+
     pub(crate) fn valid_host(host: Host) -> bool {
         let mut area = RECT::default();
         // SAFETY: a stale HWND is rejected by the OS without dereferencing it.
@@ -218,7 +300,52 @@ mod windows {
 }
 
 #[cfg(windows)]
-pub(crate) use windows::{focus, foreground_host, launch_position, released_pointer, valid_host};
+pub(crate) use windows::{
+    accepts_launch_size, focus, foreground_host, launch_position, position_beside,
+    released_pointer, valid_host,
+};
+
+/// Windows are placed by their left, top and right edges.
+#[cfg(any(windows, test))]
+fn beside(
+    window: (i32, i32, i32),
+    work: (i32, i32, i32),
+    (window_columns, columns): (u16, u16),
+) -> Option<(i32, i32)> {
+    let (left, top, right) = window;
+    let width = (right - left) * i32::from(columns) / i32::from(window_columns.max(1));
+    let top = top.max(work.1);
+    if right + width <= work.2 {
+        Some((right, top))
+    } else if left - width >= work.0 {
+        Some((left - width, top))
+    } else {
+        None
+    }
+}
+
+/// The release of the packaged Terminal that `wt.exe` starts.
+#[cfg(any(windows, test))]
+fn terminal_version(path: &str) -> Option<(u32, u32)> {
+    let version = path.split_once("\\Microsoft.WindowsTerminal_")?.1;
+    let mut parts = version.split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+#[cfg(not(windows))]
+pub(super) fn launch_position(point: ScreenPoint) -> (i32, i32) {
+    (point.x, point.y)
+}
+
+#[cfg(not(windows))]
+pub(super) fn position_beside(_host: Host, _columns: u16, _new: u16) -> Option<(i32, i32)> {
+    None
+}
+
+#[cfg(not(windows))]
+pub(super) fn accepts_launch_size(_host: Host) -> bool {
+    false
+}
 
 #[cfg(target_os = "linux")]
 #[path = "tab_window_x11.rs"]
@@ -269,6 +396,28 @@ mod tests {
             Release::Dropped(Drop { host: Some(20), .. })
         ));
         assert!(matches!(tracker.release(press), Release::Cancelled));
+    }
+
+    #[test]
+    fn a_new_window_goes_beside_the_old_one_only_when_it_fits() {
+        let work = (0, 0, 1920);
+        assert_eq!(beside((0, 40, 1200), work, (120, 48)), Some((1200, 40)));
+        assert_eq!(beside((700, -8, 1900), work, (120, 48)), Some((220, 0)));
+        assert_eq!(beside((-8, -8, 1928), work, (190, 48)), None);
+    }
+
+    #[test]
+    fn reads_the_terminal_release_from_its_package_folder() {
+        let path = |package: &str| format!("C:\\Program Files\\WindowsApps\\{package}\\x.exe");
+        assert_eq!(
+            terminal_version(&path("Microsoft.WindowsTerminal_1.25.3131.0_x64__8wekyb")),
+            Some((1, 25))
+        );
+        assert_eq!(
+            terminal_version(&path("Microsoft.WindowsTerminalPreview_1.26.1.0")),
+            None
+        );
+        assert_eq!(terminal_version("C:\\Windows\\System32\\conhost.exe"), None);
     }
 
     #[test]
